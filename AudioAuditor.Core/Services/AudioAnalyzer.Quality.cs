@@ -298,6 +298,26 @@ namespace AudioQualityChecker.Services
         /// the caller keeps its existing answer, so only files with a genuinely deep wall are
         /// affected by this scan at all.
         /// </summary>
+        /// <summary>
+        /// Edge position from <see cref="FindSpectralWall"/> on the raw spectrum. The level scan in
+        /// <see cref="FindCutoffFrequency"/> reports the top of its search window, which on a
+        /// 96 kHz upsample of CD audio reads near 24.4 kHz — too far off to tell a 44.1 kHz source
+        /// from a 48 kHz one. Evidence only; the quality verdict keeps using the level scan.
+        /// </summary>
+        internal static int LocateSpectralWall(double[] spectrum, int sampleRate, out double dropDb)
+        {
+            dropDb = 0;
+            int specLen = spectrum.Length;
+            double peak = 0;
+            for (int i = 5; i < specLen; i++)
+                if (spectrum[i] > peak) peak = spectrum[i];
+            if (peak < 1e-12) return 0;
+            double[] dB = new double[specLen];
+            for (int i = 0; i < specLen; i++)
+                dB[i] = spectrum[i] > 1e-12 ? 20.0 * Math.Log10(spectrum[i] / peak) : -120.0;
+            return FindSpectralWall(dB, (double)sampleRate / (2 * specLen), specLen, out dropDb);
+        }
+
         internal static int FindSpectralWall(double[] dB, double binHz, int specLen, out double dropDb)
         {
             dropDb = 0.0;
@@ -361,6 +381,21 @@ namespace AudioQualityChecker.Services
         private const int WallMarginHz = 700;
 
         /// <summary>
+        /// MDCT alignment peak ratio at which a full-band lossless file stops being called Valid.
+        ///
+        /// Calibrated against 19 genuine CD-rip FLACs (max 1.085) and ffmpeg AAC 320k round-trips of
+        /// six of them (min 2.156). The bar sits roughly twice the highest genuine reading and just
+        /// under the lowest transcode one.
+        ///
+        /// THIN. Nineteen files from a single artist and genre establish that nothing genuine crossed
+        /// the bar HERE; they do not establish a false-positive rate. Widen the corpus with the CLI's
+        /// mdct-scan command — classical, jazz, vinyl and cassette transfers especially, since
+        /// HF-sparse and noise-heavy material is where a hole-density statistic is most likely to
+        /// drift — before tightening this. Raising it only ever makes the scanner more forgiving.
+        /// </summary>
+        private const double MdctSuspiciousRatio = 2.0;
+
+        /// <summary>
         /// True when a lossless-container file's spectrum is consistent with a genuinely
         /// full-bandwidth source.
         ///
@@ -372,9 +407,9 @@ namespace AudioQualityChecker.Services
         {
             int nyquist = sampleRate / 2;
 
-            // Content at 20 kHz+ can't be from a sub-320 kbps transcode. Using both a percentage
-            // and an absolute floor prevents hi-res files (96/192 kHz) from false-flagging for
-            // merely having no ultrasonic content.
+            // With no strong wall, a 20 kHz+ cutoff passes this lenient frequency-only heuristic.
+            // Using both a percentage and an absolute floor prevents hi-res files (96/192 kHz)
+            // from false-flagging for merely having no ultrasonic content.
             bool lenientPass = cutoffHz >= (int)(nyquist * 0.90) || cutoffHz >= 20000;
 
             // Gradual ending — no wall was measured, so frequency is all we have to go on.
@@ -392,9 +427,45 @@ namespace AudioQualityChecker.Services
             return false;
         }
 
+        // A 44.1/48 kHz source holds nothing above 24 kHz, so a wall between the CD limit and the
+        // upper edge of the upsample window cannot be an encoder lowpass. FFmpeg's default
+        // resampler fades out late and leaves its wall near 25.5 kHz on a CD source.
         private static bool IsStandardSourceNyquist(int cutoffHz)
-            => Math.Abs(cutoffHz - 22050) <= WallMarginHz
-            || Math.Abs(cutoffHz - 24000) <= WallMarginHz;
+            => cutoffHz >= 22050 - WallMarginHz && cutoffHz <= UpsampleWallMaxHz;
+
+        /// <summary>
+        /// Reads the cutoff the spectral pass already measured as evidence about a high sample rate.
+        /// Evidence only: it never changes <see cref="AudioFileInfo.Status"/>.
+        /// </summary>
+        internal const int UltrasonicCutoffHz = 26500;
+        private const int UpsampleWallMinHz = 20000;
+        private const int UpsampleWallMaxHz = 27500;
+
+        internal static void ClassifyHiRes(AudioFileInfo info)
+        {
+            int rate = info.AnalysisSampleRate > 0 ? info.AnalysisSampleRate : info.SampleRate;
+            if (rate <= 48000 || !IsLosslessFile(info)) return;
+
+            var evidence = info.Resolution ?? new ResolutionEvidence { DeclaredBits = info.BitsPerSample };
+            int wall = evidence.SpectralWallHz;
+            int cutoff = info.EffectiveFrequency;
+            // Resamplers put this edge in different places: a steep one ends at 22.05 kHz, FFmpeg's
+            // default filter fades from 22 kHz and reads ~25.5 kHz on the same CD source. So the
+            // window is wide, and a source rate is named only when the edge sits exactly at the CD
+            // limit. A 44.1 kHz source can also land at 24 kHz, so that is never read as 48 kHz.
+            if (wall is >= UpsampleWallMinHz and <= UpsampleWallMaxHz && evidence.SpectralWallDropDb >= LossyWallDropDb)
+            {
+                evidence.HiRes = HiResVerdict.LikelyUpsampled;
+                evidence.LikelySourceRateHz = Math.Abs(wall - 22050) <= WallMarginHz ? 44100 : 0;
+            }
+            else if (cutoff <= 0)
+                evidence.HiRes = HiResVerdict.Inconclusive;
+            // The level-scan cutoff reads up to ~2.5 kHz above the true edge (see
+            // LocateSpectralWall), so "above 24 kHz" needs that much headroom to mean it.
+            else
+                evidence.HiRes = cutoff < UltrasonicCutoffHz ? HiResVerdict.NoUltrasonicContent : HiResVerdict.UltrasonicContent;
+            info.Resolution = evidence;
+        }
 
         // ═══════════════════════════════════════════════════════
         //  Codec Family
@@ -407,9 +478,13 @@ namespace AudioQualityChecker.Services
         // ═══════════════════════════════════════════════════════
 
         /// <summary>Maps a file to the encoder family whose lowpass behaviour it actually follows.</summary>
-        private static string CodecFamily(AudioFileInfo info)
+        internal static string CodecFamily(AudioFileInfo info)
         {
             if (info.IsAlac) return "alac";
+
+            // Read out of the container itself (Matroska/WebM), which is the only place the encoder
+            // is named. Falls through to the extension when the CodecID could not be read.
+            if (info.ContainerCodec.Length > 0) return info.ContainerCodec;
 
             return info.Extension switch
             {
@@ -434,6 +509,10 @@ namespace AudioQualityChecker.Services
             => codec is "mp3" or "wma" or "aac" or "opus" or "ogg" or "alac"
                      or "flac" or "wav" or "aiff" or "aif" or "bwf";
 
+        /// <summary>A lossy file whose codec the quality verdict can only call Unknown.</summary>
+        internal static bool IsUncalibratedLossy(AudioFileInfo info)
+            => !IsLosslessFile(info) && !HasCalibratedCutoffCurve(CodecFamily(info));
+
         // ═══════════════════════════════════════════════════════
         //  Bitrate Estimation from Cutoff Frequency
         //
@@ -453,7 +532,7 @@ namespace AudioQualityChecker.Services
         /// this method must not second-guess it, or a measured brick wall gets overridden here and
         /// the file reports 1411 kbps again.
         /// </param>
-        private static int EstimateBitrateFromCutoff(int cutoffHz, int sampleRate, bool fullBandLossless, string codec)
+        internal static int EstimateBitrateFromCutoff(int cutoffHz, int sampleRate, bool fullBandLossless, string codec)
         {
             if (fullBandLossless)
                 return 1411;
@@ -557,6 +636,16 @@ namespace AudioQualityChecker.Services
             if (settings.FrequencyCutoffAllowEnabled && cutoff > 0 && cutoff >= settings.FrequencyCutoffAllowHz)
             {
                 info.Status = AudioStatus.Valid;
+                ExplainQuality(info, settings, "cutoff.allowance", "The measured cutoff meets the configured frequency allowance; the transcode check was bypassed.");
+                return;
+            }
+
+            // A zero cutoff means the spectral pass could not measure the recording. Container
+            // size and encoder-independent bitrate estimates are not evidence of provenance.
+            if (cutoff <= 0)
+            {
+                info.Status = AudioStatus.Unknown;
+                ExplainQuality(info, settings, "quality.insufficient-spectrum", "The decoded audio does not provide enough spectral evidence for a quality verdict.");
                 return;
             }
 
@@ -567,9 +656,27 @@ namespace AudioQualityChecker.Services
                 // output rate. For DSD the container declares 2.8 MHz while the spectrum came from
                 // a ~176 kHz PCM decode, so judging it against the declared Nyquist is nonsense.
                 int measuredRate = info.AnalysisSampleRate > 0 ? info.AnalysisSampleRate : info.SampleRate;
+                if (settings.FlagHiResUpsamplingAsFake && measuredRate > 48000
+                    && info.CutoffDropDb >= LossyWallDropDb && IsStandardSourceNyquist(cutoff))
+                {
+                    info.Status = AudioStatus.Fake;
+                    ExplainQuality(info, settings, "lossless.hi-res-upsample",
+                        "The hi-res upsampling setting flagged a steep 44.1/48 kHz source-limit wall in this high-rate lossless file.");
+                    return;
+                }
                 if (IsFullBandLossless(cutoff, info.CutoffDropDb, measuredRate))
                 {
-                    info.Status = AudioStatus.Valid;
+                    // The spectrum has nothing to complain about. The MDCT alignment check is the
+                    // only thing that can see a lossy source this far, so it gets to downgrade to
+                    // Unknown — and no further. It never returns Fake on its own: a single statistic
+                    // with known blind spots may say "look again", not "this file is a fake".
+                    info.Status = info.MdctPeakRatio >= MdctSuspiciousRatio
+                        ? AudioStatus.Unknown
+                        : AudioStatus.Valid;
+                    ExplainQuality(info, settings, info.Status == AudioStatus.Unknown ? "lossless.mdct" : "lossless.full-band",
+                        info.Status == AudioStatus.Unknown
+                            ? "The spectrum passes the bandwidth check, but MDCT alignment suggests closer review."
+                            : "The spectrum passes the supported lossless bandwidth checks.");
                     return;
                 }
 
@@ -581,6 +688,7 @@ namespace AudioQualityChecker.Services
                 {
                     info.Status = AudioStatus.Fake;
                     if (info.EstimatedSourceBitrate <= 0) info.EstimatedSourceBitrate = actual;
+                    ExplainQuality(info, settings, "lossless.spectral-wall", "A sharp spectral cutoff below the expected range triggered the suspected-transcode verdict.");
                     return;
                 }
 
@@ -594,6 +702,7 @@ namespace AudioQualityChecker.Services
                     info.Status = AudioStatus.Unknown;
                 else
                     info.Status = AudioStatus.Valid;
+                ExplainQuality(info, settings, "lossless.bandwidth-estimate", "The lossless verdict follows the source-bitrate estimate from limited spectral bandwidth, without a strong spectral wall.");
                 return;
             }
 
@@ -601,12 +710,23 @@ namespace AudioQualityChecker.Services
             if (reported <= 0 || actual <= 0)
             {
                 info.Status = AudioStatus.Unknown;
+                ExplainQuality(info, settings, "lossy.insufficient-data", "The reported or estimated bitrate is unavailable, so the transcode comparison is inconclusive.");
                 return;
             }
 
             // What cutoff frequency would we EXPECT for the reported bitrate?
             string codec = CodecFamily(info);
             int expectedCutoff = ExpectedCutoffForBitrate(reported, codec);
+
+            // The LAME fallback curve says nothing about an encoder it was never measured against,
+            // in either direction: matching it is no more a confirmation than missing it is an
+            // accusation. These codecs stay Unknown whatever the cutoff.
+            if (!HasCalibratedCutoffCurve(codec))
+            {
+                info.Status = AudioStatus.Unknown;
+                ExplainQuality(info, settings, "lossy.uncalibrated-codec", "This codec has no calibrated cutoff curve, so the bandwidth check cannot confirm or reject the file.");
+                return;
+            }
 
             // Compare actual cutoff against expected cutoff for the claimed bitrate
             if (expectedCutoff > 0 && cutoff > 0)
@@ -617,22 +737,19 @@ namespace AudioQualityChecker.Services
                 {
                     // Cutoff is near or above what we'd expect — genuine
                     info.Status = AudioStatus.Valid;
+                    ExplainQuality(info, settings, "lossy.expected-bandwidth", "The measured cutoff is close to the expected bandwidth for the reported bitrate and codec.");
                 }
                 else if (freqRatio >= 0.70)
                 {
                     // Moderately low — could be VBR, different encoder, or mild transcode
                     info.Status = AudioStatus.Unknown;
-                }
-                else if (!HasCalibratedCutoffCurve(codec))
-                {
-                    // Below the LAME curve, but that curve was never meant to describe this
-                    // encoder. Not enough to accuse the file — say unsure instead.
-                    info.Status = AudioStatus.Unknown;
+                    ExplainQuality(info, settings, "lossy.reduced-bandwidth", "The cutoff is moderately below the codec estimate; encoder variation and source content can also explain this.");
                 }
                 else
                 {
                     // Way below expected — this was transcoded from a lower quality source
                     info.Status = AudioStatus.Fake;
+                    ExplainQuality(info, settings, "lossy.low-bandwidth", "The cutoff is substantially below the supported codec curve for the reported bitrate, triggering a suspected-transcode verdict.");
                 }
             }
             else
@@ -642,6 +759,7 @@ namespace AudioQualityChecker.Services
                 if (ratio >= 0.78) info.Status = AudioStatus.Valid;
                 else if (ratio >= 0.50) info.Status = AudioStatus.Unknown;
                 else info.Status = AudioStatus.Fake;
+                ExplainQuality(info, settings, "lossy.bitrate-ratio", "No cutoff comparison was available; the verdict follows the estimated-to-reported bitrate ratio.");
             }
         }
 

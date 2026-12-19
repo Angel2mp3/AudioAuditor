@@ -86,7 +86,7 @@ namespace AudioQualityChecker
             ThemeManager.SavePlayOptions();
             NpUpdateBgEffectRowsVisibility();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.ApplyNpBackgroundEffects();
         }
 
         private void NpColorDriftGlow_Changed(object sender, RoutedEventArgs e)
@@ -95,7 +95,7 @@ namespace AudioQualityChecker
             ThemeManager.NpColorDriftBackgroundEnabled = ChkNpColorDriftGlow.IsChecked == true;
             ThemeManager.SavePlayOptions();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.ApplyNpBackgroundEffects();
         }
 
         private void NpUpdateBgEffectRowsVisibility()
@@ -128,7 +128,7 @@ namespace AudioQualityChecker
                 NpRainLightningPrompt.Visibility = Visibility.Collapsed;
             ThemeManager.SavePlayOptions();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.ApplyNpBackgroundEffects();
         }
 
         private void NpRainLightningPromptNo_Click(object sender, RoutedEventArgs e) =>
@@ -144,7 +144,7 @@ namespace AudioQualityChecker
             ThemeManager.NpBackgroundUseAlbumColors = ChkNpBackgroundUseAlbumColors.IsChecked == true;
             ThemeManager.SavePlayOptions();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.ApplyNpBackgroundEffects();
         }
 
         private void NpBackgroundCycle_Changed(object sender, RoutedEventArgs e)
@@ -153,7 +153,7 @@ namespace AudioQualityChecker
             ThemeManager.NpBackgroundCycleEnabled = ChkNpBackgroundCycle.IsChecked == true;
             ThemeManager.SavePlayOptions();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.ApplyNpBackgroundEffects();
         }
 
         private void NpBackgroundCycleSpeedSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -163,7 +163,7 @@ namespace AudioQualityChecker
             NpBackgroundCycleSpeedLabel.Text = $"{ThemeManager.NpBackgroundCycleSpeed:0.0}x";
             ThemeManager.SavePlayOptionsDebounced();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.RequestNpBackgroundPreview();
         }
 
         private void NpBackgroundCycleOnSongChange_Changed(object sender, RoutedEventArgs e)
@@ -180,7 +180,7 @@ namespace AudioQualityChecker
             NpStarDensityLabel.Text = $"{ThemeManager.NpStarDensity:0.0}x";
             ThemeManager.SavePlayOptionsDebounced();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.RequestNpBackgroundPreview();
         }
 
         private void NpShootingStars_Changed(object sender, RoutedEventArgs e)
@@ -189,7 +189,7 @@ namespace AudioQualityChecker
             ThemeManager.NpShootingStarsEnabled = ChkNpShootingStars.IsChecked == true;
             ThemeManager.SavePlayOptions();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.ApplyNpBackgroundEffects();
         }
 
         private void NpShootingStarDensitySlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -199,7 +199,7 @@ namespace AudioQualityChecker
             NpShootingStarDensityLabel.Text = $"{ThemeManager.NpShootingStarDensity:0.0}x";
             ThemeManager.SavePlayOptionsDebounced();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.RequestNpBackgroundPreview();
         }
 
         private void NpAnimationSpeedSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -210,7 +210,7 @@ namespace AudioQualityChecker
             NpAnimationSpeedLabel.Text = $"{ThemeManager.NpBackgroundAnimationSpeed:0.0}x";
             ThemeManager.SavePlayOptionsDebounced();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.RequestNpBackgroundPreview();
         }
 
         private void NpRainIntensitySlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -220,7 +220,7 @@ namespace AudioQualityChecker
             NpRainIntensityLabel.Text = $"{ThemeManager.NpRainIntensity:0.0}x";
             ThemeManager.SavePlayOptionsDebounced();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.RequestNpBackgroundPreview();
         }
 
         private void NpRainLightning_Changed(object sender, RoutedEventArgs e)
@@ -231,7 +231,7 @@ namespace AudioQualityChecker
                 NpRainLightningPrompt.Visibility = Visibility.Collapsed;
             ThemeManager.SavePlayOptions();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.ApplyNpBackgroundEffects();
         }
 
         private void NpRainLightningSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -241,7 +241,7 @@ namespace AudioQualityChecker
             NpRainLightningLabel.Text = $"{ThemeManager.NpRainLightningAmount:0.0}x";
             ThemeManager.SavePlayOptionsDebounced();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.RequestNpBackgroundPreview();
         }
 
         private void NpSnowDensitySlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -251,7 +251,7 @@ namespace AudioQualityChecker
             NpSnowDensityLabel.Text = $"{ThemeManager.NpSnowDensity:0.0}x";
             ThemeManager.SavePlayOptionsDebounced();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.RequestNpBackgroundPreview();
         }
 
         private void NpSnowflakeSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -261,7 +261,7 @@ namespace AudioQualityChecker
             NpSnowflakeLabel.Text = $"{ThemeManager.NpSnowflakeAmount:0.0}x";
             ThemeManager.SavePlayOptionsDebounced();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.RequestNpBackgroundPreview();
         }
 
         private void NpUnderwaterBubbleSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -271,7 +271,7 @@ namespace AudioQualityChecker
             NpUnderwaterBubbleLabel.Text = $"{ThemeManager.NpUnderwaterBubbleDensity:0.0}x";
             ThemeManager.SavePlayOptionsDebounced();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.RequestNpBackgroundPreview();
         }
 
         private void NpUnderwaterCausticSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -281,7 +281,7 @@ namespace AudioQualityChecker
             NpUnderwaterCausticLabel.Text = $"{ThemeManager.NpUnderwaterCausticIntensity:0.0}x";
             ThemeManager.SavePlayOptionsDebounced();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.RequestNpBackgroundPreview();
         }
 
         private void NpUnderwaterFish_Changed(object sender, RoutedEventArgs e)
@@ -290,7 +290,7 @@ namespace AudioQualityChecker
             ThemeManager.NpUnderwaterFishEnabled = ChkNpUnderwaterFish.IsChecked == true;
             ThemeManager.SavePlayOptions();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.ApplyNpBackgroundEffects();
         }
 
         private void NpUnderwaterSeaweed_Changed(object sender, RoutedEventArgs e)
@@ -299,7 +299,7 @@ namespace AudioQualityChecker
             ThemeManager.NpUnderwaterSeaweedEnabled = ChkNpUnderwaterSeaweed.IsChecked == true;
             ThemeManager.SavePlayOptions();
             if (Owner is MainWindow mw)
-                mw.ApplyAnimationsEnabledState();
+                mw.ApplyNpBackgroundEffects();
         }
     }
 }

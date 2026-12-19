@@ -126,27 +126,27 @@ namespace AudioQualityChecker.Services
         /// </summary>
         public static void Write(string filePath, EditableTags tags,
             CoverChange coverChange = CoverChange.Keep, CoverArt? newCover = null,
-            bool createBackup = false)
+            bool createBackup = false) =>
+            MetadataWriteTransaction.Edit(filePath, createBackup, file => ApplyTags(file.Tag, tags, coverChange, newCover));
+
+        internal static void ApplyTags(TagLib.Tag tag, EditableTags tags, CoverChange coverChange, CoverArt? newCover)
         {
-            // Before the open, not after: a backup that cannot be taken must stop the write.
-            if (createBackup) FileRenamer.CreateBackup(filePath);
-
-            using var tagFile = TagLib.File.Create(filePath);
-            var tag = tagFile.Tag;
-
             tag.Title = Blank(tags.Title) ? null : tags.Title.Trim();
-            tag.Performers = Blank(tags.Artist) ? Array.Empty<string>() : new[] { tags.Artist.Trim() };
+            tag.Performers = UpdatedValues(tags.Artist, tag.Performers);
             tag.Album = Blank(tags.Album) ? null : tags.Album.Trim();
-            tag.AlbumArtists = Blank(tags.AlbumArtist) ? Array.Empty<string>() : new[] { tags.AlbumArtist.Trim() };
+            tag.AlbumArtists = UpdatedValues(tags.AlbumArtist, tag.AlbumArtists);
 
             // Unparseable means "clear it", matching the WPF editor: a user emptying the box and
             // one typing nonsense both mean the same thing, and 0 is TagLib's "unset".
-            tag.Year = uint.TryParse(tags.Year.Trim(), out var year) ? year : 0;
-            tag.Track = uint.TryParse(tags.TrackNumber.Trim(), out var track) ? track : 0;
-            tag.Disc = uint.TryParse(tags.DiscNumber.Trim(), out var disc) ? disc : 0;
+            // An unchanged value is left alone: writing the year back would cut a full release date
+            // such as 2024-05-17 down to 2024.
+            static bool Changed(string text, uint stored) => text.Trim() != (stored > 0 ? stored.ToString() : "");
+            if (Changed(tags.Year, tag.Year)) tag.Year = uint.TryParse(tags.Year.Trim(), out var year) ? year : 0;
+            if (Changed(tags.TrackNumber, tag.Track)) tag.Track = uint.TryParse(tags.TrackNumber.Trim(), out var track) ? track : 0;
+            if (Changed(tags.DiscNumber, tag.Disc)) tag.Disc = uint.TryParse(tags.DiscNumber.Trim(), out var disc) ? disc : 0;
 
-            tag.Genres = Blank(tags.Genre) ? Array.Empty<string>() : new[] { tags.Genre.Trim() };
-            tag.Composers = Blank(tags.Composer) ? Array.Empty<string>() : new[] { tags.Composer.Trim() };
+            tag.Genres = UpdatedValues(tags.Genre, tag.Genres);
+            tag.Composers = UpdatedValues(tags.Composer, tag.Composers);
             tag.Conductor = Blank(tags.Conductor) ? null : tags.Conductor.Trim();
             tag.Copyright = Blank(tags.Copyright) ? null : tags.Copyright.Trim();
             tag.Comment = Blank(tags.Comment) ? null : tags.Comment.Trim();
@@ -168,8 +168,6 @@ namespace AudioQualityChecker.Services
                     };
                     break;
             }
-
-            tagFile.Save();
         }
 
         /// <summary>
@@ -179,15 +177,17 @@ namespace AudioQualityChecker.Services
         /// and there is nothing left afterwards to reconstruct it from. Restore the sibling copy
         /// through <see cref="FileRenamer.FindBackups"/> / <see cref="FileRenamer.Restore"/>.
         /// </summary>
-        public static void StripAll(string filePath, bool createBackup = true)
-        {
-            if (createBackup) FileRenamer.CreateBackup(filePath);
-
-            using var tagFile = TagLib.File.Create(filePath);
-            tagFile.RemoveTags(TagLib.TagTypes.AllTags);
-            tagFile.Save();
-        }
+        public static void StripAll(string filePath, bool createBackup = true) =>
+            MetadataWriteTransaction.Edit(filePath, createBackup, file => file.RemoveTags(TagLib.TagTypes.AllTags));
 
         private static bool Blank(string? value) => string.IsNullOrWhiteSpace(value);
+
+        private static string[] UpdatedValues(string value, string[] existing)
+        {
+            if (Blank(value)) return Array.Empty<string>();
+            string trimmed = value.Trim();
+            return existing.Length > 0 && trimmed == existing[0].Trim()
+                ? existing : new[] { trimmed };
+        }
     }
 }

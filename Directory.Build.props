@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <RestoreEnablePackagePruning>false</RestoreEnablePackagePruning>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(PathMap)' == ''">
+    <!-- Keep developer machine paths out of symbols and compiled source locations. -->
+    <PathMap>$(MSBuildThisFileDirectory)=/_/AudioAuditor/</PathMap>
+  </PropertyGroup>
+</Project>

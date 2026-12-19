@@ -156,8 +156,7 @@ internal sealed class LibSecretKeyStore : IMasterKeyStore
 {
     public string Name => "libsecret";
 
-    // Attribute schema. Only the name matters for lookup; libsecret creates it on demand
-    // when the flags say so, so no schema needs registering up front.
+    // libsecret requires a real schema; null schemas fail before contacting the keyring.
     private const string SchemaName = "com.angelsoftware.AudioAuditor";
     private const string AttributeKey = "purpose";
     private const string AttributeValue = "credential-store-master-key";
@@ -167,21 +166,24 @@ internal sealed class LibSecretKeyStore : IMasterKeyStore
     {
         try
         {
-            var ptr = secret_password_lookup_sync(
-                IntPtr.Zero, IntPtr.Zero, out var error,
-                AttributeKey, AttributeValue, IntPtr.Zero);
-
-            if (error != IntPtr.Zero || ptr == IntPtr.Zero) return null;
-
+            var schema = CreateSchema();
             try
             {
-                var encoded = Marshal.PtrToStringUTF8(ptr);
-                return string.IsNullOrEmpty(encoded) ? null : Convert.FromBase64String(encoded);
+                var ptr = secret_password_lookup_sync(schema, IntPtr.Zero, out var error,
+                    AttributeKey, AttributeValue, IntPtr.Zero);
+                try
+                {
+                    if (error != IntPtr.Zero || ptr == IntPtr.Zero) return null;
+                    var encoded = Marshal.PtrToStringUTF8(ptr);
+                    return string.IsNullOrEmpty(encoded) ? null : Convert.FromBase64String(encoded);
+                }
+                finally
+                {
+                    if (ptr != IntPtr.Zero) secret_password_free(ptr);
+                    if (error != IntPtr.Zero) g_error_free(error);
+                }
             }
-            finally
-            {
-                secret_password_free(ptr);
-            }
+            finally { secret_schema_unref(schema); }
         }
         catch (DllNotFoundException) { return null; }
         catch (EntryPointNotFoundException) { return null; }
@@ -192,14 +194,39 @@ internal sealed class LibSecretKeyStore : IMasterKeyStore
     {
         try
         {
-            secret_password_store_sync(
-                IntPtr.Zero, SchemaName, Label, Convert.ToBase64String(key),
-                IntPtr.Zero, out _,
-                AttributeKey, AttributeValue, IntPtr.Zero);
+            var schema = CreateSchema();
+            try
+            {
+                bool stored = secret_password_store_sync(schema, "default", Label, Convert.ToBase64String(key),
+                    IntPtr.Zero, out var error, AttributeKey, AttributeValue, IntPtr.Zero);
+                try
+                {
+                    if (!stored || error != IntPtr.Zero)
+                        throw new CryptographicException("Unlock the Secret Service keyring before saving credentials.");
+                }
+                finally { if (error != IntPtr.Zero) g_error_free(error); }
+            }
+            finally { secret_schema_unref(schema); }
         }
-        catch (DllNotFoundException) { }
-        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException ex) { throw new CryptographicException("Install libsecret and an unlocked Secret Service keyring to save credentials.", ex); }
+        catch (EntryPointNotFoundException ex) { throw new CryptographicException("The installed libsecret cannot store credentials.", ex); }
     }
+
+    private static IntPtr CreateSchema()
+    {
+        var schema = secret_schema_new(SchemaName, 0, AttributeKey, 0, IntPtr.Zero);
+        if (schema == IntPtr.Zero) throw new CryptographicException("The credential schema could not be initialized.");
+        return schema;
+    }
+
+    [DllImport("libsecret-1.so.0", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern IntPtr secret_schema_new(string name, int flags, string attributeName, int attributeType, IntPtr terminator);
+
+    [DllImport("libsecret-1.so.0")]
+    private static extern void secret_schema_unref(IntPtr schema);
+
+    [DllImport("libglib-2.0.so.0")]
+    private static extern void g_error_free(IntPtr error);
 
     [DllImport("libsecret-1.so.0", CharSet = CharSet.Ansi)]
     private static extern IntPtr secret_password_lookup_sync(
@@ -217,7 +244,7 @@ internal sealed class LibSecretKeyStore : IMasterKeyStore
 }
 
 /// <summary>macOS Keychain Services, generic password item.</summary>
-internal sealed class MacKeychainKeyStore : IMasterKeyStore
+internal sealed class MacKeychainKeyStore(IntPtr keychain = default) : IMasterKeyStore
 {
     public string Name => "Keychain";
 
@@ -225,7 +252,6 @@ internal sealed class MacKeychainKeyStore : IMasterKeyStore
     private const string Account = "credential-store-master-key";
 
     private const int ErrSecSuccess = 0;
-    private const int ErrSecDuplicateItem = -25299;
 
     public byte[]? Load()
     {
@@ -235,7 +261,7 @@ internal sealed class MacKeychainKeyStore : IMasterKeyStore
             var account = Encoding.UTF8.GetBytes(Account);
 
             var status = SecKeychainFindGenericPassword(
-                IntPtr.Zero,
+                keychain,
                 (uint)service.Length, service,
                 (uint)account.Length, account,
                 out var length, out var data, IntPtr.Zero);
@@ -265,32 +291,18 @@ internal sealed class MacKeychainKeyStore : IMasterKeyStore
             var account = Encoding.UTF8.GetBytes(Account);
 
             var status = SecKeychainAddGenericPassword(
-                IntPtr.Zero,
+                keychain,
                 (uint)service.Length, service,
                 (uint)account.Length, account,
                 (uint)key.Length, key, IntPtr.Zero);
 
-            // An item already exists (a previous key we could not read, or a stale entry).
-            // Replace it rather than leaving the new key unstored, which would make every
-            // later Unprotect fail.
-            if (status == ErrSecDuplicateItem)
-            {
-                var find = SecKeychainFindGenericPassword(
-                    IntPtr.Zero,
-                    (uint)service.Length, service,
-                    (uint)account.Length, account,
-                    out _, out var data, out var itemRef);
-
-                if (find == ErrSecSuccess && itemRef != IntPtr.Zero)
-                {
-                    SecKeychainItemFreeContent(IntPtr.Zero, data);
-                    SecKeychainItemModifyAttributesAndData(
-                        itemRef, IntPtr.Zero, (uint)key.Length, key);
-                }
-            }
+            // A duplicate can be an existing key that was unreadable. Replacing it would
+            // make any credentials encrypted with that key permanently unreadable.
+            if (status != ErrSecSuccess)
+                throw new CryptographicException($"The macOS Keychain could not store the master key (status {status}).");
         }
-        catch (DllNotFoundException) { }
-        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException ex) { throw new CryptographicException("The macOS Keychain is unavailable.", ex); }
+        catch (EntryPointNotFoundException ex) { throw new CryptographicException("The macOS Keychain is unavailable.", ex); }
     }
 
     private const string SecurityFramework =
@@ -303,23 +315,12 @@ internal sealed class MacKeychainKeyStore : IMasterKeyStore
         uint accountNameLength, byte[] accountName,
         out uint passwordLength, out IntPtr passwordData, IntPtr itemRef);
 
-    [DllImport(SecurityFramework, EntryPoint = "SecKeychainFindGenericPassword")]
-    private static extern int SecKeychainFindGenericPassword(
-        IntPtr keychain,
-        uint serviceNameLength, byte[] serviceName,
-        uint accountNameLength, byte[] accountName,
-        out uint passwordLength, out IntPtr passwordData, out IntPtr itemRef);
-
     [DllImport(SecurityFramework)]
     private static extern int SecKeychainAddGenericPassword(
         IntPtr keychain,
         uint serviceNameLength, byte[] serviceName,
         uint accountNameLength, byte[] accountName,
         uint passwordLength, byte[] passwordData, IntPtr itemRef);
-
-    [DllImport(SecurityFramework)]
-    private static extern int SecKeychainItemModifyAttributesAndData(
-        IntPtr itemRef, IntPtr attrList, uint length, byte[] data);
 
     [DllImport(SecurityFramework)]
     private static extern int SecKeychainItemFreeContent(IntPtr attrList, IntPtr data);

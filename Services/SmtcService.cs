@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
+using System.Windows.Threading;
 using Windows.Media;
 using Windows.Storage.Streams;
 
@@ -14,9 +15,23 @@ namespace AudioQualityChecker.Services
     public class SmtcService : IDisposable
     {
         private SystemMediaTransportControls? _smtc;
+        private Dispatcher? _dispatcher;
+        private Action<Metadata>? _publish;
+        private IRandomAccessStream? _publishedCover;
+        private long _metadataGeneration;
         private bool _disposed;
         private bool _enabled = true;
-        private static readonly Guid _sessionGuid = Guid.NewGuid();
+
+        internal sealed record Metadata(string? Artist, string? Title, RandomAccessStreamReference? Thumbnail,
+            IRandomAccessStream? OwnedCover = null);
+
+        public SmtcService() { }
+
+        internal SmtcService(Dispatcher dispatcher, Action<Metadata> publish)
+        {
+            _dispatcher = dispatcher;
+            _publish = publish;
+        }
 
         /// <summary>
         /// When false, the SMTC session is switched off (IsEnabled=false) so AudioAuditor
@@ -29,12 +44,15 @@ namespace AudioQualityChecker.Services
             get => _enabled;
             set
             {
+                if (_disposed || _enabled == value) return;
                 _enabled = value;
+                if (!value) _metadataGeneration++;
                 if (_smtc != null)
                 {
                     _smtc.IsEnabled = value;
                     if (!value) _smtc.PlaybackStatus = MediaPlaybackStatus.Closed;
                 }
+                if (!value) ClearPublishedCover();
             }
         }
 
@@ -42,6 +60,7 @@ namespace AudioQualityChecker.Services
         public event EventHandler? PauseRequested;
         public event EventHandler? NextRequested;
         public event EventHandler? PreviousRequested;
+        public event EventHandler? StopRequested;
 
         // COM interop to get SMTC for a Win32 window handle
         [DllImport("api-ms-win-media-sysmt-l1-1-0.dll", EntryPoint = "GetForWindow",
@@ -65,6 +84,8 @@ namespace AudioQualityChecker.Services
                 _smtc.IsStopEnabled = true;
 
                 _smtc.ButtonPressed += Smtc_ButtonPressed;
+                _dispatcher = Dispatcher.CurrentDispatcher;
+                _publish = PublishToSystem;
                 return true;
             }
             catch
@@ -75,10 +96,15 @@ namespace AudioQualityChecker.Services
         }
 
         private void Smtc_ButtonPressed(SystemMediaTransportControls sender,
-            SystemMediaTransportControlsButtonPressedEventArgs args)
+            SystemMediaTransportControlsButtonPressedEventArgs args) => HandleButton(args.Button);
+
+        internal void HandleButton(SystemMediaTransportControlsButton button)
         {
-            switch (args.Button)
+            switch (button)
             {
+                case SystemMediaTransportControlsButton.Stop:
+                    StopRequested?.Invoke(this, EventArgs.Empty);
+                    break;
                 case SystemMediaTransportControlsButton.Play:
                     PlayRequested?.Invoke(this, EventArgs.Empty);
                     break;
@@ -96,6 +122,7 @@ namespace AudioQualityChecker.Services
 
         public void UpdatePlaybackState(bool isPlaying, bool isPaused)
         {
+            if (!isPlaying && !isPaused) _metadataGeneration++;
             if (_smtc == null || !_enabled) return;
             if (isPlaying)
                 _smtc.PlaybackStatus = MediaPlaybackStatus.Playing;
@@ -131,97 +158,134 @@ namespace AudioQualityChecker.Services
             catch { /* timeline is best-effort */ }
         }
 
-        public async Task UpdateNowPlaying(string? artist, string? title, string? albumCoverPath)
-        {
-            if (_smtc == null || !_enabled) return;
-
-            var updater = _smtc.DisplayUpdater;
-            updater.Type = MediaPlaybackType.Music;
-            updater.MusicProperties.Title = title ?? "Unknown Title";
-            updater.MusicProperties.Artist = artist ?? "Unknown Artist";
-
-            // Set album art thumbnail if available
-            if (!string.IsNullOrEmpty(albumCoverPath) && File.Exists(albumCoverPath))
+        public Task UpdateNowPlaying(string? artist, string? title, string? albumCoverPath) =>
+            PublishLatestAsync(async () =>
             {
-                try
+                RandomAccessStreamReference? thumbnail = null;
+                if (!string.IsNullOrEmpty(albumCoverPath))
                 {
-                    var storageFile = await global::Windows.Storage.StorageFile.GetFileFromPathAsync(albumCoverPath);
-                    updater.Thumbnail = RandomAccessStreamReference.CreateFromFile(storageFile);
+                    try
+                    {
+                        var file = await global::Windows.Storage.StorageFile.GetFileFromPathAsync(albumCoverPath);
+                        thumbnail = RandomAccessStreamReference.CreateFromFile(file);
+                    }
+                    catch { /* Publish the text even if the thumbnail cannot be opened. */ }
                 }
-                catch { /* Thumbnail is optional */ }
-            }
-            else
-            {
-                updater.Thumbnail = null;
-            }
+                return new Metadata(artist, title, thumbnail);
+            });
 
+        /// <summary>
+        /// Publishes a file's tags and cover. A CUE track passes its own artist and title, which win over
+        /// the album file's tags.
+        /// </summary>
+        public void UpdateNowPlayingFromTags(string filePath, string? artistOverride = null, string? titleOverride = null)
+            => _ = PublishLatestAsync(() => ReadMetadataAsync(filePath, artistOverride, titleOverride));
+
+        private static async Task<Metadata> ReadMetadataAsync(string filePath, string? artistOverride, string? titleOverride)
+        {
+            string? artist = null, title = null;
+            byte[]? picture = null;
+            try
+            {
+                using var file = TagLib.File.Create(filePath);
+                var tag = file.Tag;
+                artist = tag.FirstPerformer;
+                title = tag.Title;
+                if (tag.Pictures is { Length: > 0 } pictures) picture = pictures[0].Data.Data;
+            }
+            catch { }
+
+            if (!string.IsNullOrWhiteSpace(artistOverride)) artist = artistOverride;
+            if (!string.IsNullOrWhiteSpace(titleOverride)) title = titleOverride;
+            if (string.IsNullOrWhiteSpace(title)) title = Path.GetFileNameWithoutExtension(filePath);
+            if (picture is not { Length: > 0 }) return new Metadata(artist, title, null);
+
+            var cover = new InMemoryRandomAccessStream();
+            try
+            {
+                using var writer = new DataWriter(cover);
+                writer.WriteBytes(picture);
+                await writer.StoreAsync();
+                writer.DetachStream();
+                cover.Seek(0);
+                return new Metadata(artist, title, RandomAccessStreamReference.CreateFromStream(cover), cover);
+            }
+            catch
+            {
+                cover.Dispose();
+                return new Metadata(artist, title, null);
+            }
+        }
+
+        internal async Task PublishLatestAsync(Func<Task<Metadata>> prepare)
+        {
+            var dispatcher = _dispatcher;
+            if (dispatcher == null) return;
+            Metadata? metadata = null;
+            try
+            {
+                if (!dispatcher.CheckAccess())
+                {
+                    await dispatcher.InvokeAsync(() => PublishLatestAsync(prepare)).Task.Unwrap();
+                    return;
+                }
+                var publish = _publish;
+                if (_disposed || !_enabled || publish == null) return;
+                long generation = ++_metadataGeneration;
+                var prepared = await Task.Run(prepare).ConfigureAwait(false);
+                metadata = prepared;
+                await dispatcher.InvokeAsync(() =>
+                {
+                    if (generation != _metadataGeneration) return;
+                    publish(prepared);
+                    var previousCover = _publishedCover;
+                    _publishedCover = prepared.OwnedCover;
+                    metadata = null;
+                    previousCover?.Dispose();
+                });
+            }
+            catch { /* The media session is optional and can disappear during shutdown. */ }
+            finally { metadata?.OwnedCover?.Dispose(); }
+        }
+
+        private void PublishToSystem(Metadata metadata)
+        {
+            var updater = _smtc!.DisplayUpdater;
+            updater.Type = MediaPlaybackType.Music;
+            updater.MusicProperties.Title = metadata.Title ?? "Unknown Title";
+            updater.MusicProperties.Artist = metadata.Artist ?? "Unknown Artist";
+            updater.Thumbnail = metadata.Thumbnail;
             updater.Update();
         }
 
-        public void UpdateNowPlayingFromTags(string filePath)
+        private void ClearPublishedCover()
         {
-            if (_smtc == null || !_enabled) return;
-
-            // Tag parsing + extracting/writing the (often multi-MB) embedded cover art is real
-            // disk I/O. It used to run on the UI thread at the exact moment of a track transition,
-            // contributing to the visible stutter. Do that heavy work on a background thread, then
-            // marshal the actual SMTC update back to the UI thread (the control is tied to the app
-            // window; the StorageFile lookup of the already-written temp file + updater.Update()
-            // are light).
-            _ = Task.Run(() =>
+            try
             {
-                string? artist = null;
-                string? title = null;
-                string? coverPath = null;
-
-                try
-                {
-                    using var tagFile = TagLib.File.Create(filePath);
-                    artist = tagFile.Tag.FirstPerformer;
-                    title = tagFile.Tag.Title;
-
-                    // Extract embedded album art to temp file for SMTC
-                    if (tagFile.Tag.Pictures?.Length > 0)
-                    {
-                        var pic = tagFile.Tag.Pictures[0];
-                        // Per-session GUID filename to avoid predictable temp file names
-                        coverPath = Path.Combine(Path.GetTempPath(), $"audioauditor_smtc_cover_{_sessionGuid}.jpg");
-                        File.WriteAllBytes(coverPath, pic.Data.Data);
-                    }
-                }
-                catch { }
-
-                if (string.IsNullOrWhiteSpace(title))
-                    title = Path.GetFileNameWithoutExtension(filePath);
-
-                void PushUpdate() { try { _ = UpdateNowPlaying(artist, title, coverPath); } catch { } }
-                var dispatcher = System.Windows.Application.Current?.Dispatcher;
-                if (dispatcher != null)
-                    dispatcher.InvokeAsync(PushUpdate);
-                else
-                    PushUpdate();
-            });
+                if (_smtc != null) _smtc.DisplayUpdater.ClearAll();
+            }
+            catch { /* The OS may already have closed this session. */ }
+            finally
+            {
+                _publishedCover?.Dispose();
+                _publishedCover = null;
+            }
         }
 
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
-
-            if (_smtc != null)
-            {
-                _smtc.IsEnabled = false;
-                _smtc.ButtonPressed -= Smtc_ButtonPressed;
-            }
-
-            // Clean up the per-session cover temp file on dispose
+            _metadataGeneration++;
             try
             {
-                var coverPath = Path.Combine(Path.GetTempPath(), $"audioauditor_smtc_cover_{_sessionGuid}.jpg");
-                if (File.Exists(coverPath))
-                    File.Delete(coverPath);
+                if (_smtc != null)
+                {
+                    _smtc.IsEnabled = false;
+                    _smtc.ButtonPressed -= Smtc_ButtonPressed;
+                }
             }
-            catch { }
+            finally { ClearPublishedCover(); }
         }
     }
 }

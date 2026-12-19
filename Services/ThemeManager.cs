@@ -8,10 +8,6 @@ using AudioQualityChecker.Models;
 using AudioQualityChecker.Abstractions;
 using AudioQualityChecker.Theming;
 
-// NOTICE: Embedding malicious code in theme/settings files or their loading
-// routines is still malware distribution and a criminal offense.
-// Legitimate forks: rename assemblies in .csproj to disable integrity checks.
-
 namespace AudioQualityChecker.Services
 {
     public enum LoopMode { Off, All, One }
@@ -34,7 +30,7 @@ namespace AudioQualityChecker.Services
         private static readonly string OptionsFile = Path.Combine(SettingsDir, "options.txt");
         private static readonly string SensitiveFile = ResolveSensitiveFile();
 
-        public static readonly List<string> AvailableThemes = new() { "Dark", "Ocean", "Light", "Amethyst", "Dreamsicle", "Goldenrod", "Emerald", "Blurple", "Crimson", "Brown" };
+        public static readonly List<string> AvailableThemes = new() { "Dark", "Ocean", "Light", "Amethyst", "Dreamsicle", "Goldenrod", "Emerald", "Blurple", "Crimson", "Brown", "Winter" };
         public static readonly List<string> AvailablePlaybarThemes = new() { "Follow Theme", "Blue Fire", "Neon Pulse", "Sunset Glow", "Purple Haze", "Minimal", "Golden Wave", "Emerald Wave", "Blurple Wave", "Crimson Wave", "Brown Wave", "Rainbow Bars" };
 
         public static readonly List<string> AvailableMusicServices = new()
@@ -136,6 +132,8 @@ namespace AudioQualityChecker.Services
 
         // Spatial Audio
         public static bool SpatialAudioEnabled { get; set; }
+        /// <summary>Crossfeed level: 0 Light, 1 Medium, 2 Strong.</summary>
+        public static int SpatialAudioStrength { get; set; } = 1;
 
         // Experimental AI Detection (spectral analysis — opt-in, higher false positives)
         public static bool ExperimentalAiDetection { get; set; }
@@ -154,18 +152,48 @@ namespace AudioQualityChecker.Services
         public static bool LufsEnabled { get; set; }
         public static bool ClippingDetectionEnabled { get; set; } = true;
         public static bool MqaDetectionEnabled { get; set; } = true;
-        public static bool DefaultAiDetectionEnabled { get; set; } = true;
+        public static bool BitDepthAnalysisEnabled { get; set; } = true;
+        public static bool HdcdDetectionEnabled { get; set; }
+        // Opt-in: "8D" detection needs the whole recording decoded.
+        public static bool EightDDetectionEnabled { get; set; }
+        // Opt-in, and off by default like the other full-file detectors: it decodes a 20-second
+        // excerpt and runs several thousand transforms over it.
+        public static bool MdctAlignmentCheckEnabled { get; set; }
+        public static bool FlagHiResUpsamplingAsFake { get; set; } = true;
+        public static bool DefaultAiDetectionEnabled { get; set; }
+        public static AiDetectionMode DefaultAiDetectionMode { get; set; } = AiDetectionMode.Standard;
+        public static bool OpenAiProvenanceBatchEnabled { get; set; }
+        public static bool OpenAiProvenancePrivacyAccepted { get; set; }
+
+        // Resemble PerTh v1 + v2. The local detector pack decodes v1 only, so this is the only
+        // route to v2.
+        public static bool ResembleWatermarkEnabled { get; set; }
+
+        // Provider-specific consent includes the direct route and combined Detect + Watermark cost.
+        public static bool ResembleUploadPrivacyAccepted { get; set; }
+        public static string ResembleUploadPrivacyVersion { get; set; } = "";
         public static bool BpmDetectionEnabled { get; set; }
         public static string ScanPerformanceDefaultsVersion { get; set; } = "";
 
-        // SH Labs AI Detection (API-based — opt-in, uses rate-limited proxy)
-        public static bool SHLabsAiDetection { get; set; }
+        // COSMIC AI music detection (opt-in; uploads each file with the user's own API key,
+        // which lives in CredentialStore, not here).
+        public static bool CosmicAiDetection { get; set; }
 
-        // SH Labs privacy notice accepted — must be true before SH Labs can be used
-        public static bool SHLabsPrivacyAccepted { get; set; }
+        // COSMIC's upload explanation accepted — must be true before COSMIC runs during a scan.
+        public static bool CosmicPrivacyAccepted { get; set; }
 
-        // User's own SH Labs API key (bypasses proxy, no rate limits, stored locally)
-        public static string SHLabsCustomApiKey { get; set; } = "";
+        // "Don't ask before each scan" on the COSMIC batch prompt (each new file spends a credit).
+        public static bool CosmicSkipBatchConfirm { get; set; }
+
+        // Before a long scan, offer to leave out the slower checks for that scan only. On by default;
+        // "Don't ask again" on the prompt turns it off, and Settings > Analysis turns it back on.
+        public static bool SlowScanPromptEnabled { get; set; } = true;
+
+        // The one-time COSMIC announcement: "don't show again" ticked, and which app version last
+        // showed it (so it appears once per install, not on every launch).
+        public static bool CosmicNoticeDismissed { get; set; }
+        public static string CosmicNoticeShownVersion { get; set; } = "";
+        public static DateTime CosmicSetupReminderLastShownUtc { get; set; } = DateTime.MinValue;
 
         // AI Detection config popup dismissed — shown once to new/upgrading users
         public static bool AiConfigDismissed { get; set; }
@@ -218,10 +246,39 @@ namespace AudioQualityChecker.Services
         // Always run full audio file pass even when all detectors are disabled
         public static bool AlwaysFullAnalysis { get; set; }
 
-        // Spectrogram export quality settings (off by default)
+        // Spectrogram rendering settings
         public static bool SpectrogramHiFiMode { get; set; }
-        public static bool SpectrogramMagmaColormap { get; set; }
+        public static SpectrogramColormap SpectrogramColormap { get; set; }
+        public static SpectrogramWindowFunction SpectrogramWindowFunction { get; set; }
+        public static int SpectrogramViewFloorDb { get; set; } = (int)SpectrogramMetadata.DefaultFloorDb;
+        public static int SpectrogramViewCeilingDb { get; set; } = (int)SpectrogramMetadata.DefaultCeilingDb;
+        public static bool SpectrogramViewMarkers { get; set; } = true;
+        public static bool SpectrogramViewCutoff { get; set; } = true;
+
+        /// <summary>
+        /// The Avalonia build only knows this on/off key, so it stays in options.txt beside
+        /// <see cref="SpectrogramColormap"/>. Turning it off only clears Magma, never another colormap.
+        /// </summary>
+        public static bool SpectrogramMagmaColormap
+        {
+            get => SpectrogramColormap == SpectrogramColormap.Magma;
+            set
+            {
+                if (value) SpectrogramColormap = SpectrogramColormap.Magma;
+                else if (SpectrogramColormap == SpectrogramColormap.Magma) SpectrogramColormap = SpectrogramColormap.Default;
+            }
+        }
+
+        /// <summary>Look of the main-window strip and comparisons: the full level range, always.</summary>
+        public static SpectrogramOptions SpectrogramStripOptions => new(SpectrogramWindowFunction, SpectrogramColormap);
+
+        /// <summary>Look of the large viewer and exported images, including the level range set in the viewer.</summary>
+        public static SpectrogramOptions SpectrogramViewOptions => SpectrogramViewCeilingDb > SpectrogramViewFloorDb
+            ? new(SpectrogramWindowFunction, SpectrogramColormap, SpectrogramViewFloorDb, SpectrogramViewCeilingDb)
+            : SpectrogramStripOptions;
+
         public static int LastSettingsTab { get; set; }
+        public static string LastSettingsCategory { get; set; } = "";
 
         // Frequency cutoff allow-listing: files with cutoff >= threshold won't be flagged
         public static bool FrequencyCutoffAllowEnabled { get; set; }       // default false
@@ -230,6 +287,10 @@ namespace AudioQualityChecker.Services
         // UI animations — decorative animations (glow motion, playbar pulse, lyric transitions)
         // On by default to preserve the standard UI; visualizer and waveform are unaffected.
         public static bool AnimationsEnabled { get; set; } = true;
+        // Short one-shot UI transitions (hover fades, window/view fades, theme crossfade).
+        // Also gated by Reduce Motion and Battery Saver through UiMotion.Active.
+        public static bool SmoothTransitionsEnabled { get; set; } = true;
+        public static bool ShowRefreshButton { get; set; }
 
         // Scan cache — remember previously analyzed files
         public static bool ScanCacheEnabled { get; set; }
@@ -321,9 +382,14 @@ namespace AudioQualityChecker.Services
         // Registry key path for cross-install persistence
         private const string RegistryKeyPath = @"Software\AudioAuditor";
 
+        // A separate settings folder is its own profile: it must neither read nor change the user's flags.
+        private static bool UsesIsolatedProfile =>
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AUDIOAUDITOR_SETTINGS_DIR"));
+
         /// <summary>Write a flag to the Windows registry so it survives reinstalls.</summary>
         public static void SetRegistryFlag(string name, bool value)
         {
+            if (UsesIsolatedProfile) return;
             try
             {
                 using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RegistryKeyPath);
@@ -340,6 +406,7 @@ namespace AudioQualityChecker.Services
         /// <summary>Read a flag from the Windows registry.</summary>
         public static bool GetRegistryFlag(string name)
         {
+            if (UsesIsolatedProfile) return false;
             try
             {
                 using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RegistryKeyPath);
@@ -354,20 +421,22 @@ namespace AudioQualityChecker.Services
         public static readonly string[] ColumnHeaderOrder =
         {
             "★", "Status", "Title", "Artist", "Filename", "Path", "Sample Rate", "Bits", "Ch",
-            "Duration", "Size", "Bitrate", "Actual BR", "Format", "Max Freq", "Clipping", "BPM",
-            "Replay Gain", "DR", "MQA", "AI", "Fake Stereo", "Silence", "Date Modified",
-            "Date Created", "True Peak", "LUFS", "Rip Log"
+            "Duration", "Size", "Bitrate", "Detected BR", "Format", "Max Freq", "Clipping", "BPM",
+            "Replay Gain", "DR", "MQA", "Resolution", "HDCD", "8D", "AI", "Fake Stereo", "Silence", "Date Modified",
+            "Date Created", "True Peak", "LUFS", "LRA", "PLR", "Rip Log"
         };
 
         private static readonly string[] DefaultHiddenColumnHeaders =
         {
-            "★", "BPM", "DR", "Date Created", "True Peak", "LUFS", "Rip Log", "Silence"
+            "★", "BPM", "DR", "Date Created", "True Peak", "LUFS", "LRA", "PLR", "Rip Log", "Silence"
         };
 
         private static readonly HashSet<string> AnalysisColumnHeaders = new(StringComparer.OrdinalIgnoreCase)
         {
+            "Audio Defects",
+            "Integrity",
             "BPM", "DR", "True Peak", "LUFS", "Rip Log", "Silence",
-            "Clipping", "MQA", "AI", "Fake Stereo"
+            "Clipping", "MQA", "Resolution", "HDCD", "8D", "AI", "Fake Stereo"
         };
 
         private const int MinimumUsableVisibleColumns = 4;
@@ -448,6 +517,14 @@ namespace AudioQualityChecker.Services
         public static string NormalizeColumnHeader(string header)
         {
             var normalized = (header ?? "").Trim();
+            if (normalized.Equals("Actual BR", StringComparison.OrdinalIgnoreCase)
+                || normalized.Equals("Actual Bitrate", StringComparison.OrdinalIgnoreCase)
+                || normalized.Equals("Detected Bitrate", StringComparison.OrdinalIgnoreCase)) return "Detected BR";
+            if (normalized.Equals("Reported BPM", StringComparison.OrdinalIgnoreCase)
+                || normalized.Equals("Detected BPM", StringComparison.OrdinalIgnoreCase)) return "BPM";
+            if (normalized.Equals("Surround / Immersive", StringComparison.OrdinalIgnoreCase)) return "TrueHD";
+            if (normalized.Equals("TrueHD / Atmos", StringComparison.OrdinalIgnoreCase)) return "TrueHD";
+            if (normalized.Equals("TrueHD / MLP", StringComparison.OrdinalIgnoreCase)) return "TrueHD";
             return normalized.Equals("File Name", StringComparison.OrdinalIgnoreCase) ? "Filename" : normalized;
         }
 
@@ -457,7 +534,7 @@ namespace AudioQualityChecker.Services
 
             foreach (var header in AnalysisColumnHeaders)
             {
-                if (IsAnalysisColumnEnabled(header))
+                if (IsAnalysisColumnActive(header))
                     hidden.Remove(header);
                 else
                     hidden.Add(header);
@@ -482,10 +559,16 @@ namespace AudioQualityChecker.Services
             }
         }
 
+        private static bool IsAnalysisColumnActive(string header) =>
+            IsAnalysisColumnEnabled(header) || NormalizeColumnHeader(header) == "AI"
+                && (ExperimentalAiDetection || CosmicAiDetection || OpenAiProvenanceBatchEnabled || ResembleWatermarkEnabled);
+
         public static bool IsAnalysisColumnEnabled(string header)
         {
             return NormalizeColumnHeader(header) switch
             {
+                "Integrity" => IntegrityVerificationEnabled,
+                "Audio Defects" => AudioDefectsEnabled,
                 "BPM" => BpmDetectionEnabled,
                 "DR" => DynamicRangeEnabled,
                 "True Peak" => TruePeakEnabled,
@@ -494,6 +577,9 @@ namespace AudioQualityChecker.Services
                 "Silence" => SilenceDetectionEnabled,
                 "Clipping" => ClippingDetectionEnabled,
                 "MQA" => MqaDetectionEnabled,
+                "Resolution" => BitDepthAnalysisEnabled,
+                "HDCD" => HdcdDetectionEnabled,
+                "8D" => EightDDetectionEnabled,
                 "AI" => DefaultAiDetectionEnabled,
                 "Fake Stereo" => FakeStereoDetectionEnabled,
                 _ => true
@@ -504,6 +590,12 @@ namespace AudioQualityChecker.Services
         {
             switch (NormalizeColumnHeader(header))
             {
+                case "Audio Defects":
+                    AudioDefectsEnabled = enabled;
+                    break;
+                case "Integrity":
+                    IntegrityVerificationEnabled = enabled;
+                    break;
                 case "BPM":
                     BpmDetectionEnabled = enabled;
                     AudioAnalyzer.EnableBpmDetection = enabled;
@@ -535,6 +627,19 @@ namespace AudioQualityChecker.Services
                     MqaDetectionEnabled = enabled;
                     AudioAnalyzer.EnableMqaDetection = enabled;
                     break;
+                case "Resolution":
+                    BitDepthAnalysisEnabled = enabled;
+                    AudioAnalyzer.EnableBitDepthAnalysis = enabled;
+                    break;
+                case "HDCD":
+                    HdcdDetectionEnabled = enabled;
+                    AudioAnalyzer.EnableHdcdDetection = enabled;
+                    break;
+                case "8D":
+                    if (enabled && !EightDDetectionEnabled) RevealSurroundColumn();
+                    EightDDetectionEnabled = enabled;
+                    AudioAnalyzer.Enable8DDetection = enabled;
+                    break;
                 case "AI":
                     DefaultAiDetectionEnabled = enabled;
                     AudioAnalyzer.EnableDefaultAiDetection = enabled;
@@ -558,7 +663,7 @@ namespace AudioQualityChecker.Services
 
             foreach (var header in AnalysisColumnHeaders)
             {
-                if (IsAnalysisColumnEnabled(header))
+                if (IsAnalysisColumnActive(header))
                     hidden.Remove(header);
                 else
                     hidden.Add(header);
@@ -577,6 +682,9 @@ namespace AudioQualityChecker.Services
         private static bool EnsureUsableColumnSet(HashSet<string> hidden)
         {
             int visibleCount = ColumnHeaderOrder.Count(header => !hidden.Contains(header));
+            // Count the combined column in place of the retired standalone 8D column.
+            if (!hidden.Contains("8D")) visibleCount--;
+            if (!hidden.Contains("TrueHD")) visibleCount++;
             if (visibleCount >= MinimumUsableVisibleColumns)
                 return false;
 
@@ -586,7 +694,7 @@ namespace AudioQualityChecker.Services
 
             foreach (var header in AnalysisColumnHeaders)
             {
-                if (IsAnalysisColumnEnabled(header))
+                if (IsAnalysisColumnActive(header))
                     hidden.Remove(header);
                 else
                     hidden.Add(header);
@@ -736,6 +844,7 @@ namespace AudioQualityChecker.Services
             string saved = LoadSavedTheme();
             ApplyTheme(saved);
             LoadPlayOptions();
+            MigrateEightDColumn();
 
             // Apply the persisted app-wide font (built-in name or a previously-copied custom font file).
             try { ApplyFont(AppFontFamily); }
@@ -762,6 +871,10 @@ namespace AudioQualityChecker.Services
         /// </summary>
         private static void MigrateSessionFromTemp()
         {
+            // An isolated settings/session profile must not consume the real user's legacy file.
+            if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AUDIOAUDITOR_SETTINGS_DIR"))
+                || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AUDIOAUDITOR_SENSITIVE_FILE")))
+                return;
             try
             {
                 string oldFile = Path.Combine(Path.GetTempPath(), "AudioAuditor_session.dat");
@@ -849,10 +962,6 @@ namespace AudioQualityChecker.Services
                         case "SpotifyClientId": SpotifyClientId = sp[1]; break;
                         case "SpotifyClientSecret": SpotifyClientSecret = sp[1]; break;
                         case "YouTubeApiKey": YouTubeApiKey = sp[1]; break;
-                        case "SHLabsCustomApiKey":
-                            SHLabsCustomApiKey = sp[1];
-                            SHLabsDetectionService.CustomApiKey = sp[1];
-                            break;
                     }
                 }
             }
@@ -899,13 +1008,23 @@ namespace AudioQualityChecker.Services
                         return;
                 }
 
-                var credentialKeys = CredentialStore.Keys.ToHashSet(StringComparer.Ordinal);
+                // Retired credentials (a service the app no longer uses) are removed, not migrated.
+                var credentialKeys = CredentialStore.Keys.Concat(CredentialStore.RetiredKeys)
+                    .ToHashSet(StringComparer.Ordinal);
                 if (lines.Any(l =>
                     l.IndexOf('=') is int separator && separator > 0 &&
                     credentialKeys.Contains(l[..separator])))
                 {
-                    OptionsFileStore.Merge(OptionsFile, CredentialStore.Keys.Select(key =>
+                    OptionsFileStore.Merge(OptionsFile, credentialKeys.Select(key =>
                         new KeyValuePair<string, string?>(key, null)));
+                }
+                CredentialStore.PurgeRetired();
+
+                // SH Labs' result cache and quota counter, left behind by builds that used it.
+                foreach (var retired in new[] { "shlabs_cache.dat", "shlabs_usage.dat" })
+                {
+                    try { File.Delete(Path.Combine(AppPaths.DocumentsDirectory, retired)); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 }
             }
             catch (Exception ex)
@@ -946,7 +1065,7 @@ namespace AudioQualityChecker.Services
               "Trebuchet MS", "Georgia", "Times New Roman", "Comic Sans MS", "Consolas", "Courier New" };
 
         private static string CustomFontsFolder =>
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AudioAuditor", "Fonts");
+            Path.Combine(SettingsDir, "Fonts");
 
         /// <summary>Applies a built-in font by name, or a custom font file (copied into the app's
         /// font folder so it survives the original file moving/being deleted), app-wide via the
@@ -956,16 +1075,22 @@ namespace AudioQualityChecker.Services
             FontFamily resolved;
             string persistedValue;
 
-            if (!string.IsNullOrWhiteSpace(fontNameOrPath) && Path.IsPathRooted(fontNameOrPath) && File.Exists(fontNameOrPath))
+            if (!string.IsNullOrWhiteSpace(fontNameOrPath) && Path.IsPathRooted(fontNameOrPath))
             {
+                string source = Path.GetFullPath(fontNameOrPath);
+                // Validate before copying, and never replace a working import with an invalid font.
+                var glyph = new GlyphTypeface(new Uri(source));
+                string familyName = glyph.FamilyNames.TryGetValue(System.Globalization.CultureInfo.GetCultureInfo("en-US"), out var english)
+                    ? english : glyph.FamilyNames.Values.First();
+                using var input = File.OpenRead(source);
+                string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(input))[..12];
                 Directory.CreateDirectory(CustomFontsFolder);
-                string destPath = Path.Combine(CustomFontsFolder, Path.GetFileName(fontNameOrPath));
-                if (!string.Equals(Path.GetFullPath(fontNameOrPath), Path.GetFullPath(destPath), StringComparison.OrdinalIgnoreCase))
-                    File.Copy(fontNameOrPath, destPath, overwrite: true);
+                string destPath = source.StartsWith(CustomFontsFolder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                    ? source : Path.Combine(CustomFontsFolder, digest, Path.GetFileName(source));
+                Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
+                if (!File.Exists(destPath)) File.Copy(source, destPath);
 
                 var folderUri = new Uri(Path.GetDirectoryName(destPath) + Path.DirectorySeparatorChar, UriKind.Absolute);
-                var familyName = Fonts.GetFontFamilies(new Uri(destPath, UriKind.Absolute)).FirstOrDefault()?.Source
-                    ?? Path.GetFileNameWithoutExtension(destPath);
                 resolved = new FontFamily(folderUri, "./#" + familyName);
                 persistedValue = destPath;
             }
@@ -976,6 +1101,8 @@ namespace AudioQualityChecker.Services
                 persistedValue = name;
             }
 
+            if (!resolved.GetTypefaces().Any(t => t.TryGetGlyphTypeface(out _)))
+                throw new ArgumentException("The selected font is not available.");
             Application.Current.Resources["AppFontFamily"] = resolved;
             AppFontFamily = persistedValue;
             SavePlayOptions();
@@ -989,6 +1116,11 @@ namespace AudioQualityChecker.Services
             if (!AvailableThemes.Contains(themeName) && GetThemeDefinition(themeName) == null)
                 themeName = "Blurple";
 
+            // A pre-built Settings window shows the theme it was built with; a change made from
+            // anywhere else (e.g. the seasonal theme) must mark it stale. Re-applying the same
+            // theme, which Now Playing does often, is not a change.
+            if (!themeName.Equals(_currentTheme, StringComparison.Ordinal))
+                BumpSettingsRevision();
             _currentTheme = themeName;
             AudioQualityChecker.AudioAuditorSettings.CurrentThemeName = themeName;
             var customTheme = GetThemeDefinition(themeName);
@@ -1002,6 +1134,9 @@ namespace AudioQualityChecker.Services
                 res[kvp.Key] = kvp.Value;
             }
             ApplyGlassResources(res, colors, customTheme);
+            res["WinterDecorVisibility"] = customTheme == null
+                && themeName.Equals(ThemePalettes.WinterTheme, StringComparison.OrdinalIgnoreCase)
+                    ? Visibility.Visible : Visibility.Collapsed;
 
             // Keep playbar accent in sync
             UpdatePlaybarAccentResource();
@@ -1112,6 +1247,7 @@ namespace AudioQualityChecker.Services
                 "Blurple"    => ColorToRef(0x2C, 0x2D, 0x56),
                 "Crimson"    => ColorToRef(0x2E, 0x14, 0x18),
                 "Brown"      => ColorToRef(0x2E, 0x22, 0x16),
+                "Winter"     => ColorToRef(0x1A, 0x26, 0x32),
                 _            => ColorToRef(0x2D, 0x2D, 0x30), // Dark
             };
         }

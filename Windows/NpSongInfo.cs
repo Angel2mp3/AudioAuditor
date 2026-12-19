@@ -86,10 +86,13 @@ namespace AudioQualityChecker
             var hidden = NpResolveHiddenSongInfo();
             bool prevWasText = false;
 
+            // Each item is one child so the row can drop whole items when it runs out of room, and a
+            // bullet never ends up stranded without the text it belongs to.
             void AddText(string text, Brush? brush = null, bool semibold = false)
             {
+                var item = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
                 if (prevWasText)
-                    NpSongInfoPanel.Children.Add(new TextBlock
+                    item.Children.Add(new TextBlock
                     {
                         Text = "  •  ",
                         FontSize = 10,
@@ -97,7 +100,7 @@ namespace AudioQualityChecker
                         FontFamily = new FontFamily("Segoe UI"),
                         VerticalAlignment = VerticalAlignment.Center,
                     });
-                NpSongInfoPanel.Children.Add(new TextBlock
+                item.Children.Add(new TextBlock
                 {
                     Text = text,
                     FontSize = 10,
@@ -106,11 +109,14 @@ namespace AudioQualityChecker
                     FontFamily = new FontFamily("Segoe UI"),
                     VerticalAlignment = VerticalAlignment.Center,
                 });
+                OverflowHidingPanel.SetLabel(item, text);
+                NpSongInfoPanel.Children.Add(item);
                 prevWasText = true;
             }
 
-            void AddPill(Border pill)
+            void AddPill(Border pill, string label)
             {
+                OverflowHidingPanel.SetLabel(pill, label);
                 NpSongInfoPanel.Children.Add(pill);
                 prevWasText = false; // a pill breaks the text run — next text item gets no leading bullet
             }
@@ -180,20 +186,33 @@ namespace AudioQualityChecker
                         if (file.HasLufs) AddText(file.LufsDisplay);
                         break;
                     case "mqa":
-                        if (file.IsMqa) AddPill(NpCreateTag(file.IsMqaStudio ? "MQA Studio" : "MQA", "#00C2FF"));
+                        if (file.IsMqa) { string tag = file.IsMqaStudio ? "MQA Studio" : "MQA"; AddPill(NpCreateTag(tag, "#00C2FF"), tag); }
                         break;
                     case "alac":
-                        if (file.IsAlac) AddPill(NpCreateTag("ALAC", "#7ACC52"));
+                        if (file.IsAlac) AddPill(NpCreateTag("ALAC", "#7ACC52"), "ALAC");
                         break;
                     case "ai":
-                        if (file.AiVerdict == "Yes") AddPill(NpCreateTag("AI", "#FF6B6B"));
-                        else if (file.AiVerdict == "Possible") AddPill(NpCreateTag("AI?", "#FFC107"));
+                        if (file.AiAssessment == AudioQualityChecker.Models.AiAssessment.Confirmed || file.AiAssessment == AudioQualityChecker.Models.AiAssessment.Likely) AddPill(NpCreateTag("AI", "#FF6B6B"), "AI");
+                        else if (file.AiAssessment == AudioQualityChecker.Models.AiAssessment.Possible) AddPill(NpCreateTag("AI?", "#FFC107"), "AI?");
                         break;
                     case "fakestereo":
-                        if (file.IsFakeStereo) AddPill(NpCreateTag("Fake Stereo", "#FFA500"));
+                        if (file.IsFakeStereo) AddPill(NpCreateTag("Fake Stereo", "#FFA500"), "Fake Stereo");
                         break;
                 }
             }
+
+            // Shown in place of whatever didn't fit; the panel fills in the count and the hover list.
+            var overflow = new TextBlock
+            {
+                Width = 30,
+                FontSize = 10,
+                Foreground = defaultBrush,
+                FontFamily = new FontFamily("Segoe UI"),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextAlignment = TextAlignment.Right,
+            };
+            OverflowHidingPanel.SetIsIndicator(overflow, true);
+            NpSongInfoPanel.Children.Add(overflow);
         }
 
         /// <summary>Shows a transient status string (e.g. lyric-search progress) in place of the info row.</summary>

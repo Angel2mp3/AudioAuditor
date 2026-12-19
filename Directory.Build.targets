@@ -1,0 +1,40 @@
+<Project>
+  <PropertyGroup>
+    <UsesTrueHdWorker Condition="'$(MSBuildProjectName)' == 'AudioQualityChecker' or '$(MSBuildProjectName)' == 'AudioAuditorCLI' or '$(MSBuildProjectName)' == 'AudioAuditor.Avalonia'">true</UsesTrueHdWorker>
+    <TrueHdWorkerProject>$(MSBuildThisFileDirectory)AudioAuditor.TrueHd.Worker/AudioAuditor.TrueHd.Worker.csproj</TrueHdWorkerProject>
+    <UsesTrueHdWorker Condition="'$(MSBuildProjectName)' == 'AudioAuditor.Core.Tests' or '$(MSBuildProjectName)' == 'AudioAuditor.Windows.Tests'">true</UsesTrueHdWorker>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'AudioQualityChecker' or '$(MSBuildProjectName)' == 'AudioAuditorCLI' or '$(MSBuildProjectName)' == 'AudioAuditor.Avalonia' or '$(MSBuildProjectName)' == 'AudioAuditor.TrueHd.Worker'">
+    <Content Include="$(MSBuildThisFileDirectory)LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="CopyTrueHdDevelopmentWorker" AfterTargets="Build" Condition="'$(UsesTrueHdWorker)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <MSBuild Projects="$(TrueHdWorkerProject)" Targets="GetTargetPath" BuildInParallel="false">
+      <Output TaskParameter="TargetOutputs" ItemName="TrueHdWorkerAssembly" />
+    </MSBuild>
+    <PropertyGroup>
+      <TrueHdDevelopmentDir>@(TrueHdWorkerAssembly->'%(RootDir)%(Directory)')</TrueHdDevelopmentDir>
+    </PropertyGroup>
+    <Error Condition="'$(TrueHdDevelopmentDir)' == ''" Text="The TrueHD worker output directory was not resolved." />
+    <ItemGroup>
+      <TrueHdWorkerFiles Include="$(TrueHdDevelopmentDir)/*" Exclude="$(TrueHdDevelopmentDir)/*.pdb" />
+    </ItemGroup>
+    <Copy SourceFiles="@(TrueHdWorkerFiles)" DestinationFolder="$(TargetDir)tools/truehd" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishTrueHdWorker" BeforeTargets="_ComputeFilesToBundle;CopyFilesToPublishDirectory" Condition="'$(UsesTrueHdWorker)' == 'true' and '$(RuntimeIdentifier)' != ''">
+    <PropertyGroup>
+      <TrueHdWorkerPublishDir>$(MSBuildThisFileDirectory)_local/build/truehd-worker/$(Configuration)/$(RuntimeIdentifier)/</TrueHdWorkerPublishDir>
+      <TrueHdWorkerFileName>AudioAuditor.TrueHd.Worker</TrueHdWorkerFileName>
+      <TrueHdWorkerFileName Condition="$(RuntimeIdentifier.StartsWith('win'))">AudioAuditor.TrueHd.Worker.exe</TrueHdWorkerFileName>
+    </PropertyGroup>
+    <MSBuild Projects="$(TrueHdWorkerProject)" Targets="Publish" BuildInParallel="false"
+             RemoveProperties="OutputPath;AssemblyName;TargetName"
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=true;PublishSingleFile=true;PublishTrimmed=false;IncludeAllContentForSelfExtract=true;IncludeNativeLibrariesForSelfExtract=true;DebugType=none;DebugSymbols=false;PublishDir=$(TrueHdWorkerPublishDir)" />
+    <Error Condition="!Exists('$(TrueHdWorkerPublishDir)AudioAuditor.TrueHd.Worker.exe') and !Exists('$(TrueHdWorkerPublishDir)AudioAuditor.TrueHd.Worker')" Text="The self-contained TrueHD worker was not published to its expected directory." />
+    <ItemGroup>
+      <ResolvedFileToPublish Include="$(TrueHdWorkerPublishDir)$(TrueHdWorkerFileName)">
+        <RelativePath>tools/truehd/$(TrueHdWorkerFileName)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+</Project>

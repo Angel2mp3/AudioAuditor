@@ -88,8 +88,9 @@ namespace AudioQualityChecker
             NpEnsureColorDriftBrush();
             if (_npBgAnimTimer != null) return;
             _npBgAngle = 45;
-            // Start at the throttled cadence if the frame-synced lyric loop is already live.
-            _npBgAnimTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(_npLyricRendering ? 100 : 50) };
+            // Each tick redraws the whole window. The rotation is slow enough that 10 steps a
+            // second is as smooth as 20, at about half the GPU cost.
+            _npBgAnimTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
             _npBgAnimTimer.Tick += NpBgAnim_Tick;
             _npBgAnimTimer.Start();
         }
@@ -153,28 +154,20 @@ namespace AudioQualityChecker
         private void NpRefreshAmbientMotionState()
         {
             if (!_npVisible) return;
-            bool playing = _player?.IsPlaying == true;
-            _npMotionFrozen = !playing || _npResizeActive || _npTransitionFreeze;
-
-            if (_npMotionFrozen)
+            if (!IsNowPlayingUiActive() || _player?.IsPlaying != true || _npResizeActive || _npTransitionFreeze)
             {
-                _npBgAnimTimer?.Stop();
-                _npGlowPulseTimer?.Stop();
-                _npShootingStarTimer?.Stop();
-                _npLightningTimer?.Stop();
-                _npFishTimer?.Stop();
-                _npBackgroundCycleTimer?.Stop();
-                foreach (var clock in _npParticleClocks) clock.Controller?.Pause();
+                NpFreezeParticleMotion();
             }
             else
             {
+                _npMotionFrozen = false;
                 // Only resume timers that exist (i.e. their effect is active); null = not running.
                 _npBgAnimTimer?.Start();
                 if (_npGlowPulseTimer != null && _npCoverGlowSize > 0) _npGlowPulseTimer.Start();
                 _npShootingStarTimer?.Start();
                 _npLightningTimer?.Start();
                 _npFishTimer?.Start();
-                _npBackgroundCycleTimer?.Start();
+                NpResumeBackgroundCycleTimer();
                 foreach (var clock in _npParticleClocks) clock.Controller?.Resume();
             }
         }
@@ -264,7 +257,8 @@ namespace AudioQualityChecker
             if (NpBgGradient.Background is LinearGradientBrush lgb && !lgb.IsFrozen)
             {
                 double speed = ThemeManager.ClampNpBackgroundAnimationSpeed(ThemeManager.NpBackgroundAnimationSpeed);
-                _npBgAngle = (_npBgAngle + 0.15 * speed) % 360;
+                // The drift has always run at half speed while timed lyrics are playing.
+                _npBgAngle = (_npBgAngle + (_npLyricRendering ? 0.15 : 0.30) * speed) % 360;
                 double rad = _npBgAngle * Math.PI / 180.0;
                 double cos = Math.Cos(rad), sin = Math.Sin(rad);
                 lgb.StartPoint = new System.Windows.Point(0.5 - cos * 0.5, 0.5 - sin * 0.5);
@@ -363,8 +357,23 @@ namespace AudioQualityChecker
                 _npBackgroundCycleTimer.Start();
         }
 
-        private void NpBackgroundCycleTimer_Tick(object? sender, EventArgs e) =>
+        // The timer outlives the setting (it is kept for a cheap resume), so both resume and tick
+        // re-check it; otherwise turning cycling off only lasted until playback resumed.
+        private void NpResumeBackgroundCycleTimer()
+        {
+            if (ThemeManager.NpBackgroundCycleEnabled) _npBackgroundCycleTimer?.Start();
+            else _npBackgroundCycleTimer?.Stop();
+        }
+
+        private void NpBackgroundCycleTimer_Tick(object? sender, EventArgs e)
+        {
+            if (!ThemeManager.NpBackgroundCycleEnabled)
+            {
+                _npBackgroundCycleTimer?.Stop();
+                return;
+            }
             NpAdvanceBackgroundAnimation();
+        }
 
         private void NpAdvanceBackgroundAnimation()
         {
@@ -384,8 +393,6 @@ namespace AudioQualityChecker
         // Unified entry point for the per-particle background modes (Stars / Rain / Snow).
         private void NpStartParticleField(string mode)
         {
-            _npBgAnimTimer?.Stop();
-            _npBgAnimTimer = null;
             if (NpStarsCanvas == null || !IsNowPlayingUiActive())
                 return;
 

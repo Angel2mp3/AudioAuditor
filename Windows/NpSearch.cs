@@ -43,16 +43,19 @@ namespace AudioQualityChecker
 
         /// <summary>Drops cached NP search logos so edited custom icons/services re-render.</summary>
         public void InvalidateNpSearchLogoCache() => _npSearchLogoCache.Clear();
-        private void NpSearch_Click(object sender, RoutedEventArgs e)
-        {
-            if (NpGetCurrentTrackForSearch() is null)
-            {
-                ErrorDialog.Show("Nothing playing", "Start playing a song to look it up.", this);
-                return;
-            }
 
-            NpBuildSearchServicesList();
-            NpSearchPopup.IsOpen = true;
+        private void NpSearch_Click(object sender, RoutedEventArgs e) =>
+            NpToggleQuickPopup("search", NpSearchPopup, NpPrepareSearch);
+
+        private void NpPrepareSearch()
+        {
+            bool playing = NpGetCurrentTrackForSearch() != null;
+            NpSearchHeading.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
+            if (playing) { NpBuildSearchServicesList(); return; }
+            NpSearchServicesList.Children.Clear();
+            var hint = new TextBlock { Text = "Start playing a song to look it up.", FontSize = 12 };
+            hint.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+            NpSearchServicesList.Children.Add(hint);
         }
 
         /// <summary>The track to search: the one that's playing (NP always reflects playback).</summary>

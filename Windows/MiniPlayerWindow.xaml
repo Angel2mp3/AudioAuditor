@@ -1,6 +1,7 @@
 <Window x:Class="AudioQualityChecker.MiniPlayerWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="clr-namespace:AudioQualityChecker.Services"
         Title="AudioAuditor Mini"
         Width="400" SizeToContent="Height"
         MinHeight="120" MinWidth="320"
@@ -153,7 +154,9 @@
                             <Border.Effect>
                                 <DropShadowEffect ShadowDepth="0" BlurRadius="12" Opacity="0.4" Color="Black"/>
                             </Border.Effect>
-                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                            </ScrollViewer>
                         </Border>
                     </ControlTemplate>
                 </Setter.Value>
@@ -251,7 +254,7 @@
                         </Border>
                         <Border x:Name="CoverBorder" CornerRadius="8"
                                 Background="{DynamicResource GlassPanelBg}" ClipToBounds="True"
-                                MouseLeftButtonDown="Cover_Click" Cursor="Hand"
+                                MouseLeftButtonDown="Cover_Click" services:KeyboardAction.Event="MouseLeftButtonDown" AutomationProperties.Name="Restore main player" Cursor="Hand"
                                 ToolTip="Click to restore main window">
                             <Border.Effect>
                                 <DropShadowEffect ShadowDepth="0" BlurRadius="8" Opacity="0.3" Color="Black"/>
@@ -362,7 +365,7 @@
                                     ClipToBounds="False"/>
                             <Slider x:Name="SeekSlider"
                                     Minimum="0" Maximum="100"
-                                    IsMoveToPointEnabled="True"
+                                    IsMoveToPointEnabled="False"
                                     VerticalAlignment="Center"
                                     Style="{StaticResource MiniSeekSlider}"
                                     PreviewMouseLeftButtonDown="SeekSlider_MouseDown"

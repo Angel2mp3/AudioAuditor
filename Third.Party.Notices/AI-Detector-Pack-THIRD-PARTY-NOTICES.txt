@@ -1,0 +1,56 @@
+AudioAuditor optional AI detector pack - component and license inventory
+========================================================================
+
+This separately distributed Windows x64 pack contains the following audited
+components.
+Original license and notice files supplied by every wheel are retained under
+runtime/Lib/site-packages/*-dist-info/licenses/ (or the dist-info root) and are
+covered by the pack's exhaustive manifest. PyTorch and NumPy retain their full
+nested third-party license trees. CPython's complete license and incorporated-
+software notices are retained as runtime/LICENSE.txt.
+
+Top-level detector components
+-----------------------------
+AudioSeal 0.2.0                 MIT
+PerTh / resemble-perth 1.0.1   MIT
+
+Runtime
+-------
+CPython 3.13.15                PSF License Version 2 and incorporated terms
+torch 2.13.0                   Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND
+                               BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT
+numpy 2.5.2                    BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0
+einops 0.8.2                   MIT
+PyYAML 6.0.3                   MIT
+setuptools 83.0.0              MIT, including retained vendored notices
+filelock 3.32.3                MIT
+typing-extensions 4.16.0       PSF-2.0
+SymPy 1.14.0                   BSD-3-Clause
+NetworkX 3.6.1                 BSD-3-Clause
+Jinja2 3.1.6                   BSD-3-Clause
+fsspec 2026.7.0                BSD-3-Clause
+mpmath 1.3.0                   BSD-3-Clause
+MarkupSafe 3.0.3               BSD-3-Clause
+
+Official project locations
+--------------------------
+AudioSeal:         https://github.com/facebookresearch/audioseal
+PerTh:             https://github.com/resemble-ai/Perth
+CPython:           https://github.com/python/cpython
+PyTorch:           https://github.com/pytorch/pytorch
+NumPy:             https://github.com/numpy/numpy
+einops:            https://github.com/arogozhnikov/einops
+PyYAML:            https://github.com/yaml/pyyaml
+setuptools:        https://github.com/pypa/setuptools
+filelock:          https://github.com/tox-dev/py-filelock
+typing-extensions: https://github.com/python/typing_extensions
+SymPy:             https://github.com/sympy/sympy
+NetworkX:          https://github.com/networkx/networkx
+Jinja2:            https://github.com/pallets/jinja
+fsspec:            https://github.com/fsspec/filesystem_spec
+mpmath:            https://github.com/mpmath/mpmath
+MarkupSafe:        https://github.com/pallets/markupsafe
+
+Standalone copies of the AudioSeal and PerTh MIT licenses are also included in
+Third.Party.Notices. This inventory is informational; original license files in
+the detector pack contain the controlling terms.

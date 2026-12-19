@@ -1,3 +1,4 @@
+using AudioQualityChecker.Services.Analysis;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -13,9 +14,9 @@ namespace AudioQualityChecker.Services
 {
     public static partial class AudioAnalyzer
     {
-        private const int FftSize = 4096;
-        private const int AnalysisSegments = 100;
-        private const float ClippingThreshold = 0.9999f;
+        internal const int FftSize = 4096;
+        internal const int AnalysisSegments = 100;
+        internal const float ClippingThreshold = 0.9999f;
 
         /// <summary>Set to true to enable BPM detection. Defaults to false for performance.</summary>
         public static bool EnableBpmDetection { get; set; } = false;
@@ -27,7 +28,18 @@ namespace AudioQualityChecker.Services
         public static bool EnableLufs { get; set; }
         public static bool EnableClippingDetection { get; set; } = true;
         public static bool EnableMqaDetection { get; set; } = true;
-        public static bool EnableDefaultAiDetection { get; set; } = true;
+        public static bool EnableBitDepthAnalysis { get; set; } = true;
+        /// <summary>Off by default: it needs FFmpeg and decodes each eligible file a second time.</summary>
+        public static bool EnableHdcdDetection { get; set; }
+        /// <summary>Off by default: it needs the whole recording decoded, like DR and LUFS.</summary>
+        public static bool Enable8DDetection { get; set; }
+        /// <summary>
+        /// Opt-in MDCT frame-alignment check. Off by default: it costs about a second per file and
+        /// only earns that on a library someone actually suspects.
+        /// </summary>
+        public static bool EnableMdctAlignmentCheck { get; set; }
+        public static bool EnableDefaultAiDetection { get; set; }
+        public static AiDetectionMode DefaultAiDetectionMode { get; set; } = AiDetectionMode.Standard;
 
         // Silence detection fine-tuning (defaults mirror ThemeManager initial values)
         public static bool SilenceMinGapEnabled { get; set; }
@@ -41,7 +53,7 @@ namespace AudioQualityChecker.Services
         /// <summary>When set, RunFullFilePass cooperatively pauses at safe checkpoints.</summary>
         public static System.Threading.ManualResetEventSlim? PauseEvent { get; set; }
 
-        private static void WaitIfPaused(CancellationToken ct)
+        internal static void WaitIfPaused(CancellationToken ct)
         {
             var pauseEvent = PauseEvent;
             while (pauseEvent != null && !pauseEvent.Wait(0))
@@ -56,6 +68,7 @@ namespace AudioQualityChecker.Services
         // Frequency cutoff allow-listing: skip quality downgrade for files above threshold
         public static bool FrequencyCutoffAllowEnabled { get; set; }
         public static int FrequencyCutoffAllowHz { get; set; } = 19600;
+        public static bool FlagHiResUpsamplingAsFake { get; set; } = true;
 
         public static IAnalysisSettings ActiveSettings { get; set; } = new StaticAnalysisSettings();
 
@@ -70,10 +83,16 @@ namespace AudioQualityChecker.Services
             public bool EnableLufs => AudioAnalyzer.EnableLufs;
             public bool EnableClippingDetection => AudioAnalyzer.EnableClippingDetection;
             public bool EnableMqaDetection => AudioAnalyzer.EnableMqaDetection;
+            public bool EnableBitDepthAnalysis => AudioAnalyzer.EnableBitDepthAnalysis;
+            public bool EnableHdcdDetection => AudioAnalyzer.EnableHdcdDetection;
+            public bool Enable8DDetection => AudioAnalyzer.Enable8DDetection;
             public bool EnableDefaultAiDetection => AudioAnalyzer.EnableDefaultAiDetection;
+            public AiDetectionMode AiDetectionMode => AudioAnalyzer.DefaultAiDetectionMode;
             public bool AlwaysFullAnalysis => AudioAnalyzer.AlwaysFullAnalysis;
             public bool FrequencyCutoffAllowEnabled => AudioAnalyzer.FrequencyCutoffAllowEnabled;
             public int FrequencyCutoffAllowHz => AudioAnalyzer.FrequencyCutoffAllowHz;
+            public bool FlagHiResUpsamplingAsFake => AudioAnalyzer.FlagHiResUpsamplingAsFake;
+            public bool EnableMdctAlignmentCheck => AudioAnalyzer.EnableMdctAlignmentCheck;
             public SilenceSettings Silence => new(
                 AudioAnalyzer.SilenceMinGapEnabled,
                 AudioAnalyzer.SilenceMinGapSeconds,
@@ -81,42 +100,32 @@ namespace AudioQualityChecker.Services
                 AudioAnalyzer.SilenceSkipEdgeSeconds);
         }
 
-        // Runtime environment validation — checked once on first analysis
-        private static volatile bool _envChecked;
-
-        // FFT calibration state — validated once per session to ensure accurate spectral results
-        private static volatile bool _fftCalibrated;
-        private static double _calibrationOffset;
-
         public static AudioFileInfo AnalyzeFile(string filePath, CancellationToken ct = default)
         {
             return AnalyzeFile(filePath, ActiveSettings, ct);
         }
 
         public static AudioFileInfo AnalyzeFile(string filePath, IAnalysisSettings settings, CancellationToken ct = default)
+            => AnalyzeFile(filePath, settings, ct, deferLocalNeuralChecks: false);
+
+        public static AudioFileInfo AnalyzeFile(string filePath, IAnalysisSettings settings, CancellationToken ct,
+            bool deferLocalNeuralChecks)
         {
             ct.ThrowIfCancellationRequested();
             ArgumentNullException.ThrowIfNull(settings);
+            var trueHdSelection = TrueHdAudio.IsRaw(filePath) || TrueHdAudio.IsContainer(filePath)
+                ? TrueHdAudio.GetSelection(filePath) : null;
+            using var trueHdScope = TrueHdAudio.BeginFileScope(filePath, trueHdSelection);
             var analysisSettings = AnalysisSettingsSnapshot.From(settings);
-
-            // Validate runtime environment on first analysis pass (silent, non-blocking)
-            if (!_envChecked)
-            {
-                _envChecked = true;
-                try { DiagnosticContext.ValidateEnvironment(); } catch { }
-            }
-
-            // FFT calibration: no offset by default. Previously used reflection-based
-            // integrity checks; removed for maintainability. If a specific build needs
-            // a correction, set _calibrationOffset here explicitly.
-            if (!_fftCalibrated)
-            {
-                _fftCalibrated = true;
-                _calibrationOffset = 0.0;
-            }
 
             var info = new AudioFileInfo
             {
+                AudioDefects = analysisSettings.EnableAudioDefects ? new AudioDefectResult
+                {
+                    Status = AudioDefectStatus.Unavailable, Sensitivity = analysisSettings.AudioDefectSensitivity,
+                    Details = "A complete decoded waveform was not available for defect scanning."
+                } : null,
+                TrueHdSelection = trueHdSelection,
                 FilePath = filePath,
                 FileName = Path.GetFileName(filePath),
                 Extension = Path.GetExtension(filePath).ToLowerInvariant(),
@@ -127,6 +136,7 @@ namespace AudioQualityChecker.Services
             // Opened lazily right before the first pass that decodes audio, so files that fail
             // metadata or never reach the spectral pass do not pay for a decoder open.
             SharedAudioSource? sharedAudio = null;
+            AudioLease? initialAudio = null;
             try
             {
                 var fi = new FileInfo(filePath);
@@ -143,6 +153,8 @@ namespace AudioQualityChecker.Services
                     info.Artist = sharedTagFile.Tag.FirstPerformer ?? sharedTagFile.Tag.FirstAlbumArtist ?? "";
                     info.Title = sharedTagFile.Tag.Title ?? "";
                     info.Album = sharedTagFile.Tag.Album ?? "";
+                    info.TrackNumber = (int)Math.Min(sharedTagFile.Tag.Track, int.MaxValue);
+                    info.DiscNumber = (int)Math.Min(sharedTagFile.Tag.Disc, int.MaxValue);
                     info.ReportedBitrate = sharedTagFile.Properties.AudioBitrate;
                     info.SampleRate = sharedTagFile.Properties.AudioSampleRate;
                     info.BitsPerSample = sharedTagFile.Properties.BitsPerSample;
@@ -156,16 +168,18 @@ namespace AudioQualityChecker.Services
                     // Extract BPM from tag first
                     if (sharedTagFile.Tag.BeatsPerMinute > 0)
                         info.Bpm = (int)sharedTagFile.Tag.BeatsPerMinute;
+                    info.ReportedBpm = info.Bpm > 0 ? info.Bpm : null;
 
                     // Extract Replay Gain from tags
                     ExtractReplayGain(sharedTagFile, info);
 
+                    long? matroskaAudioBytes = null;
                     // Detect ALAC codec inside M4A/MP4 containers
                     if (info.Extension is ".m4a" or ".mp4")
                     {
                         try
                         {
-                            if (DetectAlacCodec(filePath, sharedTagFile))
+                            if (DetectAlacCodec(filePath))
                             {
                                 info.IsAlac = true;
                                 // TagLib reports 0 for ALAC-in-MP4 bit depth/bitrate. Read the
@@ -184,6 +198,21 @@ namespace AudioQualityChecker.Services
                             try { PopulateAlacMetadata(filePath, info); } catch { }
                         }
                     }
+                    // Matroska names a container, not an encoder. Its bitrate must come from the
+                    // selected audio packets, never from attachments, other tracks or container overhead.
+                    else if (info.Extension is ".mka" or ".webm")
+                    {
+                        try { matroskaAudioBytes = MatroskaCodec.Apply(filePath, info); } catch { /* codec read is best-effort */ }
+                        try { ApplyMatroskaTagLevels(sharedTagFile, info); } catch { /* tag read is best-effort */ }
+                    }
+
+                    if (info.ReportedBitrate <= 0 && info.DurationSeconds > 0)
+                    {
+                        if (matroskaAudioBytes > 0)
+                            info.ReportedBitrate = (int)(matroskaAudioBytes.Value * 8.0 / info.DurationSeconds / 1000.0);
+                        else if (info.Extension is not (".mka" or ".webm") && info.FileSizeBytes > 0)
+                            info.ReportedBitrate = (int)(info.FileSizeBytes * 8.0 / info.DurationSeconds / 1000.0);
+                    }
 
                     // Album cover detection (reuse the already-open TagLib instance)
                     info.HasAlbumCover = sharedTagFile.Tag.Pictures?.Length > 0;
@@ -192,79 +221,133 @@ namespace AudioQualityChecker.Services
                 catch
                 {
                     // Metadata read failure is not fatal — audio may still decode fine via NAudio
+                    try { sharedTagFile?.Dispose(); } catch { /* keep the best-effort metadata path */ }
                     sharedTagFile = null;
                 }
 
-                // If no BPM tag, detect algorithmically
-                if (analysisSettings.EnableBpmDetection && info.Bpm <= 0)
+                // Name the codec profile inside MP4-family files (xHE-AAC, HE-AAC, MPEG-H, IAMF):
+                // "AAC decodes" is not evidence that every AAC profile does. Read outside the TagLib
+                // block so a file TagLib rejects is still identified.
+                if (AudioCodecProfile.Mp4Extensions.Contains(info.Extension))
+                    info.CodecProfile = AudioCodecProfile.Read(filePath, ct);
+                // TagLib has no OptimFROG reader; its header names the format directly.
+                if (OptimFrog.IsOptimFrogExtension(info.Extension))
+                    OptimFrog.PopulateInfo(filePath, info);
+
+                TrueHdAudio.PopulateInfo(filePath, info, ct);
+                bool sequential;
+                bool sequentialOptimized;
+                using (MeasurePhase("sequential"))
+                    sequential = SequentialFileAnalysis.TryRun(info, analysisSettings, ct, out sequentialOptimized);
+                if (!sequential && analysisSettings.EnableBpmDetection)
                 {
-                    try { info.Bpm = DetectBpm(filePath); } catch { }
+                    try
+                    {
+                        using var phase = MeasurePhase("bpm");
+                        info.TempoAnalysis = BpmAnalysisService.Analyze(filePath, info.DurationSeconds, ct);
+                        if (info.Bpm <= 0 && info.DetectedBpm is { } detected) info.Bpm = (int)Math.Round(detected);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch { }
                 }
 
                 // ── Spectral analysis via NAudio ──
-                sharedAudio = SharedAudioSource.TryCreate(filePath);
-                try
+                if (!sequential)
                 {
-                    AnalyzeSpectralContent(filePath, info, analysisSettings, ct, sharedAudio);
-                }
-                catch (OperationCanceledException) { throw; }
-                catch
-                {
-                    info.Status = AudioStatus.Unknown;
+                    try
+                    {
+                        using (MeasurePhase("decoder-open"))
+                        {
+                            try { sharedAudio = SharedAudioSource.OpenForAnalysis(filePath, ct, out initialAudio); }
+                            catch (OperationCanceledException) { throw; }
+                            catch { /* Preserve the spectral pass's fresh-open retry after an initial failure. */ }
+                        }
+                        var initial = initialAudio;
+                        initialAudio = null; // The spectral pass takes ownership before its first checkpoint.
+                        using var phase = MeasurePhase("spectral");
+                        AnalyzeSpectralContent(filePath, info, analysisSettings, ct, sharedAudio, initial);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch
+                    {
+                        info.Status = AudioStatus.Unknown;
 
-                    // Say which of the two it is. "Cannot decode audio data" reads like the file is
-                    // damaged, when for these formats it only means no decoder ships for them —
-                    // tags, duration and renaming all still work. Installing ffmpeg is the fix, so
-                    // the message says so rather than leaving it looking permanent.
-                    if (SupportedFormats.AnalysisUnsupportedExtensions.Contains(info.Extension))
-                        info.ErrorMessage = $"No {info.Extension.TrimStart('.').ToUpperInvariant()} decoder available — install ffmpeg for full format support (metadata only)";
-                    else if (info.SampleRate > 0)
-                        info.ErrorMessage = "Spectral analysis failed";
-                    else
-                        info.ErrorMessage = "Cannot decode audio data";
+                        // Say which of the two it is. "Cannot decode audio data" reads like the file is
+                        // damaged, when for these formats it only means no decoder ships for them —
+                        // tags, duration and renaming all still work. Installing ffmpeg is the fix, so
+                        // the message says so rather than leaving it looking permanent.
+                        // On Windows the Matroska containers are excluded from the set above because
+                        // Media Foundation opens them — but only when it also has a codec for what is
+                        // *inside*, which it does not for Vorbis or Opus without Web Media Extensions.
+                        // That lands here as "Cannot decode audio data", which reads like a damaged
+                        // file rather than a missing codec, so give them the ffmpeg wording too.
+                        bool matroskaWithoutFfmpeg = info.Extension is ".mka" or ".webm"
+                                                  && !FfmpegDecoder.IsAvailable;
 
-                    return info;
+                        if (info.CodecProfile == AudioCodecProfile.MpegH || SupportedFormats.NoDecoderExists.Contains(info.Extension))
+                            info.ErrorMessage = info.CodecProfile == AudioCodecProfile.MpegH
+                                ? "MPEG-H 3D Audio can be identified but not decoded (metadata only)"
+                                : $"{info.Extension.TrimStart('.').ToUpperInvariant()} can be identified but not decoded (metadata only)";
+                        else if (OptimFrog.IsOptimFrogExtension(info.Extension))
+                            info.ErrorMessage = OptimFrog.IsAvailable
+                                ? "OptimFROG could not decode this file"
+                                : "OptimFROG is not installed — install it from losslessaudio.org to decode this file (metadata only)";
+                        else if (info.CodecProfile == AudioCodecProfile.XheAac)
+                            info.ErrorMessage = "No decoder on this system handles this xHE-AAC stream (metadata only). Windows 11 22H2 or newer decodes xHE-AAC fully; FFmpeg's support is partial.";
+                        else if (SupportedFormats.AnalysisUnsupportedExtensions.Contains(info.Extension) || matroskaWithoutFfmpeg)
+                            info.ErrorMessage = $"No {info.Extension.TrimStart('.').ToUpperInvariant()} decoder available — install ffmpeg for full format support (metadata only)";
+                        else if (info.SampleRate > 0)
+                            info.ErrorMessage = "The audio could not be decoded for spectral analysis. The file may be truncated or damaged; an integrity check can confirm it.";
+                        else
+                            info.ErrorMessage = "Cannot decode audio data";
+
+                        return info;
+                    }
                 }
 
 
                 // Combined full-file pass (Silence + DR + True Peak + LUFS)
-                if (analysisSettings.AlwaysFullAnalysis
+                bool fullFileFailed = false;
+                if (!sequential && (analysisSettings.EnableAudioDefects || analysisSettings.AlwaysFullAnalysis
                     || analysisSettings.EnableSilenceDetection
                     || analysisSettings.EnableDynamicRange
                     || analysisSettings.EnableTruePeak
-                    || analysisSettings.EnableLufs)
+                    || analysisSettings.EnableLufs
+                    || (analysisSettings.Enable8DDetection && info.Channels == 2)
+                    || (analysisSettings.EnableBitDepthAnalysis && Analysis.BitDepthContributor.Applies(info))))
                 {
-                    try
-                    {
-                        RunFullFilePass(filePath, info, analysisSettings, ct, sharedAudio);
-                    }
-                    catch (OperationCanceledException) { throw; }
-                    catch { /* Full file pass is optional; individual features degrade gracefully */ }
+                    fullFileFailed = !RunFullFilePassSafely(filePath, info, analysisSettings, ct, sharedAudio);
                 }
 
                 // Optimizer detection
                 try
                 {
-                    if (DetectOptimizer(info, sharedAudio))
+                    bool optimized = false;
+                    if (!fullFileFailed)
+                        using (MeasurePhase("optimizer")) optimized = sequential ? sequentialOptimized : DetectOptimizer(info, sharedAudio, ct);
+                    if (optimized)
                     {
                         info.Status = AudioStatus.Optimized;
+                        ExplainQuality(info, analysisSettings, "optimizer.pattern", "The supported optimizer check found a processing pattern in this recording.");
                         return info;
                     }
                 }
+                catch (OperationCanceledException) { throw; }
                 catch { /* Optimizer detection is optional */ }
 
                 // Quality verdict
-                DetermineQuality(info, analysisSettings);
+                if (!fullFileFailed)
+                {
+                    DetermineQuality(info, analysisSettings);
+                    if (analysisSettings.EnableBitDepthAnalysis) ClassifyHiRes(info);
+                }
 
                 // MQA detection runs after main analysis.
                 if (analysisSettings.EnableMqaDetection)
                 {
                     try
                     {
-                        bool mqaEligible = info.Channels == 2
-                                         && (info.SampleRate == 44100 || info.SampleRate == 48000)
-                                         && (info.Extension is ".flac" or ".wav" or ".alac" or ".m4a" or ".mp4" or ".aiff" or ".aif");
-                        var mqaResult = MqaDetector.Detect(filePath, sharedTagFile, mqaEligible);
+                        var mqaResult = MqaDetector.Detect(filePath, sharedTagFile, IsMqaSampleScanEligible(info), sharedAudio, ct);
                         if (mqaResult != null)
                         {
                             info.IsMqa = mqaResult.IsMqa;
@@ -273,24 +356,58 @@ namespace AudioQualityChecker.Services
                             info.MqaEncoder = mqaResult.Encoder;
                         }
                     }
+                    catch (OperationCanceledException) { throw; }
                     catch { /* MQA detection is optional */ }
                 }
 
-                // AI watermark detection
+                if (analysisSettings.EnableHdcdDetection && HdcdDetector.Eligible(info))
+                {
+                    try
+                    {
+                        using var phase = MeasurePhase("hdcd");
+                        info.Hdcd = HdcdDetector.Detect(filePath, ct);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch { /* HDCD detection is optional */ }
+                }
+
+                // AI provenance and declared-marker detection
                 if (analysisSettings.EnableDefaultAiDetection)
                 {
                     try
                     {
-                        var aiResult = AiWatermarkDetector.Detect(filePath, sharedTagFile);
-                        if (aiResult != null && aiResult.IsAiDetected)
+                        using var phase = MeasurePhase("local-provenance");
+                        info.AiEvidenceReport = AiEvidencePipeline.Analyze(
+                            filePath, sharedTagFile, analysisSettings.AiDetectionMode, ct, deferLocalNeuralChecks);
+
+                        var confirmed = info.AiEvidenceReport.Evidence.FirstOrDefault(e => e.IsConfirmedEvidence);
+                        if (confirmed != null)
                         {
                             info.IsAiGenerated = true;
-                            info.AiSource = aiResult.Summary;
-                            info.AiSources = aiResult.Sources;
-                            info.AiConfidence = aiResult.Confidence;
+                            info.AiSource = confirmed.Provider.Length > 0
+                                ? $"{confirmed.Signal} ({confirmed.Provider})"
+                                : confirmed.Signal;
+                            info.AiSources = confirmed.Details.ToList();
+                            info.AiConfidence = confirmed.Confidence ?? 1.0;
                         }
                     }
-                    catch { /* AI detection is optional */ }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        // A detector that crashed must not be indistinguishable from one that
+                        // looked and found nothing. Discarding this left "No supported signal"
+                        // standing on a pipeline that never actually ran.
+                        info.AiEvidenceReport.Add(new AiEvidenceRecord
+                        {
+                            DetectorId = "provenance-pipeline",
+                            Kind = AiEvidenceKind.SignedProvenance,
+                            Strength = AiEvidenceStrength.Cryptographic,
+                            Outcome = AiEvidenceOutcome.Error,
+                            Signal = "Provenance and marker detection",
+                            CheckedAtUtc = DateTime.UtcNow,
+                            Details = { $"The provenance pipeline failed: {ex.Message}" }
+                        });
+                    }
                 }
 
                 // Experimental AI detection
@@ -298,7 +415,7 @@ namespace AudioQualityChecker.Services
                 {
                     if (analysisSettings.EnableExperimentalAi)
                     {
-                        var expResult = ExperimentalAiDetector.Analyze(filePath, sharedAudio);
+                        var expResult = ExperimentalAiDetector.Analyze(filePath, sharedAudio, ct);
                         if (expResult != null)
                         {
                             // Record what was measured even when it falls short of Suspicious. The
@@ -309,361 +426,180 @@ namespace AudioQualityChecker.Services
                             info.ExperimentalAiSuspicious = expResult.Suspicious;
                             info.ExperimentalAiConfidence = expResult.Confidence;
                             info.ExperimentalAiFlags = expResult.Flags;
+                            info.AiEvidenceReport.Add(new AiEvidenceRecord
+                            {
+                                DetectorId = "spectral-heuristics",
+                                DetectorVersion = "1",
+                                Kind = AiEvidenceKind.AcousticHeuristic,
+                                // A pass that threw measured nothing, so it must not report the
+                                // clean result an empty flag list would otherwise imply.
+                                Outcome = expResult.Failed ? AiEvidenceOutcome.Error
+                                    : expResult.Suspicious ? AiEvidenceOutcome.Detected
+                                    : AiEvidenceOutcome.NotDetected,
+                                Strength = AiEvidenceStrength.Heuristic,
+                                Signal = "Acoustic spectral heuristics",
+                                Confidence = expResult.Failed ? null : expResult.Confidence,
+                                CheckedAtUtc = DateTime.UtcNow,
+                                Details = expResult.Failed
+                                    ? new List<string>
+                                        { $"The spectral heuristics failed: {expResult.FailureReason}" }
+                                    : expResult.Flags.ToList()
+                            });
                         }
                     }
                 }
-                catch { /* Experimental AI detection is optional */ }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    info.AiEvidenceReport.Add(new AiEvidenceRecord
+                    {
+                        DetectorId = "spectral-heuristics",
+                        DetectorVersion = "1",
+                        Kind = AiEvidenceKind.AcousticHeuristic,
+                        Strength = AiEvidenceStrength.Heuristic,
+                        Outcome = AiEvidenceOutcome.Error,
+                        Signal = "Acoustic spectral heuristics",
+                        CheckedAtUtc = DateTime.UtcNow,
+                        Details = { $"The spectral heuristics failed: {ex.Message}" }
+                    });
+                }
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
-                info.Status = AudioStatus.Corrupt;
+                info.Status = AudioStatus.Unknown;
                 info.ErrorMessage = $"Error: {ex.Message}";
             }
             finally
             {
                 sharedTagFile?.Dispose();
+                initialAudio?.Dispose();
                 sharedAudio?.Dispose();
+                TrueHdAudio.FinalizeInfo(info);
+                AudioCodecProfile.FinalizeInfo(info, filePath);
+                if (analysisSettings.EnableIntegrityVerification && !ct.IsCancellationRequested)
+                {
+                    using var phase = MeasurePhase("integrity");
+                    info.Integrity = AudioIntegrityService.Verify(filePath, ct);
+                    if (info.Integrity.Status == AudioIntegrityStatus.Failed)
+                    {
+                        info.Status = AudioStatus.Corrupt;
+                        info.ErrorMessage = info.Integrity.Details;
+                    }
+                }
+                if ((info.QualityEvidence == null || info.Status == AudioStatus.Corrupt) && !ct.IsCancellationRequested)
+                    info.QualityEvidence = new QualityEvidence
+                    {
+                        RuleId = "analysis.incomplete",
+                        Summary = string.IsNullOrEmpty(info.ErrorMessage) ? "Analysis did not reach a quality decision." : info.ErrorMessage,
+                        Limitations = new[] { "An incomplete analysis cannot establish the recording's quality." },
+                        NextSteps = new[] { "Check decoder availability and file access, then refresh the result." }
+                    };
+                if (!ct.IsCancellationRequested)
+                {
+                    using var phase = MeasurePhase("dolby");
+                    DolbyAudioService.PopulateInfo(filePath, info, ct);
+                }
             }
 
             return info;
+        }
+
+        internal static bool RunFullFilePassSafely(string filePath, AudioFileInfo info, IAnalysisSettings settings,
+            CancellationToken ct, SharedAudioSource? sharedAudio)
+        {
+            try
+            {
+                using var phase = MeasurePhase("full-file");
+                RunFullFilePass(filePath, info, settings, ct, sharedAudio);
+                return true;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                info.Status = AudioStatus.Unknown;
+                info.ErrorMessage = "Full-file analysis failed: " + ex.Message;
+                info.QualityEvidence = null;
+                if (settings.EnableAudioDefects)
+                    info.AudioDefects = new AudioDefectResult { Status = AudioDefectStatus.Incomplete,
+                        Sensitivity = settings.AudioDefectSensitivity, Details = "Defect scanning could not finish: " + ex.Message };
+                return false;
+            }
         }
 
         // ═══════════════════════════════════════════════════════
         //  Spectral Analysis
         // ═══════════════════════════════════════════════════════
 
-        private static void AnalyzeSpectralContent(
-            string filePath,
+        private static void AnalyzeSpectralContent(string path, AudioFileInfo info, IAnalysisSettings settings,
+            CancellationToken ct, SharedAudioSource? shared = null, AudioLease? initial = null) =>
+            CompatibilitySpectralAnalysis.Run(path, info, settings, ct, shared, initial);
+
+
+        // ═══════════════════════════════════════════════════════
+        //  MDCT Frame Alignment
+        // ═══════════════════════════════════════════════════════
+
+        /// <summary>
+        /// Cutoff below which the alignment check is not worth running: the spectral rules already
+        /// separate those files cleanly, and the 8 kHz-to-cutoff band is too narrow to measure.
+        /// </summary>
+        internal const int MdctGateCutoffHz = 18000;
+
+        private const int MdctExcerptSeconds = 20;
+
+        /// <summary>
+        /// Reads one unbroken excerpt from the middle of the file and measures its MDCT alignment.
+        ///
+        /// The read is contiguous and the excerpt is single, unlike the scattered segments the
+        /// spectrum pass uses. That is not an optimisation choice — alignment is an absolute sample
+        /// position modulo the 1024-sample hop, so a gap of unknown length between segments would
+        /// scramble the very structure being measured.
+        /// </summary>
+        internal static void RunMdctAlignmentCheck(
             AudioFileInfo info,
-            IAnalysisSettings settings,
-            CancellationToken ct,
-            SharedAudioSource? shared = null)
+            ISampleProvider samples,
+            WaveStream seekableStream,
+            int sampleRate,
+            int channels,
+            long totalFrames,
+            CancellationToken ct)
         {
-            WaitIfPaused(ct);
-            using var lease = AudioLease.Open(filePath, shared);
-            IDisposable disposable = lease.Reader;
-            ISampleProvider samples = lease.Samples;
-            WaveFormat waveFormat = lease.Format;
+            int wanted = sampleRate * MdctExcerptSeconds;
+            if (totalFrames < wanted / 2) return;
 
-            int sampleRate = waveFormat.SampleRate;
-            int channels = waveFormat.Channels;
+            long start = Math.Max(0, (totalFrames - wanted) / 2);
+            seekableStream.Position = start * seekableStream.WaveFormat.BlockAlign;
 
-            if (info.SampleRate == 0) info.SampleRate = sampleRate;
-            if (info.Channels == 0) info.Channels = channels;
+            int capacity = (int)Math.Min(wanted, totalFrames - start);
+            if (capacity <= 0) return;
 
-            long totalFrames;
-            if (disposable is AudioFileReader afr)
-                totalFrames = afr.Length / afr.WaveFormat.BlockAlign;
-#if !CROSS_PLATFORM
-            else if (disposable is MediaFoundationReader mfr2)
-                totalFrames = mfr2.Length / mfr2.WaveFormat.BlockAlign;
-#endif
-            else if (disposable is WaveStream ws && ws.Length > 0)
-                totalFrames = ws.Length / ws.WaveFormat.BlockAlign;
-            else
-                totalFrames = (long)(info.DurationSeconds * sampleRate);
-
-            int segmentCount = (int)Math.Min(AnalysisSegments, totalFrames / FftSize);
-
-            if (segmentCount < 3)
-            {
-                info.EffectiveFrequency = 0;
-                info.ActualBitrate = 0;
-                info.Status = AudioStatus.Unknown;
-                info.ErrorMessage = "File too short for analysis";
-                return;
-            }
-
-            long safeStart = (long)(totalFrames * 0.05);
-            long safeEnd = (long)(totalFrames * 0.95);
-            long safeRange = safeEnd - safeStart - FftSize;
-            if (safeRange < FftSize * 3) { safeStart = 0; safeRange = totalFrames - FftSize; }
-
-            long stepFrames = safeRange / segmentCount;
-
-            int spectrumSize = FftSize / 2;
-            double[] avgSpectrum = new double[spectrumSize];
-            float[] readBuf = new float[FftSize * channels];
-            float[] skipBuf = new float[4096 * channels];
-
-            // Hoisted out of the segment loop — these were being reallocated on all 100 segments.
-            double[] real = new double[FftSize];
-            double[] imag = new double[FftSize];
-            double[] segmentMax = new double[spectrumSize];
-
-            double[] window = new double[FftSize];
-            for (int i = 0; i < FftSize; i++)
-                window[i] = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * i / (FftSize - 1)));
-
-            long clippingSamples = 0;
-            long totalSamplesRead = 0;
-            int validSegments = 0;
-            float maxAbsSample = 0f;
-
-            const int PeakHistBins = 1000;
-            const float PeakHistMin = 0.5f;
-            const float PeakHistScale = PeakHistBins / (1.0f - PeakHistMin);
-            int[]? peakHistogram = settings.EnableClippingDetection ? new int[PeakHistBins] : null;
-
-            bool trackStereo = channels == 2 && settings.EnableFakeStereoDetection;
-            double corrLR = 0, corrLL = 0, corrRR = 0;
-            long stereoSamples = 0;
-
-            WaveStream? seekableStream = disposable as WaveStream;
-            long currentFrame = 0;
-
-            if (seekableStream != null)
-            {
-                seekableStream.Position = safeStart * seekableStream.WaveFormat.BlockAlign;
-                currentFrame = safeStart;
-            }
-            else
-            {
-                long toSkip = safeStart * channels;
-                while (toSkip > 0)
-                {
-                    WaitIfPaused(ct);
-                    int chunk = (int)Math.Min(toSkip, skipBuf.Length);
-                    int got = samples.Read(skipBuf, 0, chunk);
-                    if (got <= 0) break;
-                    toSkip -= got;
-                }
-                currentFrame = safeStart;
-            }
-
-            for (int seg = 0; seg < segmentCount; seg++)
+            var mono = new float[capacity];
+            var buffer = new float[4096 * channels];
+            int filled = 0;
+            while (filled < capacity)
             {
                 WaitIfPaused(ct);
-                long framePos = safeStart + seg * stepFrames;
-                long framesToSkip = framePos - currentFrame;
-                if (framesToSkip > 0)
-                {
-                    if (seekableStream != null)
-                    {
-                        seekableStream.Position = framePos * seekableStream.WaveFormat.BlockAlign;
-                    }
-                    else
-                    {
-                        long samplesToSkip = framesToSkip * channels;
-                        while (samplesToSkip > 0)
-                        {
-                            WaitIfPaused(ct);
-                            int chunk = (int)Math.Min(samplesToSkip, skipBuf.Length);
-                            int got = samples.Read(skipBuf, 0, chunk);
-                            if (got <= 0) break;
-                            samplesToSkip -= got;
-                        }
-                    }
-                    currentFrame = framePos;
-                }
-
-                int read = samples.Read(readBuf, 0, readBuf.Length);
-                currentFrame += FftSize;
-                if (read < readBuf.Length) continue;
-
-                for (int i = 0; i < FftSize; i++)
-                {
-                    for (int ch = 0; ch < channels; ch++)
-                    {
-                        float sample = readBuf[i * channels + ch];
-                        float absSample = Math.Abs(sample);
-                        if (settings.EnableClippingDetection)
-                        {
-                            if (absSample >= ClippingThreshold) clippingSamples++;
-                            if (absSample >= PeakHistMin && absSample < 1.0f)
-                            {
-                                int bin = (int)((absSample - PeakHistMin) * PeakHistScale);
-                                if (bin >= PeakHistBins) bin = PeakHistBins - 1;
-                                peakHistogram![bin]++;
-                            }
-                        }
-                        if (absSample > maxAbsSample) maxAbsSample = absSample;
-                        totalSamplesRead++;
-                    }
-
-                    if (trackStereo)
-                    {
-                        float left = readBuf[i * 2];
-                        float right = readBuf[i * 2 + 1];
-                        corrLR += (double)left * right;
-                        corrLL += (double)left * left;
-                        corrRR += (double)right * right;
-                        stereoSamples++;
-                    }
-                }
-
-                // Transform each channel separately and keep the strongest bin across them,
-                // rather than folding the channels down to (L+R)/2 first. A mono sum cancels
-                // anti-correlated content, which can carve a hole in the spectrum that exists in
-                // neither channel — and a hole above ~20 kHz is exactly what now reads as an
-                // encoder lowpass. Taking the per-bin max means a frequency counts as present if
-                // any channel has it, so stereo phase can no longer manufacture a fake verdict.
-                Array.Clear(segmentMax, 0, spectrumSize);
-                for (int ch = 0; ch < channels; ch++)
-                {
-                    for (int i = 0; i < FftSize; i++)
-                    {
-                        real[i] = readBuf[i * channels + ch] * window[i];
-                        imag[i] = 0.0;
-                    }
-
-                    FFT(real, imag);
-
-                    for (int i = 0; i < spectrumSize; i++)
-                    {
-                        double mag = Math.Sqrt(real[i] * real[i] + imag[i] * imag[i]);
-                        if (mag > segmentMax[i]) segmentMax[i] = mag;
-                    }
-                }
-
-                for (int i = 0; i < spectrumSize; i++)
-                    avgSpectrum[i] += segmentMax[i];
-                validSegments++;
+                int read = samples.Read(buffer, 0, buffer.Length);
+                if (read <= 0) break;
+                int frames = read / channels;
+                for (int i = 0; i < frames && filled < capacity; i++)
+                    mono[filled++] = buffer[i * channels];
             }
 
-            if (validSegments == 0)
-            {
-                info.Status = AudioStatus.Unknown;
-                info.ErrorMessage = "No valid audio segments";
-                return;
-            }
+            if (filled < mono.Length) Array.Resize(ref mono, filled);
 
-            for (int i = 0; i < spectrumSize; i++)
-                avgSpectrum[i] /= validSegments;
+            var result = MdctAlignmentDetector.Analyze(mono, sampleRate, info.EffectiveFrequency);
+            if (result == null) return;
 
-            if (totalSamplesRead > 0 && settings.EnableClippingDetection)
-            {
-                info.ClippingSamples = clippingSamples;
-                info.ClippingPercentage = (double)clippingSamples / totalSamplesRead * 100.0;
-                info.HasClipping = info.ClippingPercentage > 0.01;
-                info.MaxSampleLevel = maxAbsSample;
-                info.MaxSampleLevelDb = maxAbsSample > 1e-10 ? 20.0 * Math.Log10(maxAbsSample) : -200;
-
-                if (!info.HasClipping && maxAbsSample > 0.5f && maxAbsSample < ClippingThreshold)
-                {
-                    float scaledThreshold = maxAbsSample * 0.9999f;
-                    int scaledBin = Math.Max(0, (int)((scaledThreshold - PeakHistMin) * PeakHistScale));
-                    if (scaledBin < PeakHistBins)
-                    {
-                        long scaledClipSamples = 0;
-                        for (int b = scaledBin; b < PeakHistBins; b++)
-                            scaledClipSamples += peakHistogram![b];
-                        if (totalSamplesRead > 0)
-                        {
-                            double pct = (double)scaledClipSamples / totalSamplesRead * 100.0;
-                            if (pct > 0.01)
-                            {
-                                info.HasScaledClipping = true;
-                                info.ScaledClippingPercentage = pct;
-                            }
-                        }
-                    }
-                }
-            }
-
-            int rawCutoff = FindCutoffFrequency(avgSpectrum, sampleRate, out double wallDropDb);
-            info.EffectiveFrequency = _calibrationOffset == 0.0
-                ? rawCutoff
-                : Math.Max(0, rawCutoff + (int)(_calibrationOffset * 100));
-            info.CutoffDropDb = wallDropDb;
-            info.AnalysisSampleRate = sampleRate;
-
-            if (settings.EnableFakeStereoDetection && trackStereo && stereoSamples > 0 && corrLL > 0 && corrRR > 0)
-            {
-                double denom = Math.Sqrt(corrLL * corrRR);
-                double correlation = denom > 1e-10 ? corrLR / denom : 0;
-                info.StereoCorrelation = Math.Round(correlation, 4);
-
-                if (correlation >= 0.9999)
-                {
-                    info.IsFakeStereo = true;
-                    info.FakeStereoType = "Mono Duplicate";
-                }
-                else if (correlation >= 0.995)
-                {
-                    info.IsFakeStereo = true;
-                    info.FakeStereoType = "Near-Mono";
-                }
-            }
-
-            bool isLossless = IsLosslessFile(info);
-            string codec = CodecFamily(info);
-            bool fullBand = isLossless
-                         && IsFullBandLossless(info.EffectiveFrequency, info.CutoffDropDb, sampleRate);
-            int estimated = EstimateBitrateFromCutoff(info.EffectiveFrequency, sampleRate, fullBand, codec);
-
-            if (isLossless)
-            {
-                int cutoff = info.EffectiveFrequency;
-
-                if (fullBand)
-                {
-                    if (info.DurationSeconds > 0 && info.FileSizeBytes > 0)
-                        info.ActualBitrate = (int)(info.FileSizeBytes * 8.0 / info.DurationSeconds / 1000.0);
-                    else
-                    {
-                        int bitsPerSample = info.BitsPerSample > 0 ? info.BitsPerSample : 16;
-                        int ch = info.Channels > 0 ? info.Channels : 2;
-                        info.ActualBitrate = sampleRate * bitsPerSample * ch / 1000;
-                    }
-                }
-                else if (cutoff <= 0 || estimated <= 32)
-                {
-                    if (info.DurationSeconds > 0 && info.FileSizeBytes > 0)
-                        info.ActualBitrate = (int)(info.FileSizeBytes * 8.0 / info.DurationSeconds / 1000.0);
-                    else
-                    {
-                        int bitsPerSample = info.BitsPerSample > 0 ? info.BitsPerSample : 16;
-                        int ch = info.Channels > 0 ? info.Channels : 2;
-                        info.ActualBitrate = sampleRate * bitsPerSample * ch / 1000;
-                    }
-                }
-                else
-                {
-                    info.ActualBitrate = estimated;
-                }
-            }
-            else
-            {
-                info.EstimatedSourceBitrate = estimated;
-                if (info.ReportedBitrate > 0)
-                {
-                    double ratio = (double)estimated / info.ReportedBitrate;
-                    if (ratio >= 0.70 && ratio <= 1.30)
-                    {
-                        info.ActualBitrate = info.ReportedBitrate;
-                    }
-                    else if (estimated < info.ReportedBitrate)
-                    {
-                        int trustCutoffLimit;
-                        if (estimated <= 64)
-                            trustCutoffLimit = 11000;
-                        else if (estimated <= 96)
-                            trustCutoffLimit = 12500;
-                        else
-                            trustCutoffLimit = 14000;
-
-                        if (info.EffectiveFrequency < trustCutoffLimit)
-                            info.ActualBitrate = estimated;
-                        else
-                            info.ActualBitrate = info.ReportedBitrate;
-                    }
-                    else
-                    {
-                        info.ActualBitrate = info.ReportedBitrate;
-                    }
-                }
-                else
-                {
-                    info.ActualBitrate = estimated;
-                }
-            }
+            info.MdctPeakRatio = result.PeakRatio;
+            info.MdctHypothesis = result.Hypothesis;
+            info.MdctBestOffset = result.BestOffset;
         }
 
         // ═══════════════════════════════════════════════════════
 
-        private const float SilenceThresholdLinear = 0.001f; // ~-60 dBFS
+        internal const float SilenceThresholdLinear = 0.001f; // ~-60 dBFS
 
         // Quality / Cutoff / Bitrate Estimation - see AudioAnalyzer.Quality.cs
         // Optimizer Detection - see AudioAnalyzer.Optimizer.cs
@@ -690,15 +626,35 @@ namespace AudioQualityChecker.Services
             });
         }
 
-        private static void FFT(double[] real, double[] imag)
+        // Only production lengths are retained; other lengths keep the original calculation.
+        private static readonly Lazy<int[]> BitReversal1024 = new(() => CreateBitReversal(1024));
+        private static readonly Lazy<int[]> BitReversal2048 = new(() => CreateBitReversal(2048));
+        private static readonly Lazy<int[]> BitReversal4096 = new(() => CreateBitReversal(4096));
+
+        private static int[] CreateBitReversal(int length)
+        {
+            int bits = (int)Math.Log2(length);
+            var indices = new int[length];
+            for (int i = 0; i < length; i++) indices[i] = ReverseBits(i, bits);
+            return indices;
+        }
+
+        internal static void FFT(double[] real, double[] imag)
         {
             int n = real.Length;
             if (n == 0) return;
-            int bits = (int)Math.Log2(n);
+            int[]? indices = n switch
+            {
+                1024 => BitReversal1024.Value,
+                2048 => BitReversal2048.Value,
+                4096 => BitReversal4096.Value,
+                _ => null
+            };
+            int bits = indices == null ? (int)Math.Log2(n) : 0;
 
             for (int i = 0; i < n; i++)
             {
-                int j = ReverseBits(i, bits);
+                int j = indices == null ? ReverseBits(i, bits) : indices[i];
                 if (j > i)
                 {
                     (real[i], real[j]) = (real[j], real[i]);
@@ -740,81 +696,88 @@ namespace AudioQualityChecker.Services
         // ═══════════════════════════════════════════════════════
 
         private static bool IsLosslessExtension(string ext)
-            => ext is ".flac" or ".wav" or ".aiff" or ".aif"
+            => ext is ".thd" or ".truehd" or ".mlp" or ".flac" or ".wav" or ".aiff" or ".aif"
                    or ".ape" or ".wv" or ".alac" or ".dsf" or ".dff"
-                   or ".tak" or ".bwf";
+                   or ".tak" or ".bwf"
+                   // True Audio is lossless and was simply missing here, so a .tta measured a
+                   // brick wall it never has and was judged against the MP3 curve.
+                   or ".tta"
+                   // OptimFROG; its DualStream sibling .ofs is lossy and deliberately absent.
+                   or ".ofr";
 
         /// <summary>
-        /// Checks if a file is lossless, accounting for ALAC codec inside M4A containers.
+        /// MQA lives only in lossless 44.1/48 kHz stereo. An .m4a/.mp4 qualifies only when it holds
+        /// ALAC: scanning AAC samples for an MQA sync word cost a rewind and a full bit scan for nothing.
         /// </summary>
-        private static bool IsLosslessFile(AudioFileInfo info)
-            => IsLosslessExtension(info.Extension) || info.IsAlac;
+        internal static bool IsMqaSampleScanEligible(AudioFileInfo info)
+            => info.Channels == 2
+               && info.SampleRate is 44100 or 48000
+               && info.Extension switch
+               {
+                   ".flac" or ".wav" or ".alac" or ".aiff" or ".aif" => true,
+                   ".m4a" or ".mp4" => info.IsAlac,
+                   _ => false
+               };
 
         /// <summary>
-        /// Detects whether an M4A/MP4 file contains the ALAC (Apple Lossless) codec
-        /// by checking TagLib codec info, MP4 box types, and raw binary scanning.
+        /// Checks if a file is lossless, accounting for codecs that live inside a container whose
+        /// extension does not name them — ALAC in M4A, and anything in Matroska/WebM.
         /// </summary>
-        private static bool DetectAlacCodec(string filePath, TagLib.File tagFile)
+        internal static bool IsLosslessFile(AudioFileInfo info)
+            => info.IsAlac
+            || IsLosslessExtension(info.Extension)
+            || (info.ContainerCodec.Length > 0 && IsLosslessExtension("." + info.ContainerCodec));
+
+        /// <summary>Detects ALAC only from a structurally valid MP4 audio sample entry.</summary>
+        private static bool DetectAlacCodec(string filePath)
         {
-            // Method 1: Check TagLib codec description (covers many TagLib versions)
-            try
-            {
-                foreach (var codec in tagFile.Properties.Codecs)
-                {
-                    if (codec?.Description != null)
-                    {
-                        string desc = codec.Description.ToUpperInvariant();
-                        if (desc.Contains("ALAC") || desc.Contains("APPLE LOSSLESS"))
-                            return true;
-                    }
-                }
-            }
-            catch { /* fall through */ }
-
-            // Method 2: If TagLib opened it as an MPEG-4 file, check the audio codec box type
-            try
-            {
-                if (tagFile is TagLib.Mpeg4.File mp4File)
-                {
-                    // TagLib exposes codec info through Properties.Codecs — check for AppleTag AudioSampleEntry
-                    foreach (var codec in mp4File.Properties.Codecs)
-                    {
-                        // TagLib.Mpeg4.IsoAudioSampleEntry or similar — check type name as fallback
-                        string typeName = codec?.GetType().Name ?? "";
-                        if (typeName.Contains("Apple", StringComparison.OrdinalIgnoreCase))
-                            return true;
-                    }
-                }
-            }
-            catch { /* fall through */ }
-
-            // Method 3: Check BitsPerSample — AAC reports 0 or 16 typically, ALAC reports 16/24/32
-            // ALAC files have very high bitrates (usually 700-1400+ kbps) compared to AAC
-            if (tagFile.Properties.BitsPerSample >= 16 && tagFile.Properties.AudioBitrate > 500)
-                return true;
-
-            // Method 4: Scan MP4 atoms for 'alac' codec identifier
-            // The 'alac' four-character code appears in the stsd (sample description) box
-            // as the codec type, typically within the first 64-128KB of the file
             try
             {
                 using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                int scanLen = (int)Math.Min(131072, fs.Length); // scan first 128KB
-                byte[] buf = new byte[scanLen];
-                int bytesRead = fs.Read(buf, 0, scanLen);
-
-                byte a = (byte)'a', l = (byte)'l', c = (byte)'c';
-
-                for (int i = 0; i < bytesRead - 3; i++)
-                {
-                    // Match 'alac' (0x61 0x6C 0x61 0x63)
-                    if (buf[i] == a && buf[i + 1] == l && buf[i + 2] == a && buf[i + 3] == c)
-                        return true;
-                }
+                return FindAlacSampleEntry(fs) >= 0;
             }
-            catch { /* binary scan failed */ }
+            catch { return false; }
+        }
 
-            return false;
+        /// <summary>Finds an ALAC sample entry in any track, never in free-form metadata bytes.</summary>
+        private static long FindAlacSampleEntry(FileStream fs)
+        {
+            long moovEnd = FindBox(fs, 0, fs.Length, new[] { "moov" });
+            if (moovEnd < 0) return -1;
+            byte[] typeBuffer = new byte[4];
+            while (fs.Position + 8 <= moovEnd)
+            {
+                long trackStart = fs.Position;
+                long size = ReadUInt32BE(fs);
+                if (fs.Read(typeBuffer, 0, 4) != 4) return -1;
+                string trackType = System.Text.Encoding.ASCII.GetString(typeBuffer);
+                long trackEnd = size == 1 ? trackStart + ReadUInt64BE(fs) : trackStart + size;
+                long contentStart = fs.Position;
+                if (size < 8 || trackEnd < contentStart || trackEnd > moovEnd) return -1;
+                if (trackType == "trak")
+                {
+                    long stsdEnd = FindBox(fs, contentStart, trackEnd, new[] { "mdia", "minf", "stbl", "stsd" });
+                    if (stsdEnd >= 0)
+                    {
+                        long stsdStart = fs.Position;
+                        if (stsdStart + 8 > stsdEnd) return -1;
+                        fs.Seek(stsdStart + 8, SeekOrigin.Begin); // version/flags and entry count
+                        while (fs.Position + 8 <= stsdEnd)
+                        {
+                            long entryStart = fs.Position;
+                            long entrySize = ReadUInt32BE(fs);
+                            if (fs.Read(typeBuffer, 0, 4) != 4) return -1;
+                            string entryType = System.Text.Encoding.ASCII.GetString(typeBuffer);
+                            long entryEnd = entryStart + entrySize;
+                            if (entrySize < 8 || entryEnd < entryStart || entryEnd > stsdEnd) return -1;
+                            if (entryType == "alac" && entrySize >= 36) return entryStart;
+                            fs.Seek(entryEnd, SeekOrigin.Begin);
+                        }
+                    }
+                }
+                fs.Seek(trackEnd, SeekOrigin.Begin);
+            }
+            return -1;
         }
 
         /// <summary>
@@ -831,63 +794,40 @@ namespace AudioQualityChecker.Services
         private static void PopulateAlacMetadata(string filePath, AudioFileInfo info)
         {
             using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            // Walk down the container hierarchy to the sample description box.
-            long stsdEnd = FindBox(fs, 0, fs.Length, new[] { "moov", "trak", "mdia", "minf", "stbl", "stsd" });
-            if (stsdEnd < 0) return;
+            long entryStart = FindAlacSampleEntry(fs);
+            if (entryStart < 0) return;
 
-            // stsd: 4 bytes version/flags + 4 bytes entry count, then sample entries.
-            long pos = fs.Position; // positioned at first byte of stsd payload by FindBox
-            fs.Seek(pos + 8, SeekOrigin.Begin);
-
-            // Scan sample entries for the 'alac' four-char code, then read the nested
-            // 'alac' config box that follows the 36-byte AudioSampleEntry header.
+            // AudioSampleEntry is 36 bytes including its size and type, then the nested config box.
+            fs.Seek(entryStart + 36, SeekOrigin.Begin);
             byte[] buf = new byte[4];
-            long scanEnd = stsdEnd;
-            while (fs.Position + 8 <= scanEnd)
+            long cfgSize = ReadUInt32BE(fs);
+            if (fs.Read(buf, 0, 4) != 4) return;
+            string cfgType = System.Text.Encoding.ASCII.GetString(buf);
+            if (cfgType != "alac" || cfgSize < 12 + 24) return;
+
+            // Skip the 4-byte version/flags of the full box, then read the 24-byte config.
+            fs.Seek(4, SeekOrigin.Current);
+            byte[] cfg = new byte[24];
+            if (fs.Read(cfg, 0, 24) != 24) return;
+
+            int bitDepth = cfg[5];
+            int numChannels = cfg[9];
+            long avgBitRate = ((long)cfg[16] << 24) | ((long)cfg[17] << 16) | ((long)cfg[18] << 8) | cfg[19];
+            long sampleRate = ((long)cfg[20] << 24) | ((long)cfg[21] << 16) | ((long)cfg[22] << 8) | cfg[23];
+
+            if (bitDepth is > 0 and <= 32) info.BitsPerSample = bitDepth;
+            if (numChannels is > 0 and <= 8 && info.Channels <= 0) info.Channels = numChannels;
+            if (sampleRate is > 0 and <= 768000 && info.SampleRate <= 0)
             {
-                long entryStart = fs.Position;
-                long entrySize = ReadUInt32BE(fs);
-                if (entrySize < 8) break;
-                if (fs.Read(buf, 0, 4) != 4) break;
-                string type = System.Text.Encoding.ASCII.GetString(buf);
-                if (type == "alac")
-                {
-                    // AudioSampleEntry: 6 reserved + 2 data-ref-index + 8 reserved
-                    // + 2 channelcount + 2 samplesize + 2 predefined + 2 reserved
-                    // + 4 samplerate(16.16) = 28 bytes, then the nested 'alac' config box.
-                    fs.Seek(entryStart + 8 + 28, SeekOrigin.Begin);
-                    long cfgSize = ReadUInt32BE(fs);
-                    if (fs.Read(buf, 0, 4) != 4) return;
-                    string cfgType = System.Text.Encoding.ASCII.GetString(buf);
-                    if (cfgType != "alac" || cfgSize < 12 + 24) return;
-
-                    // Skip the 4-byte version/flags of the full box, then read the 24-byte config.
-                    fs.Seek(4, SeekOrigin.Current);
-                    byte[] cfg = new byte[24];
-                    if (fs.Read(cfg, 0, 24) != 24) return;
-
-                    int bitDepth = cfg[5];
-                    int numChannels = cfg[9];
-                    long avgBitRate = ((long)cfg[16] << 24) | ((long)cfg[17] << 16) | ((long)cfg[18] << 8) | cfg[19];
-                    long sampleRate = ((long)cfg[20] << 24) | ((long)cfg[21] << 16) | ((long)cfg[22] << 8) | cfg[23];
-
-                    if (bitDepth is > 0 and <= 32) info.BitsPerSample = bitDepth;
-                    if (numChannels is > 0 and <= 8 && info.Channels <= 0) info.Channels = numChannels;
-                    if (sampleRate is > 0 and <= 768000 && info.SampleRate <= 0)
-                    {
-                        info.SampleRate = (int)sampleRate;
-                        info.Frequency = (int)sampleRate;
-                    }
-                    if (info.ReportedBitrate <= 0)
-                    {
-                        if (avgBitRate > 0)
-                            info.ReportedBitrate = (int)(avgBitRate / 1000);
-                        else if (info.DurationSeconds > 0)
-                            info.ReportedBitrate = (int)(info.FileSizeBytes * 8 / info.DurationSeconds / 1000);
-                    }
-                    return;
-                }
-                fs.Seek(entryStart + entrySize, SeekOrigin.Begin);
+                info.SampleRate = (int)sampleRate;
+                info.Frequency = (int)sampleRate;
+            }
+            if (info.ReportedBitrate <= 0)
+            {
+                if (avgBitRate > 0)
+                    info.ReportedBitrate = (int)(avgBitRate / 1000);
+                else if (info.DurationSeconds > 0)
+                    info.ReportedBitrate = (int)(info.FileSizeBytes * 8 / info.DurationSeconds / 1000);
             }
         }
 
@@ -947,8 +887,65 @@ namespace AudioQualityChecker.Services
             for (int i = 0; i < 8; i++) v = (v << 8) | b[i];
             return v;
         }
+        /// <summary>
+        /// Re-reads Title/Album from the Matroska target level each actually belongs to.
+        ///
+        /// TagLib's generic <c>Tag.Title</c> and <c>Tag.Album</c> both resolve against the medium
+        /// (album-level) tag, so on a .mka the two collide: a file carrying only an album-level
+        /// TITLE reports that same string as the track title, and a file with a proper TRACK-level
+        /// title never shows it (taglib-sharp#289). Matroska's whole point is that TITLE at
+        /// TargetTypeValue 30 and TITLE at 50 are different facts; read them as such.
+        /// </summary>
+        /// <summary>
+        /// Artist, Title and Album exactly as a scan reads them from tags, for callers that need only
+        /// those (the CLI's tag-based rename) and not an analysis of the audio. Set
+        /// <see cref="AudioFileInfo.Extension"/> first: Matroska track/album titles depend on it.
+        /// </summary>
+        public static void ReadTagIdentity(TagLib.File tagFile, AudioFileInfo info)
+        {
+            info.Artist = tagFile.Tag.FirstPerformer ?? tagFile.Tag.FirstAlbumArtist ?? "";
+            info.Title = tagFile.Tag.Title ?? "";
+            info.Album = tagFile.Tag.Album ?? "";
+            if (info.Extension is ".mka" or ".webm")
+                try { ApplyMatroskaTagLevels(tagFile, info); } catch { /* tag read is best-effort, as in a scan */ }
+        }
+
+        private static void ApplyMatroskaTagLevels(TagLib.File tagFile, AudioFileInfo info)
+        {
+            if (MatroskaTagFields.Anchor(tagFile) == null) return;
+
+            // Non-inheriting reads: the point is to tell the two levels apart, so a value found by
+            // walking up to the album would defeat it.
+            string? trackTitle = MatroskaTagFields.Get(tagFile, "TITLE", TagLib.Matroska.TargetType.TRACK, inherit: false);
+            string? albumTitle = MatroskaTagFields.Get(tagFile, "TITLE", TagLib.Matroska.TargetType.ALBUM, inherit: false);
+            string? trackArtist = MatroskaTagFields.Get(tagFile, "ARTIST", TagLib.Matroska.TargetType.TRACK, inherit: false);
+
+            if (!string.IsNullOrWhiteSpace(albumTitle)) info.Album = albumTitle!;
+
+            if (!string.IsNullOrWhiteSpace(trackTitle))
+            {
+                info.Title = trackTitle!;
+            }
+            else if (!string.IsNullOrWhiteSpace(albumTitle) &&
+                     string.Equals(info.Title, info.Album, StringComparison.Ordinal))
+            {
+                // The exact #289 signature: an album-level TITLE and nothing at track level, which
+                // TagLib copied into both. The file genuinely has no track title, so say so rather
+                // than repeat the album name in a column that means something else.
+                info.Title = "";
+            }
+
+            if (!string.IsNullOrWhiteSpace(trackArtist)) info.Artist = trackArtist!;
+        }
+
         private static void ExtractReplayGain(TagLib.File tagFile, AudioFileInfo info)
         {
+            if (double.IsFinite(tagFile.Tag.ReplayGainTrackGain))
+            {
+                info.ReplayGain = tagFile.Tag.ReplayGainTrackGain;
+                info.HasReplayGain = true;
+                return;
+            }
             try
             {
                 // Try ID3v2 TXXX frames
@@ -998,6 +995,15 @@ namespace AudioQualityChecker.Services
                         }
                     }
                 }
+
+                // Try Matroska SimpleTags (MKA, WebM). Read at TRACK level, inheriting the
+                // album-level value when the file was only tagged once.
+                if (TryParseReplayGain(MatroskaTagFields.Get(tagFile, "REPLAYGAIN_TRACK_GAIN"), out double mkaGain))
+                {
+                    info.ReplayGain = mkaGain;
+                    info.HasReplayGain = true;
+                    return;
+                }
             }
             catch { }
         }
@@ -1009,93 +1015,30 @@ namespace AudioQualityChecker.Services
             // Strip " dB" suffix
             value = value.Trim().Replace(" dB", "", StringComparison.OrdinalIgnoreCase)
                                 .Replace(" db", "", StringComparison.OrdinalIgnoreCase);
+            // Older versions wrote a decimal comma under comma-decimal locales.
+            if (!value.Contains('.') && value.Count(c => c == ',') == 1)
+                value = value.Replace(',', '.');
             return double.TryParse(value, System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out gain);
         }
 
         /// <summary>
-        /// Calculates R128-style loudness and writes REPLAYGAIN_TRACK_GAIN and REPLAYGAIN_TRACK_PEAK
+        /// Calculates gated BS.1770 loudness and writes REPLAYGAIN_TRACK_GAIN and REPLAYGAIN_TRACK_PEAK
         /// tags to the file via TagLib. Reference level: -18 LUFS.
         /// Returns (gain, peak) on success, or null on failure.
         /// </summary>
         public static (double Gain, double Peak)? CalculateAndWriteReplayGain(string filePath)
+            => CalculateAndWriteReplayGain(filePath, CancellationToken.None);
+
+        public static (double Gain, double Peak)? CalculateAndWriteReplayGain(string filePath, CancellationToken ct)
         {
-            // Step 1: Calculate integrated loudness (simplified R128 — RMS-based)
-            double rmsSum = 0;
-            long totalFrames = 0;
-            double peak = 0;
-
-            var (disposable, samples, format) = OpenAudioFile(filePath);
-            if (disposable == null || samples == null || format == null) return null;
-
-            using (disposable)
-            {
-                int channels = format.Channels;
-                int blockSize = 4096 * channels;
-                float[] buf = new float[blockSize];
-
-                while (true)
-                {
-                    int read = samples.Read(buf, 0, blockSize);
-                    if (read <= 0) break;
-                    int frames = read / channels;
-
-                    for (int i = 0; i < frames; i++)
-                    {
-                        double sum = 0;
-                        for (int ch = 0; ch < channels; ch++)
-                        {
-                            double s = buf[i * channels + ch];
-                            sum += s * s;
-                            double abs = Math.Abs(s);
-                            if (abs > peak) peak = abs;
-                        }
-                        rmsSum += sum / channels; // average power across channels
-                    }
-                    totalFrames += frames;
-                }
-            }
-
-            if (totalFrames == 0 || peak < 1e-10) return null;
-
-            double meanPower = rmsSum / totalFrames;
-            double rmsDb = 10.0 * Math.Log10(meanPower); // in dBFS
-            // R128 reference: -18 LUFS ≈ -18 dBFS for a simple RMS-based approximation
-            double gain = -18.0 - rmsDb;
-            gain = Math.Round(gain, 2);
-            peak = Math.Round(peak, 6);
-
-            // Step 2: Write tags via TagLib
             try
             {
-                using var tagFile = TagLib.File.Create(filePath);
-                string gainStr = $"{gain:+0.00;-0.00;0.00} dB";
-                string peakStr = $"{peak:F6}";
-
-                // Write to ID3v2 TXXX frames (MP3)
-                if (tagFile.GetTag(TagLib.TagTypes.Id3v2, true) is TagLib.Id3v2.Tag id3)
-                {
-                    SetOrAddTxxx(id3, "REPLAYGAIN_TRACK_GAIN", gainStr);
-                    SetOrAddTxxx(id3, "REPLAYGAIN_TRACK_PEAK", peakStr);
-                }
-
-                // Write to Xiph Comment (FLAC, OGG, OPUS)
-                if (tagFile.GetTag(TagLib.TagTypes.Xiph, true) is TagLib.Ogg.XiphComment xiph)
-                {
-                    xiph.SetField("REPLAYGAIN_TRACK_GAIN", gainStr);
-                    xiph.SetField("REPLAYGAIN_TRACK_PEAK", peakStr);
-                }
-
-                // Write to APE tag (APE, MPC, WavPack)
-                if (tagFile.GetTag(TagLib.TagTypes.Ape, true) is TagLib.Ape.Tag ape)
-                {
-                    ape.SetValue("REPLAYGAIN_TRACK_GAIN", gainStr);
-                    ape.SetValue("REPLAYGAIN_TRACK_PEAK", peakStr);
-                }
-
-                tagFile.Save();
-                return (gain, peak);
+                var measured = MeasureTrackReplayGain(filePath, ct);
+                TrackReplayGainService.Write(filePath, measured, createBackup: false, ct);
+                return (measured.Gain, measured.Peak);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { return null; }
         }
 
@@ -1123,364 +1066,8 @@ namespace AudioQualityChecker.Services
         /// ISampleProvider backed by NLayer's fully-managed MPEG decoder, so MP3/MP2 decode on
         /// every OS (Windows uses AudioFileReader/ACM; this is the Linux/macOS path).
         /// </summary>
-        private sealed class NLayerMp3SampleProvider : ISampleProvider, IDisposable
-        {
-            private readonly NLayer.MpegFile _mpeg;
-            public NLayerMp3SampleProvider(string filePath)
-            {
-                _mpeg = new NLayer.MpegFile(filePath);
-                WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(_mpeg.SampleRate, _mpeg.Channels);
-            }
-            public WaveFormat WaveFormat { get; }
-            public int Read(float[] buffer, int offset, int count) => _mpeg.ReadSamples(buffer, offset, count);
-            public void Dispose() => _mpeg.Dispose();
-        }
-
-        /// <summary>
-        /// Opens an audio file as a sample provider (float samples).
-        /// Tries AudioFileReader first (best quality), then a managed MP3 decoder, then (on Windows)
-        /// MediaFoundationReader for formats NAudio can't natively decode (AAC/M4A, WMA, etc.).
-        /// Returns the reader (to be disposed by caller) and the ISampleProvider.
-        /// </summary>
-        /// <param name="ct">
-        /// Only reaches the ffmpeg fallback, which is the one decoder in the chain that does real
-        /// work before returning — it decodes the whole file to a temp WAV. Every other branch here
-        /// just opens a handle and has nothing to cancel.
-        /// </param>
         public static (IDisposable reader, ISampleProvider samples, WaveFormat format) OpenAudioFile(
-            string filePath, CancellationToken ct = default)
-        {
-            return OpenAudioFileInner(filePath, ct);
-        }
-
-        /// <summary>
-        /// One decoder held open for the whole of <see cref="AnalyzeFile(string, IAnalysisSettings, CancellationToken)"/>
-        /// and rewound between passes, instead of the four independent opens the passes used to do
-        /// (spectral, full-file, optimizer, experimental AI). On Windows most formats decode through
-        /// Media Foundation, so each of those opens was a full source-resolution and topology build
-        /// on top of re-reading the file from the start.
-        ///
-        /// Sharing is deliberately restricted to <see cref="AudioFileReader"/>, which is the only
-        /// decoder in the <see cref="OpenAudioFile"/> chain that is *itself* the
-        /// <see cref="ISampleProvider"/>. Every other path wraps the stream in a converter
-        /// (<c>SampleChannel</c>, <c>WaveToSampleProvider</c>, <c>Pcm16BitToSampleProvider</c>,
-        /// <c>WaveFormatConversionStream</c>) that holds buffer state a stream seek does not reset —
-        /// rewinding one of those could hand the next pass different samples, and detection results
-        /// have to stay identical. Anything else returns null here and each pass opens its own
-        /// reader exactly as before.
-        /// </summary>
-        internal sealed class SharedAudioSource : IDisposable
-        {
-            private readonly AudioFileReader _reader;
-
-            private SharedAudioSource(AudioFileReader reader) => _reader = reader;
-
-            public IDisposable Reader => _reader;
-            public ISampleProvider Samples => _reader;
-            public WaveFormat Format => _reader.WaveFormat;
-
-            /// <summary>
-            /// Set false to make every pass open its own decoder, as they did before sharing
-            /// existed. Exists so the parity tests can run both paths in one process and diff the
-            /// resulting <see cref="AudioFileInfo"/>, and doubles as a kill switch if reuse ever
-            /// turns out to misbehave on a format in the wild.
-            /// </summary>
-            internal static bool Enabled { get; set; } = true;
-
-            public static SharedAudioSource? TryCreate(string filePath)
-            {
-                if (!Enabled) return null;
-
-                IDisposable? reader = null;
-                try
-                {
-                    (reader, _, _) = OpenAudioFile(filePath);
-                    if (reader is AudioFileReader afr)
-                        return new SharedAudioSource(afr);
-                }
-                catch { /* nothing shareable — the passes fall back to their own opens */ }
-
-                try { reader?.Dispose(); } catch { }
-                return null;
-            }
-
-            /// <summary>Seeks back to the start for the next pass. False means the caller must open its own.</summary>
-            public bool TryRewind()
-            {
-                try
-                {
-                    _reader.Position = 0;
-                    return true;
-                }
-                catch { return false; }
-            }
-
-            public void Dispose()
-            {
-                try { _reader.Dispose(); } catch { }
-            }
-        }
-
-        /// <summary>
-        /// A decoder for one analysis pass, either borrowed from <paramref name="shared"/> or opened
-        /// fresh. Disposing the lease disposes the reader only when this pass owns it — the shared
-        /// source outlives every pass and is disposed by <c>AnalyzeFile</c>.
-        /// </summary>
-        internal readonly struct AudioLease : IDisposable
-        {
-            private readonly bool _owned;
-
-            private AudioLease(IDisposable reader, ISampleProvider samples, WaveFormat format, bool owned)
-            {
-                Reader = reader;
-                Samples = samples;
-                Format = format;
-                _owned = owned;
-            }
-
-            public IDisposable Reader { get; }
-            public ISampleProvider Samples { get; }
-            public WaveFormat Format { get; }
-
-            public static AudioLease Open(string filePath, SharedAudioSource? shared)
-            {
-                if (shared != null && shared.TryRewind())
-                    return new AudioLease(shared.Reader, shared.Samples, shared.Format, owned: false);
-
-                var (reader, samples, format) = OpenAudioFile(filePath);
-                return new AudioLease(reader, samples, format, owned: true);
-            }
-
-            public void Dispose()
-            {
-                if (_owned) Reader.Dispose();
-            }
-        }
-
-        private static (IDisposable reader, ISampleProvider samples, WaveFormat format) OpenAudioFileInner(
-            string filePath, CancellationToken ct = default)
-        {
-            string ext = Path.GetExtension(filePath).ToLowerInvariant();
-
-            // Every block below declares its reader OUTSIDE the try and disposes it on failure.
-            // The wrapper constructors (Pcm16BitToSampleProvider / SampleChannel) throw on
-            // unsupported bit depths, and when they did the reader that had already been
-            // constructed was left undisposed — holding the file handle for the process lifetime.
-            // AudioDecoderFactory.TryOpen has always done this correctly; this copy had drifted.
-
-            // ── Opus files: use OpusFileReader (Concentus) ──
-            if (ext is ".opus")
-            {
-                OpusFileReader? opus = null;
-                try
-                {
-                    opus = new OpusFileReader(filePath);
-                    ISampleProvider opusSample = opus.WaveFormat.Encoding == WaveFormatEncoding.IeeeFloat
-                        ? (ISampleProvider)new WaveToSampleProvider(opus)
-                        : new Pcm16BitToSampleProvider(opus);
-                    return (opus, opusSample, opus.WaveFormat);
-                }
-                catch { opus?.Dispose(); }
-            }
-
-            // ── OGG Vorbis files ──
-            if (ext is ".ogg")
-            {
-                VorbisWaveReader? vorbis = null;
-                try
-                {
-                    vorbis = new VorbisWaveReader(filePath);
-                    return (vorbis, vorbis, vorbis.WaveFormat);
-                }
-                catch { vorbis?.Dispose(); }
-            }
-
-            // ── DSD files ──
-            if (ext is ".dsf" or ".dff" or ".dsd")
-            {
-                DsdToPcmReader? dsd = null;
-                try
-                {
-                    dsd = new DsdToPcmReader(filePath);
-                    ISampleProvider dsdSample = dsd.WaveFormat.Encoding == WaveFormatEncoding.IeeeFloat
-                        ? (ISampleProvider)new WaveToSampleProvider(dsd)
-                        : new Pcm16BitToSampleProvider(dsd);
-                    return (dsd, dsdSample, dsd.WaveFormat);
-                }
-                catch { dsd?.Dispose(); }
-            }
-
-#if !CROSS_PLATFORM
-            // TTA (True Audio) — MediaFoundation has a TTA codec on Win10+
-            if (ext is ".tta")
-            {
-                MediaFoundationReader? tta = null;
-                try
-                {
-                    tta = new MediaFoundationReader(filePath);
-                    var ttaSample = new SampleChannel(tta, false);
-                    return (tta, ttaSample, ttaSample.WaveFormat);
-                }
-                catch { tta?.Dispose(); }
-            }
-
-            // MPC (Musepack) — MediaFoundationReader may work if codec is installed
-            if (ext is ".mpc" or ".mp+")
-            {
-                MediaFoundationReader? mpc = null;
-                try
-                {
-                    mpc = new MediaFoundationReader(filePath);
-                    var mpcSample = new SampleChannel(mpc, false);
-                    return (mpc, mpcSample, mpcSample.WaveFormat);
-                }
-                catch { mpc?.Dispose(); /* MPC codec likely not installed — TagLib# metadata still available */ }
-            }
-#endif
-
-            // AudioFileReader handles: MP3, WAV, AIFF, WMA, FLAC (via MediaFoundation on Win10+)
-            {
-                AudioFileReader? afr = null;
-                try
-                {
-                    afr = new AudioFileReader(filePath);
-                    return (afr, afr, afr.WaveFormat);
-                }
-                catch { afr?.Dispose(); /* fall through to MediaFoundation */ }
-            }
-
-            // Managed MPEG decoder (NLayer) — pure managed, works on every OS. This is what makes
-            // MP3/MP2 analysis work on Linux/macOS, where AudioFileReader has no frame decompressor.
-            // On Windows AudioFileReader already succeeds above, so this never runs there (no change).
-            if (ext is ".mp3" or ".mp2")
-            {
-                NLayerMp3SampleProvider? mp3 = null;
-                try
-                {
-                    mp3 = new NLayerMp3SampleProvider(filePath);
-                    return (mp3, mp3, mp3.WaveFormat);
-                }
-                catch { mp3?.Dispose(); }
-            }
-
-#if !CROSS_PLATFORM
-            // MediaFoundationReader with float output
-            MediaFoundationReader? mfr = null;
-            try
-            {
-                mfr = new MediaFoundationReader(filePath);
-                if (mfr.WaveFormat.Encoding == WaveFormatEncoding.IeeeFloat)
-                {
-                    var sp = (ISampleProvider)new WaveToSampleProvider(mfr);
-                    return (mfr, sp, mfr.WaveFormat);
-                }
-
-                // Try SampleChannel which handles many PCM bit-depths internally
-                try
-                {
-                    var sc = new SampleChannel(mfr, false);
-                    return (mfr, sc, sc.WaveFormat);
-                }
-                catch { /* try explicit conversion */ }
-
-                // Explicit conversion to 16-bit PCM. The conversion stream owns an ACM handle, so it
-                // is returned as the disposable (it closes mfr underneath) rather than mfr itself —
-                // returning mfr left the ACM handle open for the process lifetime.
-                WaveFormatConversionStream? conv = null;
-                try
-                {
-                    conv = new WaveFormatConversionStream(
-                        new WaveFormat(mfr.WaveFormat.SampleRate, 16, mfr.WaveFormat.Channels), mfr);
-                    var sp16 = new Pcm16BitToSampleProvider(conv);
-                    return (conv, sp16, mfr.WaveFormat);
-                }
-                catch
-                {
-                    conv?.Dispose();
-                    throw;
-                }
-            }
-            catch { mfr?.Dispose(); /* fall through */ }
-
-            // MediaFoundationReader with forced PCM output (helps some FLAC/AAC files)
-            try
-            {
-                var settings = new MediaFoundationReader.MediaFoundationReaderSettings
-                {
-                    RequestFloatOutput = false
-                };
-                var mfr2 = new MediaFoundationReader(filePath, settings);
-                try
-                {
-                    var sc2 = new SampleChannel(mfr2, false);
-                    return (mfr2, sc2, sc2.WaveFormat);
-                }
-                catch
-                {
-                    mfr2.Dispose();
-                    throw;
-                }
-            }
-            catch { /* fall through to managed FLAC */ }
-#endif
-
-            // Managed FLAC decoder (handles hi-res and files MediaFoundation can't decode)
-            if (ext is ".flac" or ".fla")
-            {
-                FlacFileReader? flac = null;
-                try
-                {
-                    flac = new FlacFileReader(filePath);
-                    var flacSample = new SampleChannel(flac, false);
-                    return (flac, flacSample, flacSample.WaveFormat);
-                }
-                catch { flac?.Dispose(); }
-            }
-
-            // WaveFileReader for raw WAV/RF64/BWF (including 24-bit → 16-bit conversion)
-            if (ext is ".wav" or ".wave" or ".bwf" or ".rf64")
-            {
-                WaveFileReader? wav = null;
-                IDisposable? converter = null;
-                try
-                {
-                    wav = new WaveFileReader(filePath);
-                    if (wav.WaveFormat.BitsPerSample == 24 || wav.WaveFormat.BitsPerSample == 32)
-                    {
-                        var floatProvider = new Wave32To16Stream(wav);
-                        converter = floatProvider;
-                        var sample = new SampleChannel(floatProvider, false);
-                        return (floatProvider, sample, sample.WaveFormat);
-                    }
-                    else
-                    {
-                        var pcm = WaveFormatConversionStream.CreatePcmStream(wav);
-                        converter = pcm;
-                        var sample = new SampleChannel(pcm, false);
-                        return (pcm, sample, sample.WaveFormat);
-                    }
-                }
-                catch
-                {
-                    converter?.Dispose();
-                    wav?.Dispose();
-                }
-            }
-
-            // ── ffmpeg, last resort for everything else ──
-            // Deliberately after every managed and Media Foundation decoder: formats that already
-            // decode in-process keep doing so, and no process is spawned for them. This is the only
-            // decoder for AAC/M4A, ALAC and WMA on Linux/macOS, and the only one anywhere for APE,
-            // WavPack, TAK, Musepack and Speex. Silently absent when ffmpeg isn't installed.
-            if (FfmpegDecoder.TryOpen(filePath, out var ffmpeg, ct) && ffmpeg != null)
-            {
-                // WaveToSampleProvider, not WaveFormatConversionStream: that one is ACM-backed and
-                // therefore Windows-only. ffmpeg already gave us IEEE float, so no conversion is needed.
-                return (ffmpeg, new WaveToSampleProvider(ffmpeg), ffmpeg.WaveFormat);
-            }
-
-            throw new InvalidOperationException($"Cannot open audio file: {Path.GetFileName(filePath)}");
-        }
+            string filePath, CancellationToken ct = default) => AnalysisDecoder.Open(filePath, ct);
 
         private static string FormatFileSize(long bytes)
         {
@@ -1492,7 +1079,7 @@ namespace AudioQualityChecker.Services
 
         // True Peak + LUFS - see AudioAnalyzer.Loudness.cs
 
-        private static string FormatDuration(TimeSpan ts)
+        internal static string FormatDuration(TimeSpan ts)
         {
             if (ts.TotalHours >= 1)
                 return $"{(int)ts.TotalHours}:{ts.Minutes:D2}:{ts.Seconds:D2}";

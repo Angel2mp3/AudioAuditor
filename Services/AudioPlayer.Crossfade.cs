@@ -21,6 +21,8 @@ namespace AudioQualityChecker.Services
                 Play(filePath, normalize, playbackSettings);
                 return;
             }
+            long generation = System.Threading.Interlocked.Increment(ref _playbackGeneration);
+            CancelNormalizationScan();
 
             // Adopt the pre-opened (warm) decoder if it's for this track, exactly as Play() does.
             // Without this the crossfade path re-opened the decoder from cold on the UI thread —
@@ -42,6 +44,15 @@ namespace AudioQualityChecker.Services
 
             // Move current playback to fade-out — unhook events FIRST
             CleanupFadeOut();
+            lock (_readerLock)
+            {
+            _startFadeTimer?.Dispose();
+            _startFadeTimer = null;
+            float outgoingVolume = _reader?.Volume ?? _sampleChannel?.Volume ?? 0f;
+            _fadeOutGainScale = _userVolume > 0f ? outgoingVolume / _userVolume : Math.Clamp(_normalizationGain, 0f, 1f);
+            _fadeOutEnvelope = 1f;
+            _crossfadeInEnvelope = 0f;
+            ReleaseOutputSessionForCrossfade();
             _waveOut.PlaybackStopped -= OnPlaybackStopped;  // detach before moving
             _fadeOutDevice = _waveOut;
             _fadeOutReader = _reader;
@@ -59,16 +70,26 @@ namespace AudioQualityChecker.Services
             _extraDisposable = null;
             _extraDisposable2 = null;
             _currentFile = null;
+            }
 
             // Start the new track
             try
             {
+                using var openCancellation = new System.Threading.CancellationTokenSource();
+                System.Threading.Volatile.Write(ref _trueHdOpenCancellation, openCancellation);
                 _currentFile = filePath;
                 _normalizationGain = 1f;
 
                 // Cold open only when no warm decoder was ready.
-                if (!adoptedWarmDecoder && !AudioDecoderFactory.TryOpen(filePath, out decoded))
+                if (!adoptedWarmDecoder && !AudioDecoderFactory.TryOpenForPlayback(filePath, out decoded, openCancellation.Token))
+                {
+                    // The outgoing track was already detached above. A failed cold open must run the
+                    // same cleanup as any other failed start instead of leaving it playing eventless.
+                    Stop();
                     return;
+                }
+
+                if (openCancellation.IsCancellationRequested) { decoded.Dispose(); openCancellation.Token.ThrowIfCancellationRequested(); }
 
                 _reader = decoded.Reader;
                 _mfReader = decoded.MfReader;
@@ -76,6 +97,7 @@ namespace AudioQualityChecker.Services
                 _sampleChannel = decoded.SampleChannel;
                 _extraDisposable = decoded.ExtraDisposable;
                 _extraDisposable2 = decoded.ExtraDisposable2;
+                UpdatePositionSnapshots();
 
                 // Mute for crossfade fade-in
                 if (_sampleChannel != null)
@@ -84,18 +106,7 @@ namespace AudioQualityChecker.Services
                     _reader.Volume = 0f;
 
                 if (normalize)
-                {
-                    string targetFile = filePath;
-                    _ = System.Threading.Tasks.Task.Run(() =>
-                    {
-                        float gain = CalculateNormalizationGainForFile(targetFile);
-                        if (_currentFile == targetFile)
-                        {
-                            _normalizationGain = gain;
-                            ApplyVolume();
-                        }
-                    });
-                }
+                    StartNormalizationScan(filePath, generation);
 
                 // Insert equalizer into crossfade pipeline
                 ISampleProvider sampleSource;
@@ -130,12 +141,15 @@ namespace AudioQualityChecker.Services
             // Start crossfade timer
             int steps = _crossfadeDurationMs / FadeStepMs;
             int currentStep = 0;
-            float fadeOutStartVol = GetFadeOutVolume();
             var curve = CrossfadeCurve;
+            var outgoingDevice = _fadeOutDevice;
 
             System.Threading.Timer? self = null;
             self = new System.Threading.Timer(_ =>
             {
+                bool finish;
+                lock (_readerLock)
+                {
                 // Timer.Dispose() does NOT wait for an in-flight callback, so a tick from a
                 // previous crossfade can land after Stop()/CleanupFadeOut() has torn this one down
                 // and a new crossfade has started. Without this guard that stale tick calls
@@ -145,11 +159,7 @@ namespace AudioQualityChecker.Services
                 // If the fade-out device hit EOF early, clean up immediately to avoid hanging
                 if (_fadeOutDevice != null && _fadeOutDevice.PlaybackState == PlaybackState.Stopped)
                 {
-                    _fadeTimer?.Dispose();
-                    _fadeTimer = null;
-                    CleanupFadeOut();
-                    ApplyVolume();
-                    return;
+                    currentStep = steps;
                 }
 
                 currentStep++;
@@ -157,26 +167,26 @@ namespace AudioQualityChecker.Services
 
                 float outMult = CrossfadeCurveFadeOut(t, curve);
                 float inMult  = CrossfadeCurveFadeIn(t, curve);
-
-                SetFadeOutVolume(fadeOutStartVol * outMult);
+                _fadeOutEnvelope = outMult;
+                _crossfadeInEnvelope = inMult;
+                SetFadeOutVolume(_userVolume * _fadeOutGainScale * outMult);
 
                 float targetVol = _userVolume * _normalizationGain;
                 float fadeInVol = Math.Clamp(targetVol * inMult, 0f, 1f);
                 if (_reader != null) _reader.Volume = fadeInVol;
                 if (_sampleChannel != null) _sampleChannel.Volume = fadeInVol;
 
-                if (currentStep >= steps)
-                {
-                    _fadeTimer?.Dispose();
-                    _fadeTimer = null;
-                    CleanupFadeOut();
-                    ApplyVolume();
+                finish = currentStep >= steps;
                 }
+                if (finish && CleanupFadeOut(outgoingDevice, self)) CompleteCrossfade(generation);
             }, null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
             // Publish the field before arming, so the first tick can never beat the assignment
             // and see a stale (or null) _fadeTimer through the guard above.
-            _fadeTimer = self;
-            self.Change(FadeStepMs, FadeStepMs);
+            lock (_readerLock)
+            {
+                _fadeTimer = self;
+                self.Change(FadeStepMs, FadeStepMs);
+            }
         }
 
         private float GetFadeOutVolume()
@@ -186,63 +196,66 @@ namespace AudioQualityChecker.Services
             return 0f;
         }
 
+        private void CompleteCrossfade(long generation)
+        {
+            lock (_readerLock)
+            {
+                if (generation == System.Threading.Volatile.Read(ref _playbackGeneration) && _fadeTimer == null) ApplyVolume();
+            }
+        }
+
         private void SetFadeOutVolume(float vol)
         {
+            if (!float.IsFinite(vol)) vol = 0f;
             vol = Math.Clamp(vol, 0f, 1f);
             if (_fadeOutReader != null) _fadeOutReader.Volume = vol;
             if (_fadeOutSampleChannel != null) _fadeOutSampleChannel.Volume = vol;
         }
 
-        private void CleanupFadeOut()
+        private bool CleanupFadeOut(IWavePlayer? expectedDevice = null, System.Threading.Timer? expectedTimer = null)
         {
-            _fadeTimer?.Dispose();
-            _fadeTimer = null;
-
-            if (_fadeOutDevice != null)
+            // A progressive Read may hold the reader lock while waiting for decoded PCM.
+            var cancellingStream = System.Threading.Volatile.Read(ref _fadeOutWaveStreamReader) as ProgressivePlaybackStream;
+            if (expectedTimer == null || ReferenceEquals(System.Threading.Volatile.Read(ref _fadeTimer), expectedTimer)) cancellingStream?.Cancel();
+            var cancellingTrack = System.Threading.Volatile.Read(ref _fadeOutWaveStreamReader) as CueTrackStream;
+            if (expectedTimer == null || ReferenceEquals(System.Threading.Volatile.Read(ref _fadeTimer), expectedTimer)) cancellingTrack?.Cancel();
+            IWavePlayer? device;
+            AudioFileReader? reader;
+            MediaFoundationReader? mfReader;
+            WaveStream? waveReader;
+            IDisposable? extra, extra2;
+            lock (_readerLock)
             {
-                _fadeOutDevice.PlaybackStopped -= OnPlaybackStopped;
-                try { _fadeOutDevice.Stop(); } catch { }
-                _fadeOutDevice.Dispose();
+                if (expectedTimer != null && (!ReferenceEquals(_fadeTimer, expectedTimer)
+                    || !ReferenceEquals(_fadeOutDevice, expectedDevice))) return false;
+                _fadeTimer?.Dispose(); _fadeTimer = null;
+                device = _fadeOutDevice; reader = _fadeOutReader; mfReader = _fadeOutMfReader;
+                waveReader = _fadeOutWaveStreamReader; extra = _fadeOutExtraDisposable; extra2 = _fadeOutExtraDisposable2;
                 _fadeOutDevice = null;
+                _fadeOutReader = null; _fadeOutMfReader = null; _fadeOutWaveStreamReader = null;
+                _fadeOutSampleChannel = null; _fadeOutExtraDisposable = null; _fadeOutExtraDisposable2 = null;
+                _crossfadeInEnvelope = 1f;
             }
-
-            _fadeOutSampleChannel = null;
-            var fadeOutExtra = _fadeOutExtraDisposable;
-            var fadeOutExtra2 = _fadeOutExtraDisposable2;
-
-            if (fadeOutExtra2 != null)
+            // Device Stop can wait for a callback that needs the reader lock.
+            (waveReader as ProgressivePlaybackStream)?.Cancel();
+            (waveReader as CueTrackStream)?.Cancel();
+            if (device != null)
             {
-                try { fadeOutExtra2.Dispose(); } catch { }
-                _fadeOutExtraDisposable2 = null;
+                device.PlaybackStopped -= OnPlaybackStopped;
+                try { device.Stop(); } catch { }
+                device.Dispose();
             }
-
-            if (fadeOutExtra != null)
+            lock (_readerLock)
             {
-                try { fadeOutExtra.Dispose(); } catch { }
-                _fadeOutExtraDisposable = null;
+                try { extra2?.Dispose(); } catch { }
+                try { extra?.Dispose(); } catch { }
+                if (waveReader != null && !ReferenceEquals(waveReader, reader) && !ReferenceEquals(waveReader, mfReader)
+                    && !ReferenceEquals(waveReader, extra) && !ReferenceEquals(waveReader, extra2))
+                    try { waveReader.Dispose(); } catch { }
+                try { reader?.Dispose(); } catch { }
+                try { mfReader?.Dispose(); } catch { }
             }
-
-            if (_fadeOutWaveStreamReader != null
-                && !ReferenceEquals(_fadeOutWaveStreamReader, _fadeOutReader)
-                && !ReferenceEquals(_fadeOutWaveStreamReader, _fadeOutMfReader)
-                && !ReferenceEquals(_fadeOutWaveStreamReader, fadeOutExtra)
-                && !ReferenceEquals(_fadeOutWaveStreamReader, fadeOutExtra2))
-            {
-                try { _fadeOutWaveStreamReader.Dispose(); } catch { }
-            }
-            _fadeOutWaveStreamReader = null;
-
-            if (_fadeOutReader != null)
-            {
-                try { _fadeOutReader.Dispose(); } catch { }
-                _fadeOutReader = null;
-            }
-
-            if (_fadeOutMfReader != null)
-            {
-                try { _fadeOutMfReader.Dispose(); } catch { }
-                _fadeOutMfReader = null;
-            }
+            return true;
         }
 
         // ── Crossfade curve helpers ──────────────────────────────────────────────

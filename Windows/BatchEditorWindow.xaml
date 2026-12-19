@@ -836,6 +836,8 @@
                                     <CheckBox x:Name="ChkConvertKeepMetadata" Content="Keep metadata &amp; cover art" IsChecked="True" Margin="0,0,16,6"/>
                                     <CheckBox x:Name="ChkConvertOverwrite" Content="Overwrite existing files" Margin="0,0,16,6"/>
                                     <CheckBox x:Name="ChkConvertDeleteOriginal" Content="Delete originals after converting" Margin="0,0,16,6"/>
+                                    <CheckBox x:Name="ChkConvertDecodeHdcd" Content="Decode HDCD (writes 24-bit)" Margin="0,0,16,6"
+                                              ToolTip="Restores the extra dynamic range of HDCD-encoded CDs. 16-bit files without HDCD are written unchanged at 24-bit."/>
                                 </WrapPanel>
 
                                 <StackPanel x:Name="ConvertFfmpegWarning" Margin="0,8,0,0" Visibility="Collapsed">

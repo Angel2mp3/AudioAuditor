@@ -116,8 +116,13 @@ namespace AudioQualityChecker
                 if (_waveformBaseData.Length == 0) return;
             }
 
-            // Keep animation alive while a track is loaded, even if momentarily paused
-            if (!_player.IsPlaying && !_player.IsPaused && _player.CurrentFile == null) return;
+            // Nothing loaded: detach. An attached Rendering handler keeps WPF composing a frame every
+            // vsync even when it returns at once. The player timer re-arms it on the next play.
+            if (!_player.IsPlaying && !_player.IsPaused && _player.CurrentFile == null)
+            {
+                ParkWaveformAnimation();
+                return;
+            }
 
             // Auto-restart the player timer if it was lost during a spurious stop event
             if (_player.IsPlaying && !_playerTimer.IsEnabled)
@@ -195,7 +200,7 @@ namespace AudioQualityChecker
             }
 
             // Render to main canvas
-            if (mainWave)
+            if (mainWave && !_npVisible)
             {
                 double mw = WaveformCanvas.ActualWidth;
                 double mh = WaveformCanvas.ActualHeight;
@@ -219,6 +224,37 @@ namespace AudioQualityChecker
             }
 
             RenderPlaybarAnim();
+
+            // Paused: this frame stays on screen; stop redrawing it 30 times a second.
+            if (_player.IsPaused)
+                ParkWaveformAnimation();
+        }
+
+        private void ParkWaveformAnimation()
+        {
+            StopWaveformAnimation();
+            _renderLoopsParked = true;
+        }
+
+        /// <summary>
+        /// Set when a per-frame loop detached itself because playback paused or stopped. The player
+        /// timer only ticks while playing, so it calls this on its first tick to bring the loops
+        /// back. Each loop re-parks after one frame if it still has nothing to animate.
+        /// </summary>
+        private bool _renderLoopsParked;
+
+        private void WakeParkedRenderLoops()
+        {
+            if (!_renderLoopsParked || _isPausedForOcclusion || WindowState == WindowState.Minimized || !IsVisible)
+                return;
+            _renderLoopsParked = false;
+            if (_npVisible ? _npVizRedirected : _visualizerMode)
+                StartVisualizer();
+            if (!_npVisible && _waveformData.Length > 0)
+                StartWaveformAnimation();
+            RenderPlaybarAnim();
+            if (_npVisible)
+                NpRenderPlaybarStyle();
         }
 
         /// <summary>
@@ -477,23 +513,36 @@ namespace AudioQualityChecker
 
         private void RenderPlaybarAnim()
         {
+            // Now Playing covers the main playbar. ToggleNowPlaying redraws it on the way back.
+            if (!CanRenderMainPlaybar())
+            {
+                EnsurePlaybarAnimRendering(false);
+                return;
+            }
+
             var style = ThemeManager.MainPlaybarAnimationStyle;
             if (style == PlaybarAnimationStyle.Wave)
             {
+                EnsurePlaybarAnimRendering(false);
                 PlaybarAnimCanvas.Children.Clear();
                 return;
             }
 
-            bool colormatchCycle = ThemeManager.MainColorMatchEnabled && _mainAlbumPrimary != default;
+            bool animate = AnimationPolicy.IsMotionAllowed(AnimationArea.Playbar);
+            bool colormatchCycle = animate && ThemeManager.MainColorMatchEnabled && _mainAlbumPrimary != default;
             var (accent, secondary) = ResolvePlaybarRenderColors(colormatchCycle);
             double pct = SeekSlider.Maximum > 0 ? SeekSlider.Value / SeekSlider.Maximum : 0;
 
-            EnsurePlaybarAnimRendering(colormatchCycle || IsAnimatedPlaybarStyle(style));
-            double phase = IsAnimatedPlaybarStyle(style) ? DateTime.UtcNow.TimeOfDay.TotalSeconds : 0;
-            RenderPlaybar(PlaybarAnimCanvas, pct, accent, secondary, style, phase);
+            // The colour cycle freezes on its current colour while paused.
+            bool cycleLive = colormatchCycle && _player.IsPlaying;
+            if (colormatchCycle && !cycleLive) _renderLoopsParked = true;
+            EnsurePlaybarAnimRendering(cycleLive);
+            RenderPlaybar(PlaybarAnimCanvas, pct, accent, secondary, style, 0);
         }
 
-        /// <summary>Styles that need a continuous CompositionTarget.Rendering tick to animate.</summary>
+        private bool CanRenderMainPlaybar() =>
+            IsVisible && WindowState != WindowState.Minimized && !_isPausedForOcclusion && !_npVisible && !_mainWindowClosed;
+
         private static bool IsAnimatedPlaybarStyle(PlaybarAnimationStyle style) =>
             style is PlaybarAnimationStyle.Wave;
 
@@ -511,16 +560,18 @@ namespace AudioQualityChecker
             }
         }
 
+        private TimeSpan _lastPlaybarAnimRenderTime;
+
         private void PlaybarAnimRendering_Tick(object? sender, EventArgs e)
         {
-            var style = ThemeManager.MainPlaybarAnimationStyle;
-            bool colormatchCycle = ThemeManager.MainColorMatchEnabled && _mainAlbumPrimary != default;
-            if (!colormatchCycle && !IsAnimatedPlaybarStyle(style))
-                return;
-
-            var (accent, secondary) = ResolvePlaybarRenderColors(colormatchCycle);
-            double pct = SeekSlider.Maximum > 0 ? SeekSlider.Value / SeekSlider.Maximum : 0;
-            RenderPlaybar(PlaybarAnimCanvas, pct, accent, secondary, style, DateTime.UtcNow.TimeOfDay.TotalSeconds);
+            // A slow colour cycle needs no more than 30 fps; at the monitor's rate (up to 144+)
+            // every frame rebuilt the playbar canvas for an invisible change.
+            if (e is RenderingEventArgs re)
+            {
+                if ((re.RenderingTime - _lastPlaybarAnimRenderTime).TotalMilliseconds < 33) return;
+                _lastPlaybarAnimRenderTime = re.RenderingTime;
+            }
+            RenderPlaybarAnim();
         }
 
         /// <summary>

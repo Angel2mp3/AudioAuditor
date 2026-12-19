@@ -1,11 +1,329 @@
-## v2.0.0 (latest)
+## v3.0.0
+
+This is a big update: a Linux desktop beta, COSMIC AI detection, a lot more audio formats, spectrograms you can read levels from, and scans you can stop and pick up again. Read "Worth knowing before you update" first, because some results can change.
+
+### Highlights
+
+- Linux desktop beta for x64 and ARM64, as an AppImage, a .deb or a .tar.xz, with the same analysis engine and settings as Windows.
+- Scans are saved as they run. An unfinished scan offers to resume at the next launch, and a scan pauses by itself when your PC is nearly out of memory.
+- COSMIC, an optional AI music check, replaces SH Labs.
+- New formats: TrueHD/MLP, Dolby Digital Plus and Atmos details, xHE-AAC and other AAC profiles, IAMF, MPEG-H and OptimFROG. MKA and WebM files are judged by the codec inside.
+- New checks: Loudness Range, album checks, duplicates found by sound, padded 24-bit and upsampled hi-res files, HDCD, 8D audio, audio defects and file integrity.
+- Spectrograms are redone: levels in dBFS, a large viewer with a live playhead, and a line showing the cutoff the scan measured.
+- The CLI can render spectrograms, search results, reopen saved reports and resume scans, and has many new commands.
+- Settings opens much faster, large imports are quicker, and the scan cache is now a database.
+
+### Worth knowing before you update
+
+- **Hi-res upsampling is marked FAKE by default.** **Flag likely hi-res upsampling as FAKE** is on. A lossless file above 48 kHz whose sound stops at a steep wall, where a 44.1 or 48 kHz source would end, is marked FAKE. So some files that used to read REAL can now read FAKE. Turn it off in Settings > Analysis, the first-run setup, the V3 upgrade guide, or with `--no-flag-hi-res-upsample`. Then the evidence only shows in the Resolution column. Once off, it stays off. Reanalyze after changing it.
+- **SH Labs is gone.** The free SH Labs service has shut down, for older versions of AudioAuditor too. COSMIC replaces it. On first launch the app removes the old SH Labs settings, saved key, cached results and quota counter, on Windows and Linux. `--shlabs` is still accepted but only prints a notice.
+- **Musixmatch is gone as a lyrics source.** It needs a key the app doesn't have, so it could only ever show "no lyrics". The Now Playing source button now cycles through the sources that work.
+- **Local AI checks start switched off**, on new installs and when upgrading, and a later choice is kept. In the CLI they stay off unless you pass `--ai` or `--thorough`. The local detector pack is a separate download.
+- **Some FLAC results can change.** FLAC analysis now measures exactly the parts of a track it asks for, on every operating system. On Windows its jumps used to land seconds away, so the same FLAC could measure differently than on Linux or macOS. Spectral and BPM numbers can shift, and a few verdicts with them. Results cached by older versions are rebuilt once.
+- **More results that can change.** Opus files that use pre-skip, header gain or end trimming are now measured the way they play. True Peak uses a corrected method, so cached values are recomputed once. Silence, dynamic range, true peak, LUFS, bit depth and audio defects now read the whole recording instead of stopping at three minutes, so long tracks take longer. Track ReplayGain (Windows and CLI) now uses gated BS.1770 loudness at the same -18 LUFS target instead of the old RMS estimate, so gain values can differ. Your audio is never changed.
+- **More UNKNOWN results.** A short or unmeasurable spectrum no longer counts as proof of a transcode or of genuine audio, so some files that got a shaky REAL or FAKE now read UNKNOWN. ALAC is only recognized from a valid MP4 entry.
+- **The scan cache is now a SQLite database**, `scan_cache.db`. An existing `scan_cache.json.gz` is imported the first time and left in place. The database takes more disk space. On Linux and macOS, files are analyzed again once, because analysis now decodes each file in one pass.
+- **The CLI starts from your desktop analysis settings** (true peak, LUFS, integrity, BPM, cutoff allowance, hi-res upsampling and the rest). An export without a file extension uses your saved export format. Flags still override a single check, and `--defaults` ignores saved settings for one run. Uploads to online AI services are never inherited and always need their own flag.
+- **Playlists ask before touching network shares.** In the CLI use `--allow-playlist-network SHARE`. Offline Mode always blocks them.
+- **Your Now Playing setup stays the way you had it** when you update, including your toolbar buttons and the Mini Player button. New installs start with the smaller Balanced toolbar, and with Color Match and the visualizer on.
+- Spectrogram colors shift a little, because levels are now true dBFS. The Format column is wider by default (120 px instead of 90) so labels like `.m4a (HE-AAC v2)` fit. A custom theme can't take a built-in theme's name, and an imported one with such a name is saved as "Name (Custom)".
+- **Maloja accepts `http://` addresses on your home network.** Internet servers still need `https://`, and Settings on Windows tells you when an address can't be used.
+- AudioAuditor remains open source. Starting with v3.0.0, the license changes from Apache 2.0 to [GPLv3 only](LICENSE).
+
+### Scans you can stop and pick up
+
+- Results are saved while a scan runs. Closing the app, a crash or clearing the list mid-scan keeps everything already checked.
+- If a scan doesn't finish, the next launch offers to resume it. Files already checked load instantly from the scan cache.
+- When your PC is nearly out of memory, the scan pauses and says why. Press play to continue when you're ready.
+- The time-left estimate accounts for each file's size and for files the cache already knows, and it pauses with the scan. Importing 20,000 or more new files shows how long the scan should take. Pausing no longer uses up the time limit of files being analyzed, and a paused scan also pauses cached results.
+- The end of a big scan no longer freezes the window while statistics are recorded.
+- The first-run setup and **Settings > Analysis > Scan speed** label every optional check Quick, Moderate, Slow, Very slow or Varies, so you can see what a check costs before you switch it on. The labels come from timing each check alone on real lossless files, and they show the order of cost on one computer, not exact seconds. BPM, deep integrity verification and audio defects are the slow ones. Local AI models are marked Varies because it depends on which models you have.
+- If the files you add would take about five minutes or more, and skipping the slower checks would save at least a third of that, AudioAuditor shows both estimates and asks whether to **skip the slower checks** or **scan with everything**. Skipping only applies to that scan. Skipped columns stay blank, saved settings stay as they are, and **Refresh** runs those checks later. **Don't ask me about this again** turns the question off, and you can turn it back on in Settings > Analysis > Scan speed.
+- A new **How long scans take** topic in the in-app Guide ranks every check. The Guide also gains topics for the visualizer and the spectrogram views.
+- All of this works in the Linux beta too.
+
+### Windows app
+
+<details>
+<summary>Setup, guide and player</summary>
+
+- A skippable first-run setup lets you pick scan and privacy options, including the optional measurements. Fast checks start selected on new installs, and existing preferences are left alone. After an update you see a short list of what's new. Replay the guide and the optional tour from Settings > About. Both update screens have clearer layouts and wording.
+- The built-in guide (toolbar or Settings > About) explains every verdict, check and measurement, plus shortcuts, privacy, Offline Mode and troubleshooting. It has search, follows your theme, and opens at the main window's height and about 70% of its width. Settings no longer have a help button beside each option.
+- Smooth transitions: buttons fade on hover, windows fade in and out, Now Playing fades in and out of the library, Settings categories fade as you switch, and changing theme crossfades. Turn it off in Settings > Performance > Motion. It also turns off with Reduce motion, Battery Saver or software rendering.
+- Now Playing settings are in one **Player controls** menu with four tabs: Playback, Lyrics, Look and Layout. Each tab is a single page that scrolls from top to bottom, the equalizer fits on it, and the search looks through every tab. Queue, shuffle, repeat and lyrics controls sit beside the transport buttons, and only one small popup opens at a time. The info row only shows whole items, and the rest become a "+N" marker listed on hover.
+- **Spatial Audio** is now a proper headphone crossfeed. It only shares the low end between the ears, so treble is untouched, nothing is clipped below full scale, and switching it on or off fades instead of clicking. Choose Light, Medium or Strong in Settings > Playback & Audio.
+- The equalizer sliders on Windows were upside down: dragging one up lowered that band. Now up is louder and down is quieter. Your saved equalizer sounds the same as before. Each band also shows its value from the start, and the preset box no longer says Flat when your settings aren't flat.
+- The lyrics source and translation languages you pick are remembered, and so is the VU Meter visualizer, which used to turn back into Bars after a restart. A slow translation or lyrics search no longer lands on the next song.
+- Karaoke keeps word spacing and punctuation, including letter-timed lyrics. Inactive lyrics and translations blur before the first line and after rewinding.
+- Options under Crossfade and Spatial Audio fade out while their checkbox is off. Dropdown highlights are readable on light themes.
+- F6 and Shift+F6 move between the main areas, arrow keys work on the focused control, and every player seek bar works from the keyboard.
+- Mini Player volume and mute stay in step with the main and Now Playing controls and are remembered. Its artwork loads in the background, so big covers don't stall the controls.
+- Supported FLAC and mono or stereo Opus tracks start sooner, and track changes reuse the Windows output device, including during rapid skipping.
+- Nothing draws what you can't see. The small spectrogram isn't generated while Now Playing or a minimized window covers it, and the main visualizer only runs while it's on screen. During a scan it redraws about 30 times a second instead of 60. The glow around the album cover and the Color Drift background are lighter too. How much this saves depends on your graphics hardware.
+
+</details>
+
+<details>
+<summary>Library, reports and shortcuts</summary>
+
+- Each folder header shows real, fake, unknown and corrupted counts, plus MQA, TrueHD, Atmos, optimized and pending counts when there are any. Scrolling sideways no longer shifts rows up and down.
+- The main toolbar keeps file commands, the status filter and search on one row. **More** holds folder grouping, issue filters and whatever doesn't fit, and selections survive opening it. Refresh is in there by default, and Settings can show its toolbar button.
+- Search covers albums and status names. Issue filters find clipping, AI findings, incomplete checks and unavailable report audio. Copy Path and Copy File Name include every selected row.
+- Turn off **Group by Folder** for a flat library view, which suits very large libraries. Selection, sorting, filters and playback carry over.
+- Files with equal values keep their load order when you click a column header, in both directions, and a sorted column stays sorted when a scan ends.
+- Reopen saved reports (AudioAuditor CSV, text, Excel, PDF and Word, plus CLI JSON and JSONL) with Add Files, drag and drop or Open With. They stay viewable when the original audio is missing. Older reports restore what they contain and say what couldn't be recovered. The Export menu adds **Open Saved Reports...** and **Saved Report History...**, which lists recently opened reports even after the file has moved.
+- Exports (everything, the filtered view or selected rows) run in the background, so playback and scanning keep going. You can cancel, and a cancelled or failed export leaves the existing report alone.
+- **Paste Metadata...**, **Convert Format...** and **Clean Up Tags...** are in the file right-click menu, and you can give them shortcuts in the Windows and Linux builds. **Settings > Keyboard Shortcuts** can assign, clear and reset shortcuts for file actions and warns about conflicts. Defaults include Ctrl+E for metadata editing, Ctrl+Shift+M for the metadata workspace, Ctrl+Shift+V to view a spectrogram and Ctrl+Shift+S to save spectrograms. Shift+F10 or the Menu key opens the context menu for the selected rows, and underlined letters work in submenus.
+- **Copy Diagnostic Information** in Settings > About copies version, Windows, rendering, decoder and local detector status, without credentials, file paths or track metadata.
+- **Refresh Details** lists files that failed, timed out or were unavailable, and their previous results stay. You can cancel Refresh and keep what finished.
+- Large imports find files in the background with progress, check for duplicates by hash, skip folder loops, and report folders they can't read while carrying on with the rest.
+- With an issue filter selected, the file list no longer rebuilds on every arriving result, which used to freeze the window briefly.
+- The Wrapped date picker is readable, and Reset All Shortcuts asks once before restoring defaults.
+
+</details>
+
+### Spectrograms
+
+<details>
+<summary>Levels, large viewer, comparing and saving</summary>
+
+- Levels are true dBFS. A full-scale sine reads 0 dBFS at any FFT size and with any window, so one loud click no longer darkens the whole image and two recordings can be compared directly. The default range is -130 to 0 dBFS and you can change it.
+- The new default Kaiser window gives a cleaner floor above lossy cutoffs. Blackman-Harris and Hann are still in Settings and the large viewer.
+- Standard mode overlaps its analysis windows instead of sampling one per column, so short events show up. High-Fidelity mode covers the whole recording including the end and keeps short events and narrow tones. Long renders show a real percentage, and a 60-minute High-Fidelity render went from about 19.5 seconds to 6.4 seconds with 8 threads.
+- The large viewer is redesigned. It opens fitted to the window, keeps Hz, time and level axes in view while you zoom and pan, shows time, frequency and level under the cursor, and can be resized or maximized. A live playhead follows the current track, stays visible while paused, and clicking the spectrogram seeks there, even after zooming, panning, showing the end or opening a CUE track.
+- **100%** shows one image pixel per screen pixel and keeps your place. Ctrl+wheel zooms and the plain wheel pans. **Auto** fits the level range to the loudest part of the recording, and **Reset** goes back to -130 to 0 dBFS.
+- View Left or Right on their own, set the level floor and ceiling, and show 16, 19 and 20 kHz lines at any scale. Inferno, Viridis and Grayscale are new color choices. You can switch High-Fidelity from the viewer.
+- The viewer and exported images draw the frequency the scan measured as a labelled line: "Detected cutoff" when the spectrum falls off a wall, "Highest content" when it doesn't. The Cutoff button turns it off.
+- The small spectrogram has an Expand button (or double-click) that opens the large viewer with your current channel, scale and end view. A new Look menu changes colors and the analysis window, shared with Settings. Zoom past 1x and the visible part is redrawn sharply shortly after you stop scrolling.
+- Exported images follow the viewer's settings and gain a time axis and round frequency labels. Saving several spectrograms to one folder no longer overwrites: repeated names get _2, _3 and so on.
+- Individual CUE tracks work. Selecting one used to give an error. Now it shows only that track, with its time axis starting at 0:00.
+- The Compare window's difference view is a dB map: black where the files match, red where A is louder, blue where B is louder. It states the shared range both files were trimmed to, such as "Common range: 0.00-182.40 s, 20-22,050 Hz". Fit shrinks both spectrograms to the window instead of cropping them, in Windows and the Linux beta.
+- MP3 and MP2 files can now get spectrograms on Linux and macOS.
+
+</details>
+
+### Loudness range, album checks and duplicates
+
+- **Loudness Range (LRA)** is measured with LUFS following EBU Tech 3342. It shows how much the loudness moves across a track, in LU. **PLR** (true peak minus integrated loudness) shows how much headroom a master kept. Both are optional columns under **Settings > Analysis > Columns & Features**. In the CLI use `--columns lra,plr`. They also appear in `scan --json` (`loudnessRange` with `hasLoudnessRange`, and `peakToLoudness`, which is null when either measurement is missing) and in every export. Files analyzed by an earlier version show "-" until you refresh them.
+- **Album checks.** A folder that holds one album is checked for mixed sample rates or bit depths, lossless and lossy files mixed together, FAKE tracks among genuine ones, missing or repeated track numbers on each disc, and tracks tagged with another album. The folder header shows how many issues were found and the tooltip lists them. The CLI prints them under the scan summary. Folders of unrelated singles are left alone.
+- **Match by Audio** in the duplicate finder compares Chromaprint fingerprints, so the same recording is found across formats, bitrates and different tags. Every duplicate group lists the best copy first with **★ Keep** and the reason, and says why each other copy ranks lower. The quality verdict counts first, so a genuine MP3 ranks above a FLAC marked FAKE. CLI: `duplicates --by audio`. On Linux and macOS install fpcalc (Chromaprint) from your package manager. Windows downloads it unless Offline Mode is on. A damaged CUE image no longer stops the search. That track is skipped.
+
+### Formats and file checks
+
+<details>
+<summary>New formats</summary>
+
+- **TrueHD and MLP** can be scanned, played, shown in spectrograms and reports, and converted, with Atmos metadata and presentation selection. Raw streams work without FFmpeg, and TrueHD inside a container uses the optional extended-format tools. A file that couldn't be fully recovered stays marked and can't replace converted output or delete the source.
+- **Dolby Digital Plus (E-AC-3):** `.eac3` and `.ec3` files are recognized, and the optional extended-format tools show channel layouts and Atmos signaling. Only part of the stream is checked, and seeing no Atmos signal doesn't prove there is none in the rest of the file.
+- **xHE-AAC and other AAC profiles.** MP4-family files (`.m4a`, `.mp4`, `.m4b`, `.m4r`, `.3gp`, `.3g2`) are read for their AAC profile. When it isn't plain AAC-LC, the Format column and the CLI name it, for example `.m4a (xHE-AAC)` or `.m4a (HE-AAC v2)`. Recognized profiles are AAC Main, SSR, LTP, HE-AAC, HE-AAC v2, AAC-LD, AAC-ELD and xHE-AAC. Windows 11 22H2 or newer decodes every xHE-AAC feature. The FFmpeg from the optional extended formats only partly decodes xHE-AAC, and some streams (such as those using MPEG Surround 212) fail. A file that is only partly decoded gets no quality verdict ("xHE-AAC was only partly decoded on this system; quality results are withheld."). The support diagnostics report has a new "xHE-AAC decoding" line.
+- **IAMF / Eclipsa Audio:** `.iamf` files and IAMF tracks in MP4 show their layout (channel layouts, ambisonics order and scalable layers) and mix presentations in the Surround / Immersive column. With the optional extended formats they play and are analyzed from the base layer, without immersive rendering, like Dolby Atmos. Raw `.iamf` files have no duration, so they play but can't be seeked.
+- **MPEG-H 3D Audio and Sony 360 Reality Audio:** MP4 files with MPEG-H audio (`mhm1` and `mha1`) and `.mhas` files are identified with their reference layout, such as "MPEG-H 3D Audio 22.2 reference layout". A file is only labelled 360 Reality Audio when its own tags say so. There is no MPEG-H decoder, so these files can't be played or analyzed and show "can be identified but not decoded (metadata only)".
+- **OptimFROG:** `.ofr` and `.ofs` files are identified with sample rate, channels, bit depth and duration. To play or analyze them you need your own copy of the official OptimFROG decoder, because AudioAuditor doesn't ship it. Settings > Extended Formats has **Get OptimFROG...** (opens the official site, losslessaudio.org), **Select installed OptimFROG...** and **Find OptimFROG automatically**. Without a decoder the files show as metadata only.
+- **More formats play.** With the optional extended formats installed, any file no built-in decoder can play (such as WavPack, Monkey's Audio/APE, TAK, DTS and IAMF) plays through FFmpeg with seeking. Multichannel audio is downmixed to stereo. 51 file extensions are accepted in total. The extended formats setup installs FFmpeg packages checked against pinned versions built from signed official release source, and existing installs keep working.
+- **Matroska (MKA and WebM).** The extension never said what audio was inside. AudioAuditor now reads the codec out of the container and judges the file as that codec, so FLAC in an MKA is judged as lossless, and the Format column reads `.mka (FLAC)`. A lossy source passed off as lossless inside Matroska is caught like anywhere else. There's a new **Container Codec** export column. When the container gives no bitrate, it comes from the size of the selected audio track itself, so cover art and other tracks don't change it. Matroska tags are read, written and stripped at the right level (collection, album or track, including nested entries).
+- **True Audio (`.tta`)** is now treated as lossless. It used to be judged against the MP3 lowpass curve.
+- **Add Files** lists every supported format. The old filter was a dozen formats behind, so `.mka`, `.webm`, `.tak`, `.mp2`, `.m4b`, `.ac3` and others only loaded by drag and drop or folder scan.
+
+</details>
+
+<details>
+<summary>Quality details and extra checks</summary>
+
+- **Quality details.** Windows status tooltips, **View Quality Details...**, CLI details and JSON, reports and the optional analysis tags now show the rule behind a verdict, the measurements, the limits and what to do next.
+- **Resolution column.** It shows how much of a 20-, 24- or 32-bit lossless file actually carries audio. 16-bit audio padded into a 24-bit file reads "16 of 24 bits used", and a file where only a fade or edit touches the extra bits reads "~16 of 24 bits used". Lossless files above 48 kHz also show whether the spectrum stops at a wall between 20 and 27.5 kHz, which points to upsampling from 44.1 or 48 kHz. The source rate is only named when a steep wall sits at 22.05 kHz. This is evidence, not proof: dither, gain changes and processing fill the low bits of 16-bit material, noise shaping adds ultrasonic noise, and a band-limited recording looks like an upsample. Each tooltip states the limits that apply. If the decoder doesn't deliver bit-exact samples, the bit-depth reading is inconclusive.
+- The check is on by default (**Settings > Analysis > Resolution**), and 16-bit and lossy files cost nothing extra. The bit-depth part never changes a verdict. The hi-res upsampling part can, unless you turn off **Flag likely hi-res upsampling as FAKE** (see above). Results appear in exports, text reports, analysis tags (`AUDIOAUDITOR_RESOLUTION`), CLI `info` and CLI JSON (`resolution` and `resolutionSummary`). Turning the check on or off means cached files are analyzed again once.
+- **HDCD.** An optional **HDCD** column finds HDCD-encoded audio in 16-bit, 44.1 kHz stereo lossless files and shows whether peak extend is used, the largest gain adjustment, whether the transient filter is used, and any code errors. It needs the optional extended-format tools and decodes each eligible file once more, so it's off by default (**Settings > Analysis > HDCD**). Detection never changes a verdict. Results appear in exports, analysis tags (`AUDIOAUDITOR_HDCD`), CLI output and CLI JSON (`hdcd` and `hdcdSummary`). To restore an HDCD disc's extended dynamic range, tick **Decode HDCD (writes 24-bit)** in the Batch Editor's Convert tab, or run `convert --decode-hdcd`. WAV, AIFF and FLAC output is written as 24-bit. Files without HDCD gain nothing from decoding.
+- **8D audio.** An optional **8D** column and setting (Settings > Analysis > Columns & Features) detects the "8D audio" effect common on YouTube, where the left/right balance sweeps in a steady circle for most of the song. It reports the rotation period, for example "8D (10.0 s rotation)", "Possible 8D" or "No", and "Not checked" for mono, silent or sub-30-second files. It's off by default. Results show in exports (an **8D** column) and the text report, and can be written to tags as `AUDIOAUDITOR_8D`.
+- **Reported and detected BPM.** The BPM in your tags stays separate from an independent estimate, and you can see when the two disagree or the estimate is unsure. Detected BPM can be wrong, for example by doubling a slow tempo or halving a fast one, and it is never written to your tags by itself. Detection is optional and uses more CPU.
+- **Deep integrity verification** (optional) checks FLAC frame CRCs, sequence, sample count and the stored audio MD5, the structure of supported PCM and float WAVE and RF64 files, or runs a strict FFmpeg decode of all audio streams. Verifying selected files, or the CLI's `--integrity`, shows confirmed damage, incomplete checks, missing tools and errors, and never changes the file.
+- **Audio defects** (optional) finds suspected clicks and pops, dropouts, stuck samples, exact short repeated blocks and abrupt cuts, with timestamps and the affected channel. It doesn't change the verdict, and intentional sounds and edits can look like defects.
+- **Deep transcode check (MDCT frame alignment).** The normal fake-lossless test looks at where a file's spectrum stops, which catches nearly all lowpassed sources. But an encoder run with its lowpass off leaves content all the way up, so there's no edge to measure. This check looks for the holes a lossy codec leaves behind, which show up when the audio is re-analyzed at the right sample alignment. In testing, genuine CD rips scored 1.00 to 1.09, while the same tracks round-tripped through ffmpeg's AAC encoder at 320 kbps scored 2.16 to 2.79, and every other check read those as genuine. It adds about a second per file and only runs on lossless files that already passed the cutoff check, so it's off by default (**Settings > Analysis > Deep Transcode Check**). It doesn't detect Opus or MP3 sources, Apple-encoded AAC, or audio resampled after decoding, and Vorbis is hard to classify. It can never mark a file FAKE on its own. It can only drop a verdict to UNKNOWN for a closer look, and a clean result doesn't prove the file is genuine. The reading shows in the **MDCT Alignment Ratio** and **MDCT Transform Match** export columns, in `info` as `MDCT Alignment`, and in CLI JSON as `mdctPeakRatio`, `mdctHypothesis` and `mdctBestOffset`.
+- Standard 5.1 WAV loudness now works through the normal analysis path. Definitive 32-bit integer bit-depth readings need bit-exact samples, and float-rounded input reads as inconclusive. Experimental spectral checks now handle six-channel PCM WAV files.
+
+</details>
+
+### AI detection
+
+<details>
+<summary>COSMIC, evidence reports and other providers</summary>
+
+- **COSMIC** ([cosmic.audio](https://cosmic.audio/)) is a new AI music detection service that listens to a whole recording with a trained model. Add your own COSMIC API key in **Settings > Analysis > AI Detection**, and scans can include a COSMIC check next to AudioAuditor's own detectors. In the CLI use `--cosmic`, which reads the key from `COSMIC_API_KEY` or the one saved in the app. It is off by default. It uploads the whole file, so scans ask you to confirm first unless you've turned that prompt off. COSMIC deletes the audio when the check ends, and its Privacy Policy has the details. Checks use your COSMIC plan or credits. The recording must be between 20 seconds and 10 minutes, and up to 90 MiB for lossless audio or 25 MiB for other formats. Shorter recordings are reported as not judged, not as clean. Unsupported extensions and over-limit files are skipped on your PC.
+- AI results are estimates. COSMIC can make a file **Likely** or **Possible**, never **Confirmed**, and nothing found doesn't prove a person made the music.
+- A one-time introduction to COSMIC links to its website and settings. Dismiss it for good, or reopen it from **Settings > Analysis > About COSMIC**.
+- **AI evidence reports.** Every detector now records what it is, what it found, how confident it was, which parts of the track it checked, and whether it ran locally or online. See it in the grid tooltip, the new **View AI Evidence...** dialog, all export formats, CLI JSON and the analysis tags. The AI column names the evidence, such as a verified C2PA claim, an AudioSeal or PerTh watermark, an OpenAI SynthID result, a statistical model result or a metadata indicator. Unsupported, unavailable, timed-out and partly finished checks look different from a clean result. Failed online checks aren't reused from the cache, so a later scan can retry.
+- **C2PA Content Credentials** are checked offline with the bundled official c2patool 0.27.15, which validates signatures, trust and file bindings instead of looking for marker text. A generative claim only counts when both the signature and the signer's trust check out. A broken binding shows as a red integrity warning, not an AI match. WAV, MP3, M4A, MP4, M4B, M4R and 3GP are checked.
+- **Local watermark detectors.** An optional, separately downloaded CPU-only pack uses Meta AudioSeal 0.2.0 and Resemble AI PerTh 1.0.1 from hash-pinned, audited inputs, and the app refuses a pack that has been changed. The local PerTh score is for information only and never counts toward the AI result, because it was trained on speech and flags real music. **Fast** mode runs metadata and C2PA checks without loading models, **Standard** samples three regions, and **Thorough** checks up to twelve and adds WavMark decoding. **View AI Evidence...** shows per detector where a mark was found, where it looked and found nothing, and where it never looked. Each local check has a 120-second limit. Ordinary quality results appear while local AI checks keep running, with pending ones marked in the grid, and metadata edits, renames, moves and destructive conversions wait until local AI finishes.
+- **Analyze / Identify > AI Detection Capabilities...** lists the local detectors and online verification services with their status.
+- **OpenAI SynthID verification.** **Analyze / Identify > Verify with OpenAI...** checks a file after you confirm the upload. Batch verification is off by default and needs you to acknowledge the privacy terms. Your account must have access to OpenAI's content-provenance endpoint, and saving a key doesn't confirm that. Files up to 60 seconds and 50 MiB are sent whole, and longer or unsupported files send at most three 20-second, 16 kHz mono excerpts, deleted afterwards. OpenAI provenance checks aren't eligible for zero retention.
+- **Resemble verification.** Audio goes straight to Resemble with your own key. The consent screen explains the combined Detect and Watermark charges, and every request asks for zero retention.
+- Keys are stored encrypted, never in `options.txt`. Each service needs its own upload approval, so approving OpenAI doesn't cover Resemble, and Offline Mode blocks all of it. There's no local decoder for Google's audio SynthID, so Settings links to Google's SynthID information and ElevenLabs' detector resources instead.
+- In the CLI, `--openai` and `--resemble` allow uploads for that run only, use your personal credentials, and have to be repeated when you resume. Both checks may be billed, and cancelling may not stop the provider's processing or charges. They never become saved defaults. Refresh never uploads files again.
+- The public AI audio detection guide explains each method, its privacy limits, and when a result can name a service versus only a watermark family.
+
+</details>
+
+### CLI
+
+<details>
+<summary>Scan output, search, reports and commands</summary>
+
+- Scan results are grouped under a header for each folder, like the desktop app, showing the folder name (for example Example Band), its file count and its real, fake, unknown and corrupted counts. Each file gets one compact row with status, format, bitrate, cutoff and flags, fitted to your terminal width. `--verbose` keeps the detailed view. Large scans list only flagged and failed files, and files that couldn't be analyzed show the reason. JSON output is unchanged.
+- Every measurement you turn on (`--lufs`, `--true-peak`, `--dynamic-range`, `--bpm`, `--defects`, `--integrity`, `--rip-log`) gets its own labelled column. `--columns` picks the columns yourself, and with `export` it picks the report's columns and their order. `--filter` uses the interactive search terms (`--filter clip`, `--filter "is:ai ext:mp3"`) and `--sort name|cutoff|bitrate|status` orders each folder. Both also work with `export` and `report`.
+- `--fail-on fake,corrupt` (or `clip`, `ai`, `flagged`) makes `scan`, `export` and `report` exit with `3` when any scanned file matches, even files hidden by `--status` or `--filter`.
+- `--strict` on `analyze` and `export` returns `2` when input discovery was incomplete or an analysis failed. Completed results are still there, and verdicts alone never fail the command. Usage errors return `1` and cancelling returns `130`.
+- When output goes to a file or another program, progress goes to standard error, so `scan > results.txt` holds only results.
+- In interactive mode, type `search` (or `/`) for a search bar that filters your last scan or report as you type. Use the arrow keys to choose a file and Enter for its details. `search <words>` lists matches directly, with filters such as `status:fake`, `folder:<name>`, `ext:flac`, `is:ai`, `is:clip` and `is:error`. `results` shows the last listing again, `open <number|name>` shows one file's details, and `export -o <file>` saves the last results without rescanning.
+- The up and down arrows recall earlier commands, including from past sessions, and Tab completes command names and paths. Commands that contain keys, tokens or secrets are never saved. `history` shows the saved list and `history clear` deletes it.
+- Reopen saved reports with `report` or `export --from-report`, without rescanning. `analyze --jsonl` streams finished results and ends with a summary. `--checkpoint` starts a new journal and `--resume` continues it.
+- `convert` and `replaygain` preview with `--dry-run` and apply with `--yes`, with JSON results available. Conversion keeps originals and won't let an output overwrite an input. ReplayGain makes backups by default.
+- New commands cover metadata cleanup, text imports, master/folder transfers, batch numbering and artwork changes, selected analysis-tag writes, granular stripping, and exporting embedded covers. You can also copy and move files, save playlists, compare waveforms or paired spectrograms, manage favorites, read date-filtered Wrapped statistics, and build music-service and sheet-music links.
+- `stats`, `favorites` and `compare` print readable summaries, and `--json` still gives machine output. `metadata <file>` shows that file's tags, a mistyped metadata action is named in the error, and `favorites add` refuses a file that doesn't exist.
+- `rename` reads only the tags it needs unless `--quick` asks for analysis. Previewing 198 files went from about 36 seconds to about 1 second with identical results. `metadata write-analysis` analyzes several files at once, and matching a folder of tags to another (Paste Metadata and `metadata transfer`) takes about half the time on large folders. `--json` writes results as it goes instead of building the whole report in memory first.
+- `mdct-scan` measures the deep transcode check's raw ratio for every file in a folder and reports the median, minimum and maximum, so you can compare known-genuine tracks with deliberate transcodes. `--hole-factor <n>` sets how sensitive the hole test is. `--ai-selfcheck` runs checks of the AI scoring rules and the detector pack's responses.
+- `analyze` accepts `--hdcd` and `--no-hdcd`, `--resolution` and `--no-resolution`, and `--8d` and `--no-8d`. `--fast` turns all three off. The scan output's Format line shows the codec profile, and `info` prints "Codec Profile:" and "Surround:" lines and an 8D section. CLI JSON gains `codecProfile`, `surround`, `spatialMotion` and `spatialMotionSummary`.
+- `path add` makes a downloaded CLI available as `audioauditor` in new PowerShell, Command Prompt and terminal windows, without admin rights. `path remove` undoes it and `path status` shows which copy runs. The installer already does this.
+- A mistyped command suggests the closest one (`Did you mean 'scan'?`), and help screens list `scan`, `info`, `export` and `report` first. Bad options and unsupported combinations are rejected before any work starts. Metadata strip and cover removal reject `--dry-run` instead of changing files anyway. Piping in more than 50,000 paths gives an error instead of silently cutting the list.
+- The CLI follows the shared Offline Mode setting. Colors work in classic Command Prompt and PowerShell windows, where raw codes like `[0m` used to show as text.
+
+</details>
+
+<details>
+<summary>Spectrograms from the CLI</summary>
+
+- Choose what `spectrogram` renders: all of a folder, a `--limit`, a repeatable `--random` pick, `--scanned` or `--unscanned` files, a `--status` such as fake, the files in a saved report with `--from-report`, or each track of a CUE sheet. Preview any selection with `--dry-run`.
+- `--layout flat`, `mirror` or `beside` picks where images go, and `--name` templates such as `"{status}/{artist}/{name}"` sort them into folders.
+- Set the look with `--hifi`, `--channel`, `--end`, `--window`, `--colormap`, `--floor` and `--ceiling`.
+- Images have the same title, axes, dB legend and cutoff lines as desktop exports, so they come out larger than the `--width` and `--height` plot size. `--raw` gives the bare plot at exactly that size. `--cutoff` scans files without saved results so the line always appears.
+- You now see why a file failed instead of "too short or silent". The command exits with 1 when nothing could be saved, and with 2 under `--strict` when anything failed. Ctrl+C keeps the images already saved and exits with 130.
+- Render in parallel with `--threads`, `--cpu` and `--memory`.
+
+</details>
+
+### Linux desktop beta
+
+- The [v3.0.0 source archive](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.0/AudioAuditor-3.0.0-Source.zip) includes the Linux desktop app and build instructions.
+- The Linux desktop app comes for x64 and ARM64 as an AppImage, a .deb package or a .tar.xz archive, with the same analysis engine as Windows. It's a beta and has had less testing than the Windows app. A macOS desktop build is not released.
+- Settings now has the same sections, labels and descriptions as Windows. Online AI checks, including COSMIC, and the custom theme builder are on Settings pages instead of separate windows.
+- New in Settings: **Smooth transitions**, CPU and memory presets scaled to your computer, a confirmation before switching Offline Mode, and the same restore-session behavior as Windows (turning it on also turns on the scan cache).
+- COSMIC reminds you when it's on but has no API key, at most every few hours. Its confirmation before a scan matches Windows, with a **Don't ask before each scan** option.
+- View Album Cover opens the cover in its own window with **Save Cover...**, and right-clicking the cover beside the spectrogram saves it too.
+- The beta switches to the Winter theme for the season, with the same banner to keep it or switch back. The choice is shared with Windows so you're only asked once, and a theme you pick yourself is never changed back.
+- Windows with a title bar open at the same size as on Windows. They used to open larger by the title bar's height and the borders' width.
+- Folder summaries in a grouped library update when files change instead of on every redraw, and the visualizer does no unused work while paused or in Scope mode.
+- Opening files while AudioAuditor is running but not responding shows a message instead of dropping the files.
+- Files decoded by FFmpeg (AAC/M4A, ALAC, WMA, APE, WavPack, TAK and others) are read straight from its output instead of a temporary file. A file FFmpeg can't finish decoding cleanly falls back to the old method.
+
+### Measured performance improvements
+
+| Measured task | Before → after | Time reduction |
+| --- | ---: | ---: |
+| Opening a 50,000-file scan cache | 2,290 → 510 ms | **78% less time** |
+| Opening a 50,000-file scan cache, updating one file and saving | 4,900 → 1,050 ms | **79% less time** |
+| Opening Settings for the first time | 7,495 → 609 ms | **92% less time** |
+| Saving settings (middle result of 100 saves) | 2,064 → 355 ms | **83% less time** |
+| Finding 10,000 files for an import | 8,669.8 → 1,000.2 ms | **88% less time** |
+| Adding 100,000 test results to the list, grouped by folder | 213.63 → 63.44 seconds | **70% less time** |
+| Adding 300,000 test results, flat list instead of grouped | 145.28 → 17.10 seconds | **88% less time** |
+| Finishing a 100,000-file scan after the last result | 2.85 → 1.00 seconds | **65% less time** |
+| Seeing quality results with local AI checks on | 5.53 → 0.66 seconds | **88% less waiting** |
+| Drawing a standard spectrogram of a 30-second WAV | 344 → 261 ms | **24% less time** |
+
+These numbers come from testing single parts of the app on one computer. They don't mean every scan is that much faster, and they aren't a comparison of v2.0 against the final v3.0. The import and grid tests leave out audio decoding. The Settings result is the first opening with the detector pack installed, and opening it again didn't get faster. The AI result used three 20-second stereo WAVs, and the final AI results arrived at about the same time as before. Your hardware, files and enabled checks change what you'll see.
+
+Also measured:
+
+- The audio defects check is about 1.5 to 2 times faster with the same findings, and whole scans with it on took 8 to 15% less time.
+- On Linux and macOS, single-pass analysis was about 5% faster. With loudness, true peak, dynamic range and BPM on, 21 files decoded by FFmpeg analyzed about twice as fast and needed no temporary disk space instead of 550 MB, with identical results.
+- The new scan cache trades some speed for others: saving a whole new library at once takes longer (about 4.2 s instead of 1.8 s for 50,000 files), and a scan with nothing to reanalyze reads its 50,000 entries in about 2 s.
+
+### Fixes
+
+<details>
+<summary>Everything fixed in v3.0.0</summary>
+
+**Playback and the player**
+
+- The first song after launch no longer starts muted. The short fade-in waited on a timer that ran late right after launch, so the opening of the first song played silently. It now follows the audio and always lasts 150 ms from the first note.
+- The Windows app keeps your volume when you restart it. It used to go back to 100% every launch.
+- Seeking through FLAC no longer stops on a false frame match, and seeking keeps the play or pause state.
+- An audio-output error near the end of a recording no longer moves the queue on as if playback finished. The status bar tells you how to retry.
+- The Windows media Stop button stops playback. Turning off background cycling in Now Playing stays off after playback resumes.
+- Crossfade follows the loop setting: with Loop off, playback stops after the last song, and Loop One repeats the song. Every song fades into the next, where every second one used to end without a fade.
+- A file that failed to open for playback is released right away, so you can rename or delete it.
+- Track changes cancel old normalization scans so an older result can't bring back its gain. Normalization measures the peak of the whole track instead of the first 30 seconds, so a loud passage later in a song can't clip.
+- The Queue window no longer goes stale while open.
+- Multi-file CUE sheets use the right audio file and track boundaries in playback, scans, exports and spectrograms.
+- Wrapped and Statistics no longer count paused time as listening time. A damaged statistics file is kept aside and a fresh one started, instead of statistics silently not saving.
+
+**Windows interface**
+
+- Settings search shows the name and page of each result again. The rows were blank.
+- The **OFFLINE** badge is readable on dark themes, and the duplicate finder and waveform comparison windows show their dividing lines again.
+- Right-click actions apply to the row you clicked while keeping a multiple selection. Long menus scroll within the screen.
+- Spectrogram channel, frequency-scale and end-range buttons work and switch from the visualizer when needed. A previous file's spectrogram no longer reappears after **Clear All** or over a corrupt file's "Cannot generate" message.
+- Changing options or closing a spectrogram window cancels the old render, so stale images and labels don't show. Previews, viewers, comparisons and PNG labels use the rendered audio's sample rate and settings, and the color legend matches the selected palette. Short files and silence render normally, and valid MP3 tails no longer fail on a wrong duration estimate. Comparison controls work, and image differences recalculate when you move the alignment sliders.
+- Spectrogram saves run off the main window. An existing image is only replaced after a full write, and your audio file can't be picked as the destination.
+- Font changes fit the toolbar, and a bad font file leaves your working font alone.
+- The file list no longer jumps when you turn on a column such as HDCD.
+- Settings and the main window no longer run off small or highly scaled screens. Every Settings tab scrolls.
+- Clicking a link, including the COSMIC privacy link, no longer shows a recovery notice or crashes. If a browser can't open from AI settings, you get an error instead.
+- Settings copied to a new PC or a fresh Windows install are recognized as an existing setup, so the first start shows what's new instead of new-user setup.
+- Opening files with AudioAuditor while it's already running reaches a window that is still starting, busy or minimized to the tray, and shows a message if the running copy doesn't respond.
+- Scan rows no longer stop updating after an error in the window, only one Edit Cache session can be open at a time, and checking sources for an imported report no longer blocks the main window.
+- The time-left estimate during a scan is steadier on fast and mostly cached scans. Crash logs keep web addresses intact, and only file paths are hidden.
+
+**Scanning and analysis**
+
+- FLAC aliases and standard Opus are decoded without using huge amounts of memory. A file too big to handle reports an error.
+- FLAC files with damaged frames are still analyzed. The damaged stretch counts as silence and the rest is measured. Deep integrity verification still reports the damage, and playback still stops at it.
+- Every MKA file reported UNKNOWN, because a zero bitrate stopped the verdict however cleanly the audio decoded. The bitrate now comes from the selected audio track's size, which also fixes `.webm` and any container with the same gap. A Matroska file whose codec has no Media Foundation decoder now gets the same "install ffmpeg" guidance as other formats, instead of "Cannot decode audio data", which read like a damaged file.
+- Refresh's time limit didn't stop the analysis. After 120 seconds Refresh moved on but the work kept running and timed-out rows weren't counted. It's now cancelled at the limit and counted.
+- Clearing or closing cancels import preparation as well as analysis. Cancelled folder walks, playlist expansion and archive extraction can't refill a cleared list, their temporary files are removed, and Clear All clears the saved session folders.
+- Recursive scans carry on past folders they can't read and avoid junction loops. Per-file analysis timeouts stop the real work in both the app and the CLI.
+
+**Tags, conversion and files**
+
+- **A failed conversion could delete the file it was meant to replace.** With Overwrite on, ffmpeg wrote straight over the destination, and on failure the half-written file was deleted, taking the good one with it. Conversions now write to a temporary file that replaces the destination only on success.
+- **Cancelling a conversion left ffmpeg running.** Closing the Batch Editor mid-conversion stopped waiting but didn't stop ffmpeg, which kept writing files. Cancelling now ends it and removes its partial output.
+- Converting with **Delete original** keeps the original whenever FFmpeg hits a decoding error, so a damaged source is never replaced by a broken copy. It also keeps the original when the new file would lack tags or cover art, and lists what's missing.
+- Converting from Ogg Vorbis or Opus, and converting to AIFF, now carries the tags over.
+- DSD files converted to WAV, AIFF or FLAC are written as 24-bit instead of 16-bit, and a file that disappears during a batch conversion no longer stops the rest.
+- Saving tags without changing the year no longer shortens a full date such as 2024-05-17 to 2024.
+- Copying files refuses to finish if the source changes during the copy, so a copy never mixes two versions. The source and any existing destination are left untouched.
+- Exports check the destination against your source audio and archives, including results hidden by a filter and paths that differ only by case. Reports are replaced only after a successful write, and an unsupported inferred format is rejected.
+- **Strip (feat. ...)** in Smart Rename only matches whole words, so "Left" and "Defeat" stay intact. Clean Up keeps titles with words like "Visit" or "Subscribe" unless they point to a website or channel.
+- When one online tag source times out, **Auto-Tag (online)** carries on with the others.
+- Settings and encrypted credentials save safely even with several copies of the app or CLI running, and a file that can't be read stops the save instead of being overwritten. An unreadable themes, EQ presets or Now Playing layouts file is no longer overwritten by the next save. A damaged one is kept beside the original with a `.bad-` name, and a briefly locked one is retried.
+- Portable updates keep only the newest backup of the previous version.
+- Libre.fm authorization opens Libre.fm instead of Last.fm.
+
+**CLI**
+
+- Exporting current results with an unknown `--status` is rejected instead of replacing the report with an empty one. Cancelling an export keeps finished analysis in the scan cache and leaves the existing report alone.
+- Text from saved reports and rip logs can no longer send terminal control or text-direction characters to your terminal.
+- `scan --json` and `checklog --json` exit with an error when the receiving program closes early, instead of reporting success with incomplete output.
+
+</details>
+
+### Under the hood
+
+- The app, CLI and shared projects run on .NET 10, including the December 2026 security updates (.NET 10.0.16). Portable builds include their own runtime and the TrueHD decoder.
+- The public tests (generated test files and Windows layout and state checks) are in the repository, along with CI checks for Windows and portable builds and contributor instructions.
+- Component licenses and notices for the local detectors are in `Third.Party.Notices/`. The c2patool notice lists all 453 components from its official SBOM, and the optional detector pack lists its AudioSeal, PerTh, CPython, PyTorch, NumPy and runtime notices.
+- Credits and the README now separate what ships with AudioAuditor, the optional AI detector pack, and tools you supply yourself. Settings and Credits include "Logo by ParsecFirefly."
+- While the local detector pack runs, it can't download models, install packages or send telemetry.
+
+<details>
+<summary>Earlier releases</summary>
+
+## v2.0.0
 
 ### New Features
 - **Settings search** — a search box in the Settings header jumps straight to any setting by name, switching tabs and scrolling/highlighting the match, so you no longer have to hunt through all 7 tabs.
 - **Sheet music lookup** — right-click a file (or several) → **Analyze / Identify → "Find Sheet Music..."**, or the new button on the Now Playing bar, searches IMSLP's public-domain/classical catalog for real matches with real download links, stepping through multi-selections one at a time with Prev/Next. Anything outside IMSLP's catalog (most modern/pop songs) falls back to a one-click web search.
 - **ColorMatch scope controls** — Now Playing and Main Window ColorMatch can each be restricted to just **Backgrounds**, **Buttons & icons**, and/or **Text** (Settings → Appearance → "ColorMatch Scope"), instead of recoloring everything. The Queue and Settings windows also got their own independent ColorMatch toggle instead of always following the Main Window's.
 - **Custom fonts** — pick from a built-in font list or add your own `.ttf`/`.otf` file (Settings → Appearance → "App Font"); the chosen font applies across the whole app and custom files are copied into `%APPDATA%\AudioAuditor\Fonts\` so they survive the original file being moved or deleted.
-- **CD Rip Checker (replaces the old "Rip Quality" detector)** — the previous signal-based rip check (which guessed at rip integrity from the waveform) is gone; reading the actual **CD ripping log** is the right way to verify a rip. AudioAuditor now scores EAC / XLD / whipper logs with the OPS deduction model via the bundled [cambia](https://github.com/arg274/cambia) checker, showing the 0–100 score and every deduction. Three ways to use it: a dedicated **Tools → Check CD Rip Log…** window (drop a `.log` or browse), the `checklog` / `riplog` CLI command, and an opt-in scan-time **Rip Log** column that auto-detects the log sitting next to your files (one cambia run per folder). The old `--rip-quality` flag and "Rip Quality" column/setting are removed.
+- **CD Rip Checker (replaces the old "Rip Quality" detector)** — the previous signal-based rip check (which guessed at rip integrity from the waveform) is gone; reading the actual **CD ripping log** is the right way to verify a rip. AudioAuditor now scores EAC / XLD / whipper logs with the OPS deduction model via the optional [cambia](https://github.com/arg274/cambia) checker, showing the 0–100 score and every deduction. Three ways to use it: a dedicated **Tools → Check CD Rip Log…** window (drop a `.log` or browse), the `checklog` / `riplog` CLI command, and an opt-in scan-time **Rip Log** column that auto-detects the log sitting next to your files (one cambia run per folder). The old `--rip-quality` flag and "Rip Quality" column/setting are removed.
 - **Batch Editor Overhaul - Many more options and bundled some previous settings into the same one while still keeping some of the older simple editor style window(s) for individual audio files. 
   - **Manual Edit** — set any tag field (Title, Artist, Album, Album Artist, Year, Genre, Composer, Comment, Disc) across the whole selection at once. Only the fields you check are written; everything else is left untouched. Includes track-number tools (set all to one number, or auto-number in list order) and full batch **album-cover** control: pick one image for all, fetch covers online per album, or strip covers from all. Also has a one-click **"Fill missing fields online"** that searches the metadata providers and auto-applies high-confidence matches to *empty fields only*, leaving everything you've already set untouched.
   - **Auto-Tag BETA** — auto-searches MusicBrainz / iTunes / AcoustID + Cover Art Archive on open, pre-selects high-confidence matches, and adds a one-click **"Apply High-Confidence"** button so a folder of files can be tagged in a single action (still fully reviewable before writing). Auto-tagging now also parses messy/untagged filenames (junk-stripped, "Artist - Title" split) so files with little or no existing metadata match far more reliably.
@@ -58,7 +376,7 @@
 - **Archive and playlist imports are hardened against malicious files.** Archive extraction now blocks path traversal and symbolic links, limits entry counts and extracted sizes, and removes partial extraction directories after rejection. Large or excessively long playlists are rejected before they can exhaust memory or processing time.
 - **Unprotected Scrobbling API credentials are no longer left in plaintext settings.** Existing plaintext credential entries are migrated into the encrypted Windows credential file without overwriting newer encrypted values, credential saves are atomic, and plaintext entries are removed only after encrypted storage succeeds, this was not an issue for every key but was for some newer ones.
 - **Single-instance file forwarding now rejects malformed IPC messages.** Invalid, oddly sized, or oversized payloads are discarded before unmanaged memory is read.
-- **Fake lossless made from a 320 kbps source is caught now.** Take a 320 kbps MP3, convert it to FLAC, WAV, or AIFF, and AudioAuditor had mistakenly called it lossless. Two separate things had to be fixed. The verdict accepted any file whose content reached roughly 19.8 kHz — but LAME at 320 kbps stops at about 20.5 kHz, so the transcode sat comfortably inside the tolerance and passed. Underneath that, the cutoff scan usually never found the edge at all: it set its search threshold relative to the file's own midrange, so on any track with a quiet top end it looked thousands of Hz below the real edge, correctly rejected the wrong answer it had found, and then reported "full bandwidth" instead. Both are fixed — the scan now looks for the edge directly, and the verdict weighs **how steeply** the spectrum stops rather than only where. A mastering engineer's gentle rolloff and an encoder's brick wall land at similar frequencies but look nothing alike, and that difference is what the check now reads. Nothing that passed before can fail without a genuine wall being measured.
+- **Improved detection of 320 kbps MP3-to-lossless transcodes with measurable spectral cutoffs.** Take a 320 kbps MP3, convert it to FLAC, WAV, or AIFF, and AudioAuditor had mistakenly called it lossless. Two separate things had to be fixed. The verdict accepted any file whose content reached roughly 19.8 kHz — but LAME at 320 kbps stops at about 20.5 kHz, so the transcode sat comfortably inside the tolerance and passed. Underneath that, the cutoff scan usually never found the edge at all: it set its search threshold relative to the file's own midrange, so on any track with a quiet top end it looked thousands of Hz below the real edge, correctly rejected the wrong answer it had found, and then reported "full bandwidth" instead. Both are fixed — the scan now looks for the edge directly, and the verdict weighs **how steeply** the spectrum stops rather than only where. A mastering engineer's gentle rolloff and an encoder's brick wall land at similar frequencies but look nothing alike, and that difference is what the check now reads. Nothing that passed before can fail without a genuine wall being measured.
 - **File details and exports now show "Cutoff Drop"** — the measured steepness of that spectral edge, in dB. This is the evidence behind a fake-lossless verdict, so it sits next to the verdict instead of staying buried in the analyzer. A blank or small value means the file simply ends gradually, which is normal.
 - **Worth knowing:** this catches lowpassed sources, which is nearly all of them, but it is not magic. An encoder deliberately run with its lowpass disabled leaves content all the way to the top and no cutoff-based check — this one included — can tell that apart from real lossless. That needs a different kind of analysis entirely.
 - **Wide-stereo tracks can't be falsely detected any more.** The spectrum was measured by folding the channels down to a mono mix first, and mixing cancels anything the two channels hold out of phase. On a track with wide stereo effects that could carve a gap into the spectrum that exists in neither channel on its own — and a gap near the top is exactly what now reads as a lossy source. Each channel is measured separately now, so a frequency counts as present if *any* channel has it.
@@ -71,7 +389,7 @@
 - **Batch Editor now matches the app theme** — every control in the Batch Editor (checkboxes, radio buttons, text boxes, dropdowns, tabs, buttons, and the changes/rename grids) is now fully themed, so nothing falls back to default Windows styling and no text blends into the background. Fixed several controls that referenced missing theme colors (invisible borders / wrong row colors) and verified readability across light and dark themes.
 - **Open-source credits/licenses now work in the portable build** — the bundled license texts are embedded directly in the exe instead of shipping as loose files beside it, so "View license" in Settings → About → Open Source no longer fails on the portable build (it previously only worked in the installed version).
 - **Tag clean-up no longer rewrites files that had no junk in them.** Any comment or title ending in punctuation ("Great song.") was reported as changed and written back, because trailing punctuation was being stripped even when no junk pattern had matched anything.
-- **Tag clean-up no longer destroys dot-separated titles.** The bare-domain matcher treated ordinary English words as top-level domains, so `Back.To.Black` was cleaned down to `Black` and `Artist.Title.Live` was emptied entirely.
+- **Tag clean-up no longer destroys dot-separated titles.** The bare-domain matcher treated ordinary English words as top-level domains, so `Song.To.Sample` was cleaned down to `Sample` and `Artist.Title.Live` was emptied entirely.
 - **Transferring metadata between folders no longer applies bad matches.** When the two folders held different numbers of files, a barely-similar match was applied anyway and an unrelated file's tags were written over your own. Files without a close enough match are now left untouched and reported in the summary.
 - **Writing analysis to files no longer adds foreign tag containers.** It created every tag type each format could hold, so MP3s came back with an APE tag attached and FLACs with both ID3v2 and APE — precisely the cruft the Metadata Strip tool exists to remove. Values now go into the tags a file already carries.
 - **Renaming can change letter case again.** Every rename path in the app treated a case-only change as "nothing to do", so the Rename tab's case transform (lower / UPPER / Title) silently did nothing on Windows. All rename paths now share one implementation.
@@ -653,3 +971,5 @@
 - **Reduced lossless Fake threshold** — Lowered the "Fake" bitrate cutoff from ≤160 kbps to ≤128 kbps. Files with estimated source quality between 128–160 kbps now report as "Unknown" instead of "Fake", reducing false positives on recordings with natural high-frequency rolloff
 - **Support Links Added** — A **one time** non invasive pop up that shows only the first time audio files were scanned using the program, **after you dismiss it, it will never show again :)** also small non-invasive "Support AudioAuditor ❤" link in footer bar which opens the Ko-fi donate page. **Right-click to dismiss permanently**
 - **Other general fixes & improvements I forgot about lol**
+
+</details>

@@ -1,5 +1,5 @@
 using System;
-using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -8,7 +8,6 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using AudioQualityChecker.Services;
 using WpfPath = System.Windows.Shapes.Path;
-using NAudio.Wave;
 
 namespace AudioQualityChecker
 {
@@ -16,8 +15,12 @@ namespace AudioQualityChecker
     {
         private readonly string _fileA;
         private readonly string _fileB;
-        private double[]? _waveA;
-        private double[]? _waveB;
+        private WaveformStreamMeasurement? _measurement;
+        private CancellationTokenSource? _loadCancellation;
+        private CancellationTokenSource? _envelopeCancellation;
+        private int _pendingWidth;
+        private bool _closed;
+        private static readonly SemaphoreSlim WaveformWorkers = new(1);
 
         private (double min, double max)[]? _envA;
         private (double min, double max)[]? _envB;
@@ -33,10 +36,20 @@ namespace AudioQualityChecker
             FileBLabel.Text = System.IO.Path.GetFileName(fileB);
 
             _renderDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-            _renderDebounce.Tick += (_, _) => { _renderDebounce.Stop(); RenderWaveforms(); };
+            _renderDebounce.Tick += async (_, _) =>
+            {
+                _renderDebounce.Stop();
+                await RenderLatestAsync();
+            };
 
             Loaded += async (_, _) => await LoadAndRender();
-            Closed += (_, _) => _renderDebounce.Stop();
+            Closed += (_, _) =>
+            {
+                _closed = true;
+                _renderDebounce.Stop();
+                _loadCancellation?.Cancel();
+                _envelopeCancellation?.Cancel();
+            };
         }
 
         private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -48,8 +61,12 @@ namespace AudioQualityChecker
         private void Close_Click(object sender, RoutedEventArgs e) => Close();
         private void Canvas_SizeChanged(object sender, SizeChangedEventArgs e)
         {
-            _envA = null;
-            _envB = null;
+            if ((int)e.PreviousSize.Width != (int)e.NewSize.Width)
+            {
+                _envelopeCancellation?.Cancel();
+                _envA = null;
+                _envB = null;
+            }
             _renderDebounce.Stop();
             _renderDebounce.Start();
         }
@@ -72,54 +89,75 @@ namespace AudioQualityChecker
 
         private async Task LoadAndRender()
         {
+            if (_closed || _loadCancellation != null || _measurement != null) return;
+            using var cancellation = new CancellationTokenSource();
+            _loadCancellation = cancellation;
             StatsText.Text = "Loading waveforms...";
             try
             {
-                var taskA = Task.Run(() => LoadWaveform(_fileA));
-                var taskB = Task.Run(() => LoadWaveform(_fileB));
-                _waveA = await taskA;
-                _waveB = await taskB;
-
-                if (_waveA == null || _waveB == null)
-                {
-                    StatsText.Text = "Failed to load one or both files.";
-                    return;
-                }
-
-                int minLen = Math.Min(_waveA.Length, _waveB.Length);
-                if (minLen == 0)
+                var measurement = await RunWaveformWork(
+                    token => WaveformStreamComparison.Measure(_fileA, _fileB, token), cancellation.Token);
+                if (_closed || cancellation.IsCancellationRequested) return;
+                if (measurement.ComparedSamples == 0)
                 {
                     StatsText.Text = "One or both files have no audio samples.";
                     return;
                 }
-                double maxDiff = 0;
-                double sumDiffSq = 0;
-                for (int i = 0; i < minLen; i++)
-                {
-                    double d = Math.Abs(_waveA[i] - _waveB[i]);
-                    if (d > maxDiff) maxDiff = d;
-                    sumDiffSq += d * d;
-                }
-                double rmsDiff = Math.Sqrt(sumDiffSq / minLen);
-                double correlation = ComputeCorrelation(_waveA, _waveB, minLen);
-
-                StatsText.Text = $"Correlation: {correlation:P1}  |  RMS Diff: {rmsDiff:F4}  |  Peak Diff: {maxDiff:F4}  |  Samples: {minLen:N0}";
-                RenderWaveforms();
+                _measurement = measurement;
+                StatsText.Text = $"Correlation: {measurement.Correlation:P1}  |  RMS Diff: {measurement.RmsDifference:F4}  |  Peak Diff: {measurement.PeakDifference:F4}  |  Samples: {measurement.ComparedSamples:N0}";
+                await RenderLatestAsync();
             }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             catch (Exception ex)
             {
-                StatsText.Text = $"Error: {ex.Message}";
+                if (!_closed) StatsText.Text = $"Error: {ex.Message}";
+            }
+            finally { _loadCancellation = null; }
+        }
+
+        private async Task RenderLatestAsync()
+        {
+            if (_closed || _measurement is not { } measurement) return;
+            int points = (int)WaveCanvas.ActualWidth;
+            if (points < 10 || WaveCanvas.ActualHeight < 10) return;
+            if (_envA?.Length == points && _envB?.Length == points)
+            {
+                RenderWaveforms();
+                return;
+            }
+            if (_pendingWidth == points && _envelopeCancellation is { IsCancellationRequested: false }) return;
+
+            _envelopeCancellation?.Cancel();
+            using var cancellation = new CancellationTokenSource();
+            _envelopeCancellation = cancellation;
+            _pendingWidth = points;
+            try
+            {
+                var (a, b) = await RunWaveformWork(token => (
+                    WaveformStreamComparison.ReadEnvelope(_fileA, measurement.FramesA, points, token),
+                    WaveformStreamComparison.ReadEnvelope(_fileB, measurement.FramesB, points, token)), cancellation.Token);
+                if (_closed || cancellation.IsCancellationRequested || points != (int)WaveCanvas.ActualWidth) return;
+                _envA = Array.ConvertAll(a, point => (point.Min, point.Max));
+                _envB = Array.ConvertAll(b, point => (point.Min, point.Max));
+                RenderWaveforms();
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                if (!_closed && !cancellation.IsCancellationRequested) StatsText.Text = $"Error: {ex.Message}";
+            }
+            finally
+            {
+                if (ReferenceEquals(_envelopeCancellation, cancellation)) _envelopeCancellation = null;
             }
         }
 
-        // Correlation and waveform loading live in Services.WaveformCompare, which exists so both
-        // UIs draw the same numbers. This window had kept a verbatim copy that drifted out of the
-        // shared fix (NaN escaping the flat-signal guard), so it now calls the shared code.
-        private static double ComputeCorrelation(double[] a, double[] b, int len)
-            => WaveformCompare.Correlation(a, b, len);
-
-        private static double[]? LoadWaveform(string filePath)
-            => WaveformCompare.Load(filePath);
+        private static async Task<T> RunWaveformWork<T>(Func<CancellationToken, T> work, CancellationToken token)
+        {
+            await WaveformWorkers.WaitAsync(token).ConfigureAwait(false);
+            try { return await Task.Run(() => work(token), token).ConfigureAwait(false); }
+            finally { WaveformWorkers.Release(); }
+        }
 
         /// <summary>
         /// Renders both waveforms on a single canvas.
@@ -130,7 +168,7 @@ namespace AudioQualityChecker
         private void RenderWaveforms()
         {
             WaveCanvas.Children.Clear();
-            if (_waveA == null || _waveB == null) return;
+            if (_envA == null || _envB == null) return;
 
             double w = WaveCanvas.ActualWidth;
             double h = WaveCanvas.ActualHeight;
@@ -138,10 +176,7 @@ namespace AudioQualityChecker
 
             int points = (int)w;
 
-            if (_envA == null || _envA.Length != points)
-                _envA = GetEnvelope(_waveA, points);
-            if (_envB == null || _envB.Length != points)
-                _envB = GetEnvelope(_waveB, points);
+            if (_envA.Length != points || _envB.Length != points) return;
 
             int offset = (int)OffsetSlider.Value;
             double merge = MergeSlider.Value / 100.0;
@@ -182,26 +217,6 @@ namespace AudioQualityChecker
                 DrawDifference(WaveCanvas, _envA, _envB, Math.Min(points, _envB.Length), diffCenter, waveHeight, offset,
                     Color.FromArgb(diffAlpha, 129, 199, 132));
             }
-        }
-
-        private static (double min, double max)[] GetEnvelope(double[] samples, int points)
-        {
-            var env = new (double min, double max)[points];
-            double samplesPerPoint = (double)samples.Length / points;
-
-            for (int i = 0; i < points; i++)
-            {
-                int start = (int)(i * samplesPerPoint);
-                int end = Math.Min((int)((i + 1) * samplesPerPoint), samples.Length);
-                double min = 0, max = 0;
-                for (int j = start; j < end; j++)
-                {
-                    if (samples[j] < min) min = samples[j];
-                    if (samples[j] > max) max = samples[j];
-                }
-                env[i] = (min, max);
-            }
-            return env;
         }
 
         private static void DrawWaveform(Canvas canvas, (double min, double max)[] env, int points,

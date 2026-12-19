@@ -235,10 +235,7 @@ namespace AudioQualityChecker
         // sub-popup. State (toggle on/off, picker active state) is mirrored when the popup opens.
         private void NpColorMatchMenu_Click(object sender, RoutedEventArgs e)
         {
-            if (NpColorMatchPopup == null) return;
-            if (!NpColorMatchPopup.IsOpen)
-                NpUpdateColorCountLabel();
-            NpColorMatchPopup.IsOpen = !NpColorMatchPopup.IsOpen;
+            NpToggleQuickPopup("colormatch", NpColorMatchPopup, NpUpdateColorCountLabel);
         }
 
         // ─── Color-picker count stepper (3–6) ───
@@ -685,6 +682,7 @@ namespace AudioQualityChecker
             NpColorMatchIcon.Stroke = _npColorMatchEnabled ? active : inactive;
             NpColorMatchFill.Fill = _npColorMatchEnabled ? active : inactive;
             NpColorMatchBtn.ToolTip = _npColorMatchEnabled ? "Color match: ON" : "Color match: OFF";
+            NpColorMatchToggleText.Text = _npColorMatchEnabled ? "Color Match: ON" : "Color Match: OFF";
             NpSetToggleBg(NpColorMatchBtn, _npColorMatchEnabled);
         }
 
@@ -694,6 +692,12 @@ namespace AudioQualityChecker
         /// </summary>
         private Brush NpGetIconBrush(bool active)
         {
+            if (NpIsLightTheme)
+            {
+                if (active && NpGetEffectiveColorMatchPalette(out var lightPrimary, out _, out _, out _, out _))
+                    return new SolidColorBrush(NpLightAccent(lightPrimary));
+                return (Brush)NpBottomBar.FindResource(active ? "TextPrimary" : "TextMuted");
+            }
             if (NpGetEffectiveColorMatchPalette(out var primary, out _, out _, out _, out _))
             {
                 var accent = primary;
@@ -754,10 +758,8 @@ namespace AudioQualityChecker
             if (NpEqPopup != null) yield return NpEqPopup;
             if (NpBgFxPopup != null) yield return NpBgFxPopup;
             if (NpColorMatchPopup != null) yield return NpColorMatchPopup;
-            if (NpTranslatePopup != null) yield return NpTranslatePopup;
             if (NpSaveLyricsMenu != null) yield return NpSaveLyricsMenu;
             if (NpQueuePopup != null) yield return NpQueuePopup;
-            if (NpLayoutPopup != null) yield return NpLayoutPopup;
             if (NpSearchPopup != null) yield return NpSearchPopup;
         }
 
@@ -782,6 +784,27 @@ namespace AudioQualityChecker
             System.Windows.Media.Color tertiary,
             System.Windows.Media.Color background)
         {
+            if (NpIsLightTheme)
+            {
+                return new Dictionary<string, System.Windows.Media.Color>
+                {
+                    ["PlaybarAccentColor"] = NpLightAccent(primary),
+                    ["PlaybarSecondaryColor"] = NpLightAccent(secondary),
+                    ["PlaybarTertiaryColor"] = NpLightAccent(tertiary),
+                    ["ButtonBg"] = NpLightSurface(primary),
+                    ["ButtonHover"] = System.Windows.Media.Color.FromRgb(216, 222, 230),
+                    ["ButtonPressed"] = System.Windows.Media.Color.FromRgb(199, 207, 219),
+                    ["ButtonBorder"] = System.Windows.Media.Color.FromRgb(135, 143, 155),
+                    ["GlassPanelBg"] = NpLightSurface(background),
+                    ["GlassToolbarBg"] = NpLightSurface(primary),
+                    ["GlassFloatingBg"] = NpLightSurface(background),
+                    ["GlassBorderBrush"] = System.Windows.Media.Color.FromRgb(135, 143, 155),
+                    ["ScrollBg"] = System.Windows.Media.Color.FromRgb(221, 225, 231),
+                    ["TextPrimary"] = System.Windows.Media.Color.FromRgb(28, 31, 36),
+                    ["TextSecondary"] = System.Windows.Media.Color.FromRgb(60, 65, 73),
+                    ["TextMuted"] = System.Windows.Media.Color.FromRgb(74, 78, 86),
+                };
+            }
             var accent = EnsureMinLuminance(primary, 150);
             var secondaryAccent = EnsureMinLuminance(secondary, 115);
             var tertiaryAccent = EnsureMinLuminance(tertiary == default ? secondary : tertiary, 100);
@@ -851,18 +874,16 @@ namespace AudioQualityChecker
         }
 
         /// <summary>
-        /// ThemeManager.ThemeChanged handler. A theme switch overwrites the global resource
-        /// dictionary, wiping the album-derived scoped brushes on the NP popups/bottom bar.
-        /// When ColorMatch is active and NP is showing, re-apply them so the screen stays
-        /// album-colored (theme-independent) instead of flashing to the new theme.
+        /// Rebuild album-derived brushes, text contrast and lyrics after the base theme changes.
         /// </summary>
         private void OnThemeChangedReapplyColorMatch()
         {
-            if (!_npVisible || !_npColorMatchEnabled) return;
+            if (!_npVisible) return;
             Dispatcher.InvokeAsync(() =>
             {
                 NpResetColorMatchCaches();
                 NpApplyColorMatchMode();
+                NpBuildLyricLines();
                 NpRenderPlaybarStyle();
             }, DispatcherPriority.Render);
         }
@@ -1142,6 +1163,7 @@ namespace AudioQualityChecker
                 }
                 ApplyThemeTitleBar();
             }
+            NpApplyLightAppearance();
         }
 
         // ═══════════════════════════════════════════
@@ -1150,6 +1172,7 @@ namespace AudioQualityChecker
 
         private async Task LoadMainCoverColors(string filePath)
         {
+            if (await TryUpdateMainCoverColorsAsync(filePath)) return;
             int gen = _npColorGeneration;
 
             // Fast-path: if colors are already cached, apply instantly so the main
@@ -1265,6 +1288,8 @@ namespace AudioQualityChecker
                 ApplyMainColorMatch();
         }
 
+        private bool _mainColorMatchApplied;
+
         private void ApplyMainColorMatch()
         {
             if (!ThemeManager.MainColorMatchEnabled)
@@ -1277,6 +1302,7 @@ namespace AudioQualityChecker
                 // Keep previous track's colors until new ones are ready
                 return;
             }
+            _mainColorMatchApplied = true;
 
             // Boost primary/secondary to minimum luminance 140 so they're always readable as accents
             var brightPrimary = EnsureAccentReadable(_mainAlbumPrimary, 140);
@@ -1350,7 +1376,8 @@ namespace AudioQualityChecker
 
         private void RestoreMainColorMatch()
         {
-            if (ThemeManager.MainColorMatchEnabled) return;
+            if (ThemeManager.MainColorMatchEnabled || !_mainColorMatchApplied) return;
+            _mainColorMatchApplied = false;
             ThemeManager.ApplyTheme(ThemeManager.CurrentTheme);
             ApplyThemeTitleBar();
             // Don't wipe the mini player's ColorMatch when it owns it — the main window being off

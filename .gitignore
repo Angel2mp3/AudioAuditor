@@ -6,7 +6,6 @@
 bin/
 obj/
 publish/
-cloudflare-pages/
 out/
 build/
 temp/
@@ -19,16 +18,11 @@ Debug/
 x64/
 x86/
 artifacts/
-archive/
 BenchmarkDotNet.Artifacts/
 *.exe
 *.pdb
 *.binlog
 *_wpftmp.csproj
-Experimental-Builds/
-experimental-builds/
-icon-test/
-
 
 /*.png
 /*.svg
@@ -37,8 +31,7 @@ icon-test/
 /*.gif
 /*.bmp
 /*.webp
-# Logo.png is the README / website logo and is deliberately tracked at the repo root.
-# Logo.ico is gone — nothing referenced it; the app and installer use Resources/app.ico.
+# Logo.png is the README logo and is tracked at the repo root.
 !/Logo.png
 
 # NuGet
@@ -55,25 +48,19 @@ project.assets.json
 # User-specific files
 *.user
 *.suo
-proxy/
-Proxy/
 *.userprefs
 *.vspscc
 *.vssscc
 *.sln.docstates
 *.code-workspace
-# The public .sln carries only WPF + CLI + Core. *.Local.sln keeps the test
-# projects and the Avalonia port in one solution for local work.
+# Local solution files.
 *.Local.sln
-
 
 # IDE / VS files
 .vs/
 *.rsuser
 launchSettings.json
 Properties/launchSettings.json
-AudioAuditor.Windows.Tests/
-AudioAuditor.Core.Tests/
 
 # JetBrains Rider
 .idea/
@@ -92,36 +79,31 @@ $RECYCLE.BIN/
 
 # Sensitive / session data — NEVER commit these
 session.dat
+options.txt
+install_id.txt
+favorites.json
+last_session.json
+recovery_pending.json
+scan_cache.*
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db.damaged
 *.dat
 *.key
 *.pem
 *.pfx
 *.p12
+*.snk
 *.credentials
 *.secret
 
-# Dev / temp / personal files
-scripts/
-# The technical-reference set under docs/ is unfinished and is held back from release.
-# Un-ignore it once the papers are accurate; the README deliberately links to none of them.
-docs/
-dev-notes/
-# Scratch media + internal review notes. Holds commercial audio files used as
-# detector fixtures — never publishable.
-dev-tests/
-to-do.txt
-todo.md
-ai-detection-improvements.txt
-.recovery/
-website-broken-backup/
-# Timestamped backups written by the website safety procedure in AGENTS.md
-website-backups/
-# Same snapshots under their older name; these hold copies of website/, which is
-# itself ignored, so tracking them would leak that tree into the public repo.
-backups/
+# Public, digest-pinned C2PA release inputs used by the offline verifier.
+!third-party/c2pa/c2patool.exe
+!third-party/c2pa/C2PA-TRUST-LIST.pem
 
-# Local-only umbrella: reference trees, worker configs, and agent-tool caches
-# moved off the repo root to keep it readable.
+# Local-only files
 _local/
 
 # Windows shortcuts (embed local paths)
@@ -131,64 +113,18 @@ _local/
 .vercel/
 **/.vercel/
 
-# Cloudflare worker
-# The bare pattern covers the whole tree, caches and wrangler config included.
-contact-worker
-
-# ═══ Vendored reference source (not built by this repo) ═══
-# cambia's Rust tree and pano-scrobbler are kept locally for reference only. The shipped
-# binaries live in third-party/, which stays tracked so the folder layout and README ship.
-# Both patterns are anchored to the repo root: a bare `cambia/` also matched
-# third-party/cambia/, which contradicted the line above.
-/cambia/
-/cambia-master/
-/pano-scrobbler-main/
-
-# ═══ Cross-platform port ═══
-AudioAuditor.Avalonia/
-AVALONIA_PORT_PLAN.md
-
-# ═══ Website ═══
-website/
-
-# ═══ Web app (unreleased; lives outside the website publish root) ═══
-web-app-dev/
-
-# Generated/local web files
-website/cloudflare-pages/
-publish/cloudflare-pages/
-
-# SH Labs secrets (any location)
-**/SHLabsSecrets.cs
-
-# Internal security documentation
-SECURITY_INTERNALS.md
-
-# Environment files — global, not just under website/ and web-app-dev/
+# Environment files
 .env
 .env.*
+*.env
 *.local
 *.dev.vars
 
 # Node / Wrangler
+__pycache__/
+*.py[cod]
 node_modules/
 .wrangler/
-web-app-dev/app/node_modules/
-web-app-dev/app/proxy/.env
-web-app-dev/app/proxy/.env.*
-web-app-dev/app/proxy/*.local
-web-app-dev/app/proxy/*.log
-website/.wrangler/
-website/.env
-website/.env.*
-website/.dev.vars
-website/*.local
-todo.txt
-TODO.txt
-notes.txt
-# Session hand-off scratch notes
-resume from this.txt
-resume*.txt
 *.tmp
 *.bak
 *.swp
@@ -208,10 +144,6 @@ Properties/PublishProfiles/
 *.msm
 *.msp
 *.cab
-*.iss~
-final-releases/Setup/
-final-releases/Portable/
-installer/
 
 # Crash dumps
 *.dmp
@@ -233,8 +165,3 @@ junit*.xml
 playwright-report/
 test-results/
 .nyc_output/
-
-# Smoke and local verification output
-AudioAuditorSmoke*/
-smoke-output/
-smoke-results/

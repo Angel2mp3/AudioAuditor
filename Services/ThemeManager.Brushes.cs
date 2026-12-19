@@ -80,6 +80,9 @@ namespace AudioQualityChecker.Services
             resources["GlassOverlayBg"] = colors.TryGetValue("WindowBg", out var overlay) ? overlay : BrushFrom("#FF101226");
             resources["GlassBorderBrush"] = colors.TryGetValue("BorderColor", out var border) ? border : BrushFrom("#FF4A4B8A");
             resources["GlassHighlightBrush"] = BrushFrom("#26FFFFFF");
+            resources["TextOnSelection"] = BrushFromColor(ReadableOnSelection(
+                BrushColor(colors.TryGetValue("SelectionBg", out var selection) ? selection : null, Color.FromRgb(88, 101, 242)),
+                BrushColor(panel, Color.FromRgb(26, 27, 54))));
             resources["GlassShadowBrush"] = BrushFrom("#99000000");
             resources["GlassOpacity"] = 1.0;
             resources["GlassBlurRadius"] = 0.0;
@@ -108,6 +111,28 @@ namespace AudioQualityChecker.Services
             resources["GlassOverlayBg"] = BrushFromColor(overlay);
             resources["GlassBorderBrush"] = BrushFromColor(WithAlpha(border, 224));
             resources["GlassHighlightBrush"] = BrushFromColor(WithAlpha(MixColor(Colors.White, primary, 0.24), 88));
+        }
+
+        /// <summary>
+        /// White or near-black, whichever reads better on a highlighted list item. The selection brush is
+        /// translucent, so the contrast is judged against what shows through it: the panel underneath.
+        /// </summary>
+        private static Color ReadableOnSelection(Color selection, Color behind)
+        {
+            double a = selection.A / 255.0;
+            double Blend(byte top, byte bottom) => top * a + bottom * (1 - a);
+            double Linear(double channel)
+            {
+                double c = channel / 255.0;
+                return c <= 0.03928 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+            }
+            double luminance = 0.2126 * Linear(Blend(selection.R, behind.R))
+                             + 0.7152 * Linear(Blend(selection.G, behind.G))
+                             + 0.0722 * Linear(Blend(selection.B, behind.B));
+            // Contrast with white is 1.05 / (L + 0.05); with black it is (L + 0.05) / 0.05.
+            double withWhite = 1.05 / (luminance + 0.05);
+            double withBlack = (luminance + 0.05) / 0.05;
+            return withWhite >= withBlack ? Colors.White : Color.FromRgb(16, 16, 16);
         }
 
         private static SolidColorBrush BrushFrom(string hex)

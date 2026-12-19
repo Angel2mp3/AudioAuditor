@@ -20,7 +20,10 @@ public enum LyricVersionHint { Unknown, Explicit, Clean, RadioEdit, AlbumVersion
 /// <summary>
 /// Represents a single word in a karaoke (word-timed) lyric line.
 /// </summary>
-public record KaraokeWord(TimeSpan Start, TimeSpan End, string Text);
+public record KaraokeWord(TimeSpan Start, TimeSpan End, string Text)
+{
+    public string? DisplayText { get; init; }
+}
 
 /// <summary>
 /// Represents a single timed lyric line.
@@ -32,6 +35,38 @@ public record LyricLine(TimeSpan Time, string Text)
     /// Null when only line-level timing is known.
     /// </summary>
     public List<KaraokeWord>? Words { get; init; }
+
+    public IReadOnlyList<string> DisplayFragments
+    {
+        get
+        {
+            if (Words is not { Count: > 0 })
+                return Regex.Matches(Text.Trim(), @"\S+\s*").Select(match => match.Value).ToArray();
+            var fragments = new List<string>(Words.Count);
+            bool space = true;
+            for (int i = 0; i < Words.Count; i++)
+            {
+                string raw = Words[i].DisplayText ?? Words[i].Text + (i + 1 < Words.Count ? " " : "");
+                var display = new System.Text.StringBuilder();
+                foreach (char character in raw)
+                {
+                    if (char.IsWhiteSpace(character))
+                    {
+                        if (!space) display.Append(' ');
+                        space = true;
+                    }
+                    else { display.Append(character); space = false; }
+                }
+                fragments.Add(display.ToString());
+            }
+            for (int i = fragments.Count - 1; i >= 0; i--)
+            {
+                fragments[i] = fragments[i].TrimEnd();
+                if (fragments[i].Length > 0) break;
+            }
+            return fragments;
+        }
+    }
 }
 
 /// <summary>
@@ -137,7 +172,7 @@ public static class LrcParser
             List<KaraokeWord>? karaokeWords = TryParseEnhancedLrcWords(rawText, offsetMs);
 
             // For display, strip word-level tags from the text
-            string displayText = WordTimeTagRegex.Replace(rawText, "").Trim();
+            string displayText = Regex.Replace(WordTimeTagRegex.Replace(rawText, ""), @"\s+", " ").Trim();
             if (string.IsNullOrEmpty(displayText)) continue;
 
             foreach (Match tm in timeMatches)
@@ -208,9 +243,8 @@ public static class LrcParser
             // Extract the word text between this tag and the next tag (or end of string)
             int textStart = match.Index + match.Length;
             int textEnd = (i + 1 < wordMatches.Count) ? wordMatches[i + 1].Index : rawText.Length;
-            string wordText = rawText[textStart..textEnd].Trim();
-
-            words.Add(new KaraokeWord(start, TimeSpan.Zero, wordText));
+            string displayText = (i == 0 ? rawText[..match.Index] : "") + rawText[textStart..textEnd];
+            words.Add(new KaraokeWord(start, TimeSpan.Zero, rawText[textStart..textEnd].Trim()) { DisplayText = displayText });
         }
 
         // Compute end times: each word ends when the next word starts
@@ -364,7 +398,9 @@ public static class LyricService
         LyricVersionHint? forceVersion = null,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrEmpty(audioFilePath) || !File.Exists(audioFilePath))
+        // A CUE track has no sidecar or tags of its own, but its artist and title can still be looked up.
+        bool cueTrack = CueVirtualTracks.TryGetRange(audioFilePath ?? "", out _, out _, out _);
+        if (string.IsNullOrEmpty(audioFilePath) || (!cueTrack && !File.Exists(audioFilePath)))
             return LyricsResult.Empty;
 
         cancellationToken.ThrowIfCancellationRequested();

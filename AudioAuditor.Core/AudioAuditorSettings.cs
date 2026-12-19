@@ -10,7 +10,32 @@ public static class AudioAuditorSettings
     /// When true, all network calls inside Core services are suppressed.
     /// Mirrors ThemeManager.OfflineModeEnabled.
     /// </summary>
-    public static bool OfflineMode { get; set; } = false;
+    private static readonly object OfflineGate = new();
+    private static bool _offlineMode;
+    private static CancellationTokenSource _onlineSession = new();
+
+    public static bool OfflineMode
+    {
+        get { lock (OfflineGate) return _offlineMode; }
+        set
+        {
+            CancellationTokenSource? cancelled = null;
+            lock (OfflineGate)
+            {
+                if (_offlineMode == value) return;
+                _offlineMode = value;
+                if (value) cancelled = _onlineSession;
+                else _onlineSession = new();
+            }
+            // Old batches stay cancelled even if online mode is immediately restored.
+            cancelled?.Cancel();
+        }
+    }
+
+    internal static CancellationToken OnlineSessionToken
+    {
+        get { lock (OfflineGate) return _onlineSession.Token; }
+    }
 
     /// <summary>
     /// When true, online lyric providers that return obviously censored results

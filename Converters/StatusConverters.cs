@@ -166,21 +166,29 @@ namespace AudioQualityChecker.Converters
     {
         private static readonly SolidColorBrush AiYes = new(Color.FromRgb(255, 87, 34));      // Deep orange
         private static readonly SolidColorBrush AiPossible = new(Color.FromRgb(255, 193, 7));  // Amber/yellow
+        private static readonly SolidColorBrush IntegrityWarning = new(Color.FromRgb(239, 68, 68));
         private static readonly SolidColorBrush NotAi = new(Color.FromRgb(212, 212, 212));
 
-        static AiToColorConverter() { AiYes.Freeze(); AiPossible.Freeze(); NotAi.Freeze(); }
+        static AiToColorConverter() { AiYes.Freeze(); AiPossible.Freeze(); IntegrityWarning.Freeze(); NotAi.Freeze(); }
 
         public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
         {
             // Accept either the new three-state verdict string or a legacy bool
             if (value is string verdict)
             {
-                return verdict switch
-                {
-                    "Yes" => AiYes,
-                    "Possible" => AiPossible,
-                    _ => NotAi,
-                };
+                if (verdict.StartsWith("Invalid provenance", StringComparison.Ordinal))
+                    return IntegrityWarning;
+                if (verdict == "Yes"
+                    || verdict.StartsWith("Confirmed", StringComparison.Ordinal)
+                    || verdict.StartsWith("Verified provenance", StringComparison.Ordinal)
+                    || verdict.StartsWith("Watermark detected", StringComparison.Ordinal)
+                    || verdict.Contains("SynthID detected", StringComparison.Ordinal))
+                    return AiYes;
+                if (verdict == "Possible"
+                    || verdict.StartsWith("Likely", StringComparison.Ordinal)
+                    || verdict.StartsWith("Possible", StringComparison.Ordinal))
+                    return AiPossible;
+                return NotAi;
             }
             if (value is bool isAi && isAi)
                 return AiYes;

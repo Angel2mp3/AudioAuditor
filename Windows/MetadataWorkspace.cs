@@ -42,6 +42,7 @@ namespace AudioQualityChecker
 
         private sealed class MwFieldRow
         {
+            public string LeftSaved = "", RightSaved = "";
             public Func<TagLib.Tag, string> Read = _ => "";
             public Action<BatchFieldEditOptions, string> Write = (_, _) => { };
             public TextBox Left = null!;
@@ -68,6 +69,8 @@ namespace AudioQualityChecker
 
         private void OpenMetadataWorkspace_Click(object sender, RoutedEventArgs e)
         {
+            if (_mwSaving || !MwConfirmDiscard()) return;
+            _mwLastLoadError = "";
             var selected = FileGrid.SelectedItems.Cast<AudioFileInfo>().ToList();
             var left = selected.ElementAtOrDefault(0) ?? FileGrid.SelectedItem as AudioFileInfo;
             if (left == null) return;
@@ -81,11 +84,13 @@ namespace AudioQualityChecker
             MwStatusText.Text = right != null
                 ? ""
                 : "Right side is empty — select a second track first, or use “Pick…”.";
+            if (_mwLastLoadError.Length > 0) MwStatusText.Text = _mwLastLoadError;
             ToggleMetadataWorkspace(true);
         }
 
         private void ToggleMetadataWorkspace(bool show)
         {
+            if (!show && (_mwSaving || !MwConfirmDiscard())) return;
             _mwVisible = show;
             MetadataWorkspacePanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             MainContent.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
@@ -143,6 +148,7 @@ namespace AudioQualityChecker
 
                 _mwFields.Add(new MwFieldRow { Read = def.Read, Write = def.Write, Left = left, Right = right });
             }
+            InitializeMwReliability();
         }
 
         private TextBox MwMakeBox() => new()
@@ -171,6 +177,9 @@ namespace AudioQualityChecker
 
         private void MwLoadSide(bool isRight, AudioFileInfo file)
         {
+            if (_mwSaving) return;
+            _mwLoading = true;
+            MwClearSide(isRight);
             if (isRight) _mwRight = file; else _mwLeft = file;
             (isRight ? MwRightFileName : MwLeftFileName).Text = file.FileName;
 
@@ -180,18 +189,25 @@ namespace AudioQualityChecker
                 var tag = tagFile.Tag;
                 foreach (var f in _mwFields)
                     (isRight ? f.Right : f.Left).Text = f.Read(tag);
+                MwLoadAllValues(isRight, tag);
 
                 var (cbytes, cmime) = MwReadCover(tagFile);
                 if (isRight) { _mwRightCoverBytes = cbytes; _mwRightCoverMime = cmime; _mwRightCoverDirty = false; }
                 else { _mwLeftCoverBytes = cbytes; _mwLeftCoverMime = cmime; _mwLeftCoverDirty = false; }
                 MwSetCoverImage(isRight ? MwRightCover : MwLeftCover, cbytes);
+                MwRememberSide(isRight);
+                MwSetSideEnabled(isRight, true);
+                MwStatusText.Text = $"Loaded {file.FileName}.";
             }
             catch (Exception ex)
             {
+                MwClearSide(isRight);
                 MwStatusText.Text = $"Couldn't read {file.FileName}: {ex.Message}";
+                _mwLastLoadError = MwStatusText.Text;
             }
 
             (isRight ? MwRightInfo : MwLeftInfo).Text = MwBuildInfo(file);
+            _mwLoading = false;
         }
 
         private void MwClearSide(bool isRight)
@@ -204,6 +220,8 @@ namespace AudioQualityChecker
             else { _mwLeftCoverBytes = null; _mwLeftCoverMime = null; _mwLeftCoverDirty = false; }
             foreach (var f in _mwFields)
                 (isRight ? f.Right : f.Left).Text = "";
+            MwRememberSide(isRight);
+            MwSetSideEnabled(isRight, false);
         }
 
         /// <summary>Raw embedded cover bytes + mime for the front-most picture, or (null, null).</summary>
@@ -248,7 +266,13 @@ namespace AudioQualityChecker
 
         private void MwTransferCover(bool toRight)
         {
+            if (_mwSaving || _mwLeft == null || _mwRight == null) return;
             var bytes = toRight ? _mwLeftCoverBytes : _mwRightCoverBytes;
+            if (bytes is not { Length: > 0 })
+            {
+                MwStatusText.Text = "The source has no artwork to copy.";
+                return;
+            }
             var mime = toRight ? _mwLeftCoverMime : _mwRightCoverMime;
             if (toRight)
             {
@@ -290,13 +314,17 @@ namespace AudioQualityChecker
         // cover" and quietly deleted artwork the user never touched.
         private void MwCopyAllRight_Click(object sender, RoutedEventArgs e)
         {
-            foreach (var f in _mwFields) f.Right.Text = f.Left.Text;
+            if (_mwSaving || _mwLeft == null || _mwRight == null) return;
+            foreach (var f in _mwFields)
+                if (!string.IsNullOrWhiteSpace(f.Left.Text)) f.Right.Text = f.Left.Text;
             if (_mwLeftCoverBytes is { Length: > 0 }) MwTransferCover(toRight: true);
         }
 
         private void MwCopyAllLeft_Click(object sender, RoutedEventArgs e)
         {
-            foreach (var f in _mwFields) f.Left.Text = f.Right.Text;
+            if (_mwSaving || _mwLeft == null || _mwRight == null) return;
+            foreach (var f in _mwFields)
+                if (!string.IsNullOrWhiteSpace(f.Right.Text)) f.Left.Text = f.Right.Text;
             if (_mwRightCoverBytes is { Length: > 0 }) MwTransferCover(toRight: false);
         }
 
@@ -307,7 +335,7 @@ namespace AudioQualityChecker
                 MwStatusText.Text = "Load a track on both sides to compare spectrograms.";
                 return;
             }
-            new SpectrogramCompareWindow(_mwLeft.FilePath, _mwRight.FilePath) { Owner = this }.Show();
+            new SpectrogramCompareWindow(_mwLeft, _mwRight) { Owner = this }.Show();
         }
 
         // ─── Pick a file for a side ───
@@ -317,6 +345,7 @@ namespace AudioQualityChecker
 
         private void MwPickFile(bool isRight)
         {
+            if (_mwSaving) return;
             var dlg = new OpenFileDialog
             {
                 Title = isRight ? "Pick the right-side track" : "Pick the left-side track",
@@ -324,6 +353,7 @@ namespace AudioQualityChecker
                          "|*.flac;*.mp3;*.m4a;*.wav;*.ogg;*.opus;*.aiff;*.wma|All files (*.*)|*.*"
             };
             if (dlg.ShowDialog(this) != true) return;
+            if (!MwConfirmDiscard(isRight)) return;
 
             // Prefer the already-scanned model (keeps specs + rip status); otherwise a light stand-in.
             var existing = _files.FirstOrDefault(f =>
@@ -354,8 +384,16 @@ namespace AudioQualityChecker
             }
 
             var options = new BatchFieldEditOptions();
+            if (file.IsCueVirtualTrack || !string.IsNullOrEmpty(file.ImportedReportPath))
+            {
+                MwStatusText.Text = "Load a local audio file before saving metadata.";
+                return;
+            }
             foreach (var f in _mwFields)
+            {
+                if ((isRight ? f.Right.Text : f.Left.Text).Trim() == (isRight ? f.RightSaved : f.LeftSaved).Trim()) continue;
                 f.Write(options, (isRight ? f.Right : f.Left).Text.Trim());
+            }
 
             bool coverDirty = isRight ? _mwRightCoverDirty : _mwLeftCoverDirty;
             if (coverDirty)
@@ -373,7 +411,9 @@ namespace AudioQualityChecker
                 }
             }
 
+            if (!options.HasAnyChange) { MwStatusText.Text = "No unsaved changes."; return; }
             _mwSaving = true;
+            MetadataWorkspacePanel.IsEnabled = false;
             MwStatusText.Text = $"Saving {file.FileName}…";
             try
             {
@@ -383,6 +423,8 @@ namespace AudioQualityChecker
                 {
                     if (isRight) _mwRightCoverDirty = false; else _mwLeftCoverDirty = false;
                     MwUpdateInMemory(file, options);
+                    MwRememberSide(isRight);
+                    if (options.CoverAction != BatchCoverAction.None) file.HasAlbumCover = options.CoverAction != BatchCoverAction.Remove;
                     _filteredView?.Refresh();
                     MwStatusText.Text = $"Saved {file.FileName}.";
                 }
@@ -398,6 +440,7 @@ namespace AudioQualityChecker
             finally
             {
                 _mwSaving = false;
+                MetadataWorkspacePanel.IsEnabled = true;
             }
         }
 

@@ -13,6 +13,7 @@ namespace AudioQualityChecker.Services
         public bool EqualizerEnabled { get; init; }
         public IReadOnlyList<float> EqualizerGains { get; init; } = Array.Empty<float>();
         public bool SpatialAudioEnabled { get; init; }
+        public int SpatialAudioStrength { get; init; } = 1;
         public PlaybackLoopMode LoopMode { get; init; }
 
         public static PlaybackSettingsSnapshot From(IPlaybackSettings settings)
@@ -29,6 +30,7 @@ namespace AudioQualityChecker.Services
                 EqualizerEnabled = settings.EqualizerEnabled,
                 EqualizerGains = settings.EqualizerGains.ToArray(),
                 SpatialAudioEnabled = settings.SpatialAudioEnabled,
+                SpatialAudioStrength = settings.SpatialAudioStrength,
                 LoopMode = settings.LoopMode
             };
         }

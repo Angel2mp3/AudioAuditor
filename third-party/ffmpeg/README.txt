@@ -1,37 +1,28 @@
-Bundled FFmpeg
-==============
+Optional extended audio formats
+===============================
 
-Drop an FFmpeg executable into this folder (or install ffmpeg on your PATH) to enable
-two things:
+Open Settings > Extended Formats and choose Enable extended formats to install
+verified FFmpeg tools. Setup downloads only after activation and needs no
+administrator access or PATH changes. Select installed FFmpeg uses an existing
+executable instead. Sidecar and PATH discovery remain available.
 
-  1. The Batch Editor's "Convert" tab, which converts audio between formats.
-  2. Decoding for analysis. FFmpeg is the last step of the decoder chain, so it is what
-     makes AAC/M4A, ALAC, WMA, APE, WavPack, TAK, Musepack, Speex and AC-3 analyzable.
-     On Linux and macOS this matters most: Media Foundation does not exist there, so
-     without ffmpeg those formats are read for metadata but never scanned. Formats with
-     a built-in managed decoder (FLAC, WAV, AIFF, OGG, Opus, MP3/MP2, DSD) never touch
-     ffmpeg and work regardless.
+The optional tools enable additional decoders, encoded conversion and TrueHD/MLP
+container extraction. Raw TrueHD/MLP decoding and native WAV/RF64 conversion use
+AudioAuditor's managed decoder and do not require FFmpeg.
 
-    third-party/ffmpeg/ffmpeg.exe   (Windows)
-    third-party/ffmpeg/ffmpeg       (Linux/macOS)
+CLI setup: audioauditorcli ffmpeg install
+Status:    audioauditorcli ffmpeg status
+Removal:   audioauditorcli ffmpeg remove
 
-On Linux/macOS the simplest route is the system package: `sudo apt install ffmpeg`
-or `brew install ffmpeg`. Run `audioauditorcli --version` to see whether it was found.
+Manual sidecars:
+  third-party/ffmpeg/ffmpeg.exe and ffprobe.exe (Windows)
+  third-party/ffmpeg/ffmpeg and ffprobe (Linux/macOS)
 
-IMPORTANT — license:
-  Use an **LGPL** build of FFmpeg (not a GPL build) to keep AudioAuditor's own code
-  under Apache-2.0. AudioAuditor only ever runs ffmpeg as a separate process and never
-  links against it, so bundling the LGPL build does not affect this project's license.
+Automatic packages are LGPL builds from signature-verified official FFmpeg
+release source. Package SHA-256 values and file hashes are pinned in AudioAuditor.
+Matching sources, license texts and build instructions accompany those packages.
+FFmpeg runs as a separate executable; no FFmpeg library is loaded or linked into
+AudioAuditor. Existing installations may use different build options and licenses.
 
-  Start at the official download page: https://ffmpeg.org/download.html — it links every
-  platform's builds. For Windows, pick a build whose name contains "lgpl" (the Windows
-  packagers listed there ship both GPL and LGPL variants).
-
-The build is copied next to the app at compile time (see AudioQualityChecker.csproj).
-At runtime, AudioConversionService.FindFfmpeg() looks for the executable here, then
-next to the app, then on the system PATH. If none is found, the Convert tab shows a
-notice and conversion is disabled, and the formats listed under (2) above report
-"install ffmpeg for full format support" instead of a quality verdict — everything
-else still works.
-
-See Third.Party.Notices/ffmpeg-LICENSE.txt for the attribution and source offer.
+Project and source: https://ffmpeg.org
+See Third.Party.Notices/ffmpeg-LICENSE.txt for notices and source information.

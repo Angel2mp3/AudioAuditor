@@ -115,6 +115,9 @@ public sealed class SmartRenamePreviewItem
 
 public static class SmartRenameService
 {
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     /// <summary>
     /// Tag values read from disk, kept across preview rebuilds. Building a preview is cheap except
     /// for the TagLib open per file, and the Batch Editor rebuilds on every keystroke in the pattern
@@ -123,7 +126,10 @@ public static class SmartRenameService
     /// </summary>
     public sealed class TagCache
     {
-        private readonly Dictionary<string, RenameValues> _byPath = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, RenameValues> _byPath;
+
+        public TagCache() : this(null) { }
+        internal TagCache(StringComparer? pathComparer) => _byPath = new(pathComparer ?? PathComparer);
 
         internal RenameValues Get(AudioFileInfo file)
         {
@@ -154,7 +160,7 @@ public static class SmartRenameService
         targetExists ??= File.Exists;
         tagCache ??= new TagCache();
         var contexts = BuildAlbumContexts(files);
-        var usedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var usedTargets = new HashSet<string>(PathComparer);
         var result = new List<SmartRenamePreviewItem>(files.Count);
 
         foreach (var file in files)
@@ -272,8 +278,8 @@ public static class SmartRenameService
         // Compare file name to file name. relativeTarget carries directory segments once a folder
         // mode is on, so comparing it whole never matched and every already-clean file was proposed
         // for a rename. A folder move is still a real change, so it has to keep its own check.
-        bool sameName = string.Equals(currentName, Path.GetFileName(relativeTarget), StringComparison.OrdinalIgnoreCase);
-        bool samePlace = string.Equals(preview.TargetPath, file.FilePath, StringComparison.OrdinalIgnoreCase);
+        bool sameName = PathComparer.Equals(currentName, Path.GetFileName(relativeTarget));
+        bool samePlace = PathComparer.Equals(preview.TargetPath, file.FilePath);
         if (!options.RenameCleanFiles && sameName && samePlace)
         {
             preview.Confidence = SmartRenameConfidence.Skip;
@@ -296,7 +302,7 @@ public static class SmartRenameService
 
         string targetKey = preview.TargetPath;
         bool duplicate = usedTargets.Contains(targetKey);
-        bool exists = targetExists(targetKey) && !string.Equals(targetKey, preview.FilePath, StringComparison.OrdinalIgnoreCase);
+        bool exists = targetExists(targetKey) && !PathComparer.Equals(targetKey, preview.FilePath);
 
         if (!duplicate && !exists)
         {
@@ -362,8 +368,10 @@ public static class SmartRenameService
         return value.Replace(options.FindText, options.ReplaceText ?? "", StringComparison.OrdinalIgnoreCase);
     }
 
+    // Whole words only, so "Left" and "Defeat" survive, and never at the start of a name or of a part
+    // after a dash, where "Ft." belongs to the artist or title itself.
     private static readonly Regex FeaturingRegex = new(
-        @"(?ix)\s*[\(\[]?\s*(feat\.?|ft\.?|featuring)\b[^)\]\-]*[\)\]]?",
+        @"(?ix)\s*[\(\[]?\s*(?<![\p{L}\p{N}])(?<!(?:^|[-–—])[\s\(\[]*)(feat\.?|ft\.?|featuring)\b[^)\]\-]*[\)\]]?",
         RegexOptions.Compiled);
 
     /// <summary>Applies the optional whole-name transforms (strip-feat, case, space mode).</summary>

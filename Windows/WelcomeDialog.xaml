@@ -183,8 +183,8 @@
                                 <TextBlock Text="BPM Detection" FontSize="12.5" FontWeight="SemiBold"
                                            FontFamily="{DynamicResource AppFontFamily}" Foreground="#FFBBBBDD"/>
                             </CheckBox>
-                            <CheckBox x:Name="ChkDefaultAi" IsChecked="True" Margin="0,5" Cursor="Hand">
-                                <TextBlock Text="AI Detection (Watermark)" FontSize="12.5" FontWeight="SemiBold"
+                            <CheckBox x:Name="ChkDefaultAi" IsChecked="False" Margin="0,5" Cursor="Hand">
+                                <TextBlock Text="AI Provenance Detection" FontSize="12.5" FontWeight="SemiBold"
                                            FontFamily="{DynamicResource AppFontFamily}" Foreground="#FFBBBBDD"/>
                             </CheckBox>
                             <CheckBox x:Name="ChkExperimentalAi" IsChecked="False" Margin="0,5" Cursor="Hand">
@@ -195,8 +195,8 @@
                                 <TextBlock Text="CD Rip Checker (scan rip logs)" FontSize="12.5" FontWeight="SemiBold"
                                            FontFamily="{DynamicResource AppFontFamily}" Foreground="#FFBBBBDD"/>
                             </CheckBox>
-                            <CheckBox x:Name="ChkSHLabs" IsChecked="False" Margin="0,5" Cursor="Hand">
-                                <TextBlock Text="SH Labs AI Detection" FontSize="12.5" FontWeight="SemiBold"
+                            <CheckBox x:Name="ChkCosmic" IsChecked="False" Margin="0,5" Cursor="Hand">
+                                <TextBlock Text="COSMIC AI Music Detection (online, needs an API key)" FontSize="12.5" FontWeight="SemiBold"
                                            FontFamily="{DynamicResource AppFontFamily}" Foreground="#FFBBBBDD"/>
                             </CheckBox>
                         </StackPanel>

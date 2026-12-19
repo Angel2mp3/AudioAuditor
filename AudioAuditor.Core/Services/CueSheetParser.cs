@@ -1,12 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace AudioQualityChecker.Services
 {
     public class CueTrack
     {
+        public string AudioFilePath { get; set; } = "";
+        internal int SourceSection { get; set; }
+        internal bool HasIndex { get; set; }
         public int TrackNumber { get; set; }
         public string Title { get; set; } = "";
         public string Performer { get; set; } = "";
@@ -17,11 +21,16 @@ namespace AudioQualityChecker.Services
 
     public class CueSheet
     {
+        public string SourcePath { get; set; } = "";
         public string Title { get; set; } = "";
         public string Performer { get; set; } = "";
         public string AudioFilePath { get; set; } = ""; // resolved absolute path
         public string AudioFileName { get; set; } = ""; // from FILE directive
         public List<CueTrack> Tracks { get; } = new();
+        public IEnumerable<string> AudioFilePaths => Tracks.Select(t => string.IsNullOrEmpty(t.AudioFilePath) ? AudioFilePath : t.AudioFilePath)
+            .Where(p => !string.IsNullOrEmpty(p)).Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        public bool ReferencesAudioFile(string path) => AudioFilePaths.Contains(path,
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     }
 
     public static class CueSheetParser
@@ -38,9 +47,11 @@ namespace AudioQualityChecker.Services
             try { lines = File.ReadAllLines(cuePath); }
             catch { return null; }
 
-            var sheet = new CueSheet();
+            var sheet = new CueSheet { SourcePath = Path.GetFullPath(cuePath) };
             string cueDir = Path.GetDirectoryName(cuePath) ?? "";
             CueTrack? currentTrack = null;
+            int sourceSection = 0;
+            var trackNumbers = new HashSet<int>();
 
             foreach (var rawLine in lines)
             {
@@ -68,6 +79,9 @@ namespace AudioQualityChecker.Services
                 }
                 else if (line.StartsWith("FILE ", StringComparison.OrdinalIgnoreCase))
                 {
+                    sourceSection++;
+                    currentTrack = null;
+                    sheet.AudioFilePath = "";
                     // FILE "filename.flac" WAVE
                     string val = ExtractQuoted(line, 5);
                     sheet.AudioFileName = val;
@@ -90,6 +104,7 @@ namespace AudioQualityChecker.Services
                             }
                         }
                     }
+                    if (string.IsNullOrEmpty(sheet.AudioFilePath)) return null;
                 }
                 else if (line.StartsWith("TRACK ", StringComparison.OrdinalIgnoreCase))
                 {
@@ -97,13 +112,17 @@ namespace AudioQualityChecker.Services
                     var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                     if (parts.Length >= 2 && int.TryParse(parts[1], out int trackNum))
                     {
+                        if (string.IsNullOrEmpty(sheet.AudioFilePath) || trackNum <= 0 || !trackNumbers.Add(trackNum)) return null;
                         currentTrack = new CueTrack
                         {
+                            AudioFilePath = sheet.AudioFilePath,
+                            SourceSection = sourceSection,
                             TrackNumber = trackNum,
                             Performer = sheet.Performer // inherit album performer
                         };
                         sheet.Tracks.Add(currentTrack);
                     }
+                    else return null;
                 }
                 else if (line.StartsWith("INDEX 01 ", StringComparison.OrdinalIgnoreCase) ||
                          line.StartsWith("INDEX 1 ", StringComparison.OrdinalIgnoreCase))
@@ -112,14 +131,24 @@ namespace AudioQualityChecker.Services
                     if (currentTrack != null)
                     {
                         string timeStr = line.Substring(line.LastIndexOf(' ') + 1);
+                        var timeParts = timeStr.Split(':');
+                        if (timeParts.Length != 3 || !int.TryParse(timeParts[0], out int minutes) || minutes < 0
+                            || !int.TryParse(timeParts[1], out int seconds) || seconds is < 0 or > 59
+                            || !int.TryParse(timeParts[2], out int frames) || frames is < 0 or > 74) return null;
                         currentTrack.StartTime = ParseCueTime(timeStr);
+                        currentTrack.HasIndex = true;
                     }
                 }
             }
 
-            // Calculate end times: each track ends where the next begins
+            if (sheet.Tracks.Any(t => !t.HasIndex)) return null;
+            // INDEX timestamps restart at each FILE directive.
             for (int i = 0; i < sheet.Tracks.Count - 1; i++)
-                sheet.Tracks[i].EndTime = sheet.Tracks[i + 1].StartTime;
+                if (sheet.Tracks[i].SourceSection == sheet.Tracks[i + 1].SourceSection)
+                {
+                    if (sheet.Tracks[i + 1].StartTime <= sheet.Tracks[i].StartTime) return null;
+                    sheet.Tracks[i].EndTime = sheet.Tracks[i + 1].StartTime;
+                }
             // Last track: EndTime stays Zero (means "to end of file")
 
             if (string.IsNullOrEmpty(sheet.AudioFilePath) || sheet.Tracks.Count == 0)
@@ -140,11 +169,39 @@ namespace AudioQualityChecker.Services
                 int.TryParse(parts[1], out int sec) &&
                 int.TryParse(parts[2], out int frames))
             {
-                double totalMs = (min * 60 + sec) * 1000.0 + (frames / 75.0 * 1000.0);
+                double totalMs = (min * 60.0 + sec) * 1000.0 + (frames / 75.0 * 1000.0);
                 return TimeSpan.FromMilliseconds(totalMs);
             }
 
             return TimeSpan.Zero;
+        }
+
+        /// <summary>
+        /// The cue sheet beside <paramref name="audioPath"/> that plays its tracks from it, or null.
+        /// Renaming or moving such a file alone breaks the sheet's FILE reference and every track
+        /// built from it. Sheets in other folders are not searched; an unreadable folder reads as none.
+        /// </summary>
+        public static string? FindReferencingSheet(string audioPath)
+        {
+            if (string.IsNullOrWhiteSpace(audioPath)) return null;
+            string full, folder;
+            try
+            {
+                full = Path.GetFullPath(audioPath);
+                folder = Path.GetDirectoryName(full) ?? "";
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
+            if (folder.Length == 0 || string.Equals(Path.GetExtension(full), ".cue", StringComparison.OrdinalIgnoreCase)) return null;
+
+            List<string> sheets;
+            try { sheets = Directory.EnumerateFiles(folder, "*.cue").ToList(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+
+            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            foreach (string cue in sheets)
+                if (Parse(cue) is { } sheet && sheet.AudioFilePaths.Any(p => comparer.Equals(Path.GetFullPath(p), full)))
+                    return cue;
+            return null;
         }
 
         /// <summary>
@@ -153,7 +210,11 @@ namespace AudioQualityChecker.Services
         /// base directory when handed an absolute path — so a cue shipped alongside a download
         /// could otherwise aim the analyzer at any file on disk.
         /// </summary>
-        private static string? ResolveInsideCueDir(string cueDir, string relative)
+        private static string? ResolveInsideCueDir(string cueDir, string relative) =>
+            ResolveInsideCueDir(cueDir, relative,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+        internal static string? ResolveInsideCueDir(string cueDir, string relative, StringComparison comparison)
         {
             if (string.IsNullOrWhiteSpace(relative)) return null;
             try
@@ -165,7 +226,7 @@ namespace AudioQualityChecker.Services
                     ? root
                     : root + Path.DirectorySeparatorChar;
 
-                return full.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase) ? full : null;
+                return full.StartsWith(rootWithSep, comparison) ? full : null;
             }
             catch
             {

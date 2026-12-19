@@ -105,6 +105,7 @@ namespace AudioQualityChecker
 
         internal void ApplyToolbarButtonVisibility()
         {
+            ToolBar.SetOverflowMode(RefreshBtn, ThemeManager.ShowRefreshButton ? OverflowMode.Never : OverflowMode.Always);
             WrappedButton.Visibility     = ThemeManager.ShowWrappedButton      ? Visibility.Visible : Visibility.Collapsed;
             MiniPlayerButton.Visibility  = ThemeManager.ShowMiniPlayerButton   ? Visibility.Visible : Visibility.Collapsed;
             MusicServicesPanel.Visibility = ThemeManager.ShowMusicServiceButtons ? Visibility.Visible : Visibility.Collapsed;

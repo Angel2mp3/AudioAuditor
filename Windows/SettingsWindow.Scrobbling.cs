@@ -517,10 +517,12 @@ namespace AudioQualityChecker
         {
             bool hasServer = !string.IsNullOrEmpty(ThemeManager.MalojaServerUrl);
             bool hasKey = !string.IsNullOrEmpty(ThemeManager.MalojaApiKey);
-            if (hasServer && hasKey)
+            if (hasServer && !AudioQualityChecker.Services.Scrobbling.MalojaScrobbler.IsUsableServer(ThemeManager.MalojaServerUrl))
+                MalojaStatusText.Text = "Use an https:// address. http:// only works on your home network.";
+            else if (hasServer && hasKey)
                 MalojaStatusText.Text = string.IsNullOrEmpty(ThemeManager.MalojaUsername)
-                    ? "✓ Connected"
-                    : $"✓ Connected as {ThemeManager.MalojaUsername}";
+                    ? "✓ Ready"
+                    : $"✓ Ready as {ThemeManager.MalojaUsername}";
             else if (hasServer || hasKey)
                 MalojaStatusText.Text = "Enter both server URL and API key";
             else

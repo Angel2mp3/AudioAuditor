@@ -15,35 +15,37 @@ namespace AudioQualityChecker.Services
     public static class NpLayoutProfileStore
     {
         private static readonly string SettingsDir =
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AudioAuditor");
+            AppPaths.AppDataDirectory;
 
         private static readonly string ProfilesFile = Path.Combine(SettingsDir, "np-layout-profiles.json");
 
+        /// <summary>Profiles for display. An unreadable file shows as none; saving refuses instead.</summary>
         public static List<NpLayoutProfile> LoadProfiles()
         {
-            try
-            {
-                if (!File.Exists(ProfilesFile))
-                    return new List<NpLayoutProfile>();
-
-                var profiles = JsonSerializer.Deserialize<List<NpLayoutProfile>>(
-                    File.ReadAllText(ProfilesFile),
-                    NpLayoutProfile.JsonOptions) ?? new List<NpLayoutProfile>();
-
-                // Drop nameless/duplicate entries, keep first occurrence to preserve order.
-                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var result = new List<NpLayoutProfile>();
-                foreach (var p in profiles)
-                {
-                    if (string.IsNullOrWhiteSpace(p.Name)) continue;
-                    if (seen.Add(p.Name)) result.Add(p);
-                }
-                return result;
-            }
-            catch
+            try { return ReadProfiles(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 return new List<NpLayoutProfile>();
             }
+        }
+
+        /// <summary>Profiles to rewrite. Throws when the file exists but cannot be read, so a save never erases it.</summary>
+        private static List<NpLayoutProfile> ReadProfiles()
+        {
+            var profiles = JsonStoreFile.Load(ProfilesFile, text =>
+                JsonSerializer.Deserialize<List<NpLayoutProfile>>(text, NpLayoutProfile.JsonOptions)
+                ?? new List<NpLayoutProfile>());
+            if (profiles == null) return new List<NpLayoutProfile>();
+
+            // Drop nameless/duplicate entries, keep first occurrence to preserve order.
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var result = new List<NpLayoutProfile>();
+            foreach (var p in profiles)
+            {
+                if (p == null || string.IsNullOrWhiteSpace(p.Name)) continue;
+                if (seen.Add(p.Name)) result.Add(p);
+            }
+            return result;
         }
 
         public static NpLayoutProfile? FindProfile(string name)
@@ -62,7 +64,7 @@ namespace AudioQualityChecker.Services
         {
             if (profile == null || string.IsNullOrWhiteSpace(profile.Name)) return;
 
-            var profiles = LoadProfiles();
+            var profiles = ReadProfiles();
             int idx = profiles.FindIndex(p => p.Name.Equals(profile.Name, StringComparison.OrdinalIgnoreCase));
             if (idx >= 0)
                 profiles[idx] = profile;          // overwrite in place
@@ -75,7 +77,7 @@ namespace AudioQualityChecker.Services
         public static void DeleteProfile(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return;
-            var profiles = LoadProfiles();
+            var profiles = ReadProfiles();
             profiles.RemoveAll(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
             SaveAll(profiles);
         }
@@ -84,7 +86,7 @@ namespace AudioQualityChecker.Services
         public static void MoveProfile(string name, int direction)
         {
             if (string.IsNullOrWhiteSpace(name) || direction == 0) return;
-            var profiles = LoadProfiles();
+            var profiles = ReadProfiles();
             int idx = profiles.FindIndex(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
             if (idx < 0) return;
             int target = idx + Math.Sign(direction);
@@ -95,10 +97,7 @@ namespace AudioQualityChecker.Services
 
         private static void SaveAll(IReadOnlyCollection<NpLayoutProfile> profiles)
         {
-            Directory.CreateDirectory(SettingsDir);
-            File.WriteAllText(
-                ProfilesFile,
-                JsonSerializer.Serialize(profiles, NpLayoutProfile.JsonOptions));
+            JsonStoreFile.WriteAtomic(ProfilesFile, JsonSerializer.Serialize(profiles, NpLayoutProfile.JsonOptions));
         }
     }
 }

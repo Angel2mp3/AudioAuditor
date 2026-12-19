@@ -10,38 +10,54 @@ namespace AudioQualityChecker
     public partial class QueueWindow : Window
     {
         public ObservableCollection<AudioFileInfo> Queue { get; }
-        public List<AudioFileInfo> UpNext { get; set; } = new();
 
-        public QueueWindow(ObservableCollection<AudioFileInfo> queue)
+        // Asked again whenever the queue changes or a new track starts, so the preview follows
+        // playback while the window is open instead of freezing at what was next when it opened.
+        private readonly Func<List<AudioFileInfo>> _upNext;
+
+        public QueueWindow(ObservableCollection<AudioFileInfo> queue, Func<List<AudioFileInfo>> upNext)
         {
             InitializeComponent();
             Queue = queue;
+            _upNext = upNext;
             QueueList.ItemsSource = Queue;
+            Queue.CollectionChanged += Queue_CollectionChanged;
+            Closed += (_, _) => Queue.CollectionChanged -= Queue_CollectionChanged;
             UpdateCount();
+        }
+
+        private void Queue_CollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        {
+            UpdateCount();
+            RefreshUpNext();
         }
 
         protected override void OnContentRendered(EventArgs e)
         {
             base.OnContentRendered(e);
-            if (UpNext.Count > 0)
+            RefreshUpNext();
+        }
+
+        public void RefreshUpNext()
+        {
+            var upNext = _upNext();
+            UpNextItems.Children.Clear();
+            UpNextPanel.Visibility = upNext.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var track in upNext.Take(3))
             {
-                UpNextPanel.Visibility = Visibility.Visible;
-                UpNextItems.Children.Clear();
-                foreach (var track in UpNext.Take(3))
+                string title = !string.IsNullOrWhiteSpace(track.Title) ? track.Title : track.FileName ?? "Unknown";
+                string artist = !string.IsNullOrWhiteSpace(track.Artist) ? track.Artist : "";
+                var tb = new TextBlock
                 {
-                    string title = !string.IsNullOrWhiteSpace(track.Title) ? track.Title : track.FileName ?? "Unknown";
-                    string artist = !string.IsNullOrWhiteSpace(track.Artist) ? track.Artist : "";
-                    var tb = new TextBlock
-                    {
-                        Text = string.IsNullOrEmpty(artist) ? title : $"{title} — {artist}",
-                        FontSize = 11,
-                        FontFamily = new FontFamily("Segoe UI"),
-                        Foreground = (Brush)FindResource("TextSecondary"),
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        Margin = new Thickness(0, 1, 0, 1)
-                    };
-                    UpNextItems.Children.Add(tb);
-                }
+                    Text = string.IsNullOrEmpty(artist) ? title : $"{title} — {artist}",
+                    FontSize = 11,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Margin = new Thickness(0, 1, 0, 1)
+                };
+                // Resource references, not snapshots: the rows follow ColorMatch and the chosen font.
+                tb.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+                tb.SetResourceReference(TextBlock.FontFamilyProperty, "AppFontFamily");
+                UpNextItems.Children.Add(tb);
             }
         }
 
@@ -124,14 +140,12 @@ namespace AudioQualityChecker
                 Queue.RemoveAt(idx);
                 if (Queue.Count > 0)
                     QueueList.SelectedIndex = Math.Min(idx, Queue.Count - 1);
-                UpdateCount();
             }
         }
 
         private void ClearQueue_Click(object sender, RoutedEventArgs e)
         {
             Queue.Clear();
-            UpdateCount();
         }
 
         private void QueueList_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)

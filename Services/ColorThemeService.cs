@@ -22,6 +22,8 @@ namespace AudioQualityChecker.Services
         private readonly object _lock = new();
 
         private string CacheFilePath =>
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AUDIOAUDITOR_SETTINGS_DIR"))
+                ? Path.Combine(AppPaths.AppDataDirectory, "np_color_cache.json") :
             Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "AudioAuditor",

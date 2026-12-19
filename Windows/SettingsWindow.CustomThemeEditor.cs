@@ -166,9 +166,15 @@ namespace AudioQualityChecker
         private void CustomThemeSave_Click(object sender, RoutedEventArgs e)
         {
             var theme = CreateThemeFromEditor();
-            CustomThemeStore.SaveTheme(theme);
+            try { CustomThemeStore.SaveTheme(theme); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ErrorDialog.Show("Custom Themes", "The theme couldn't be saved because your saved themes file can't be read right now. Your existing themes are unchanged. " + ex.Message, this);
+                return;
+            }
             RefreshThemeCombos(theme.Name);
-            ThemeManager.ApplyTheme(theme.Name);
+            SeasonalTheme.ClearAutoApplied();
+            UiMotion.CrossfadeThemeChange(() => ThemeManager.ApplyTheme(theme.Name));
             LoadCustomThemeEditor(theme);
         }
 
@@ -185,9 +191,14 @@ namespace AudioQualityChecker
                     confirmLabel: "Delete", severity: AlertSeverity.Warning))
                 return;
 
-            CustomThemeStore.DeleteTheme(selected);
+            try { CustomThemeStore.DeleteTheme(selected); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ErrorDialog.Show("Custom Themes", "The theme couldn't be deleted because your saved themes file can't be read right now. " + ex.Message, this);
+                return;
+            }
             RefreshThemeCombos("Blurple");
-            ThemeManager.ApplyTheme("Blurple");
+            UiMotion.CrossfadeThemeChange(() => ThemeManager.ApplyTheme("Blurple"));
             LoadCustomThemeEditor(CustomThemeDefinition.CreateDefault());
         }
 
@@ -211,7 +222,8 @@ namespace AudioQualityChecker
             {
                 var theme = CustomThemeStore.ImportTheme(dialog.FileName);
                 RefreshThemeCombos(theme.Name);
-                ThemeManager.ApplyTheme(theme.Name);
+                SeasonalTheme.ClearAutoApplied();
+                UiMotion.CrossfadeThemeChange(() => ThemeManager.ApplyTheme(theme.Name));
                 LoadCustomThemeEditor(theme);
             }
             catch (Exception ex)

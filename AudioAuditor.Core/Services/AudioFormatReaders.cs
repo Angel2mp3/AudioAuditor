@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using Concentus.Structs;
 using Concentus.Oggfile;
 using NAudio.Wave;
@@ -19,17 +20,28 @@ namespace AudioQualityChecker.Services
         private long _position;
         private readonly long _totalBytes;
         private readonly object _lock = new();
+        private CompatibilityDecodeBudget.Lease? _pcmReservation;
 
-        public OpusFileReader(string filePath)
+        public OpusFileReader(string filePath) : this(filePath, default) { }
+
+        public OpusFileReader(string filePath, System.Threading.CancellationToken cancellation)
+            : this(filePath, cancellation, CompatibilityDecodeBudget.Shared) { }
+
+        internal OpusFileReader(string filePath, System.Threading.CancellationToken cancellation, CompatibilityDecodeBudget budget)
         {
+            cancellation.ThrowIfCancellationRequested();
             _stream = File.OpenRead(filePath);
             try
             {
+                // Bounds cover Concentus packet indexes, parsed tags and initialization buffers.
+                using var packetMemory = budget.Reserve(64L * 1024 * 1024);
+                OpusCompatibilityInput.Validate(_stream, cancellation);
                 // Channel count comes from the file's own OpusHead, not a guess. This was hardcoded
                 // to 2, so every mono Opus file decoded through a stereo-configured decoder, was
                 // reported as Stereo, and — both channels then being identical — was flagged
                 // "Mono Duplicate" by the fake-stereo detector.
-                int channels = ReadOpusChannelCount(_stream);
+                var header = ReadOpusHeader(_stream);
+                int channels = header.Channels;
 
                 // Opus always decodes at 48 kHz regardless of what was fed to the encoder; the
                 // OpusHead's "input sample rate" field is informational only. 48000 is correct here.
@@ -43,25 +55,31 @@ namespace AudioQualityChecker.Services
 
                 // Read all Opus packets and decode to short[], then convert to float
                 var oggReader = new OpusOggReadStream(decoder, _stream);
-                var allSamples = new List<float>();
+                using var allSamples = new BufferedPcm(budget);
+                long firstPageGranule = -1, firstPageSamples = 0;
                 while (oggReader.HasNextPacket)
                 {
+                    cancellation.ThrowIfCancellationRequested();
+                    long pageGranule = oggReader.PageGranulePosition;
                     short[]? pcm = oggReader.DecodeNextPacket();
                     if (pcm != null && pcm.Length > 0)
                     {
-                        // Convert short samples to float (-1..1)
+                        if (firstPageGranule < 0) firstPageGranule = pageGranule;
+                        if (pageGranule == firstPageGranule) firstPageSamples += pcm.Length / channels;
+                        allSamples.EnsureAdditional(pcm.Length);
                         for (int i = 0; i < pcm.Length; i++)
-                            allSamples.Add(pcm[i] / 32768f);
+                            allSamples.Add(pcm[i] / 32768f * header.Gain);
                     }
                 }
 
-                // Convert float list to byte array (IEEE float format)
-                _pcmData = new byte[allSamples.Count * 4];
-                for (int i = 0; i < allSamples.Count; i++)
-                {
-                    byte[] bytes = BitConverter.GetBytes(allSamples[i]);
-                    Buffer.BlockCopy(bytes, 0, _pcmData, i * 4, 4);
-                }
+                if (allSamples.Count == 0) throw new InvalidDataException("Opus input contains no decodable audio.");
+                long initialGranule = Math.Max(0, firstPageGranule - firstPageSamples);
+                long skip = initialGranule + header.PreSkip;
+                long keep = Math.Min(oggReader.GranuleCount - skip, allSamples.Count / channels - skip);
+                if (skip < 0 || keep < 0 || skip > allSamples.Count / channels)
+                    throw new InvalidDataException("Invalid Opus granule positions.");
+                allSamples.Trim(checked((int)skip * channels), checked((int)keep * channels));
+                _pcmData = allSamples.Finish(out _pcmReservation, cancellation);
                 _totalBytes = _pcmData.Length;
                 _readOffset = 0;
                 _position = 0;
@@ -73,13 +91,8 @@ namespace AudioQualityChecker.Services
             }
         }
 
-        /// <summary>
-        /// Reads the channel count out of the Opus identification header (RFC 7845 §5.1): the
-        /// magic "OpusHead", then version, then channel count at byte 9. It lives in the first Ogg
-        /// page, so a short scan from the start finds it. Falls back to stereo when the header is
-        /// missing or malformed, which is the old behaviour and the safer guess.
-        /// </summary>
-        private static int ReadOpusChannelCount(Stream stream)
+        /// <summary>Reads channel count, pre-skip and output gain from the Opus identification header.</summary>
+        private static (int Channels, int PreSkip, float Gain) ReadOpusHeader(Stream stream)
         {
             try
             {
@@ -91,20 +104,19 @@ namespace AudioQualityChecker.Services
                 stream.Position = saved;
 
                 ReadOnlySpan<byte> magic = "OpusHead"u8;
-                for (int i = 0; i + magic.Length + 2 <= read; i++)
+                for (int i = 0; i + 19 <= read; i++)
                 {
                     if (!buf.AsSpan(i, magic.Length).SequenceEqual(magic)) continue;
 
-                    int channels = buf[i + 9];
-                    // Concentus' OpusDecoder handles mono and stereo. Surround Opus (channel
-                    // mapping family 1) needs a projection decoder it does not provide, so those
-                    // keep the stereo path rather than failing outright.
-                    return channels is 1 or 2 ? channels : 2;
+                    int channels = buf[i + 9] is 1 or 2 ? buf[i + 9] : 2;
+                    int preSkip = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(i + 10));
+                    float gain = MathF.Pow(10, System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(buf.AsSpan(i + 16)) / (20f * 256));
+                    return (channels, preSkip, gain);
                 }
             }
-            catch { /* fall through to the stereo default */ }
+            catch { /* retain the compatibility defaults */ }
 
-            return 2;
+            return (2, 0, 1f);
         }
 
         public override WaveFormat WaveFormat => _waveFormat;
@@ -145,7 +157,15 @@ namespace AudioQualityChecker.Services
         protected override void Dispose(bool disposing)
         {
             if (disposing)
+            {
                 _stream.Dispose();
+                lock (_lock)
+                {
+                    _pcmData = [];
+                    _pcmReservation?.Dispose();
+                    _pcmReservation = null;
+                }
+            }
             base.Dispose(disposing);
         }
     }

@@ -1,0 +1,31 @@
+name: Refresh download badge
+on:
+  schedule:
+    - cron: '37 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: refresh-download-badge
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Update the badge from the public download counter
+        run: |
+          set -euo pipefail
+          badge=assets/downloads.svg
+          count=$(curl --fail --silent --show-error --max-time 20 \
+            'https://audioauditor-download-badge.vercel.app/api/count' |
+            jq -er '.releaseDownloads | numbers | select(. > 0 and . == floor) |
+              if . >= 1000000 then "\((. / 100000 | round) / 10)M"
+              elif . >= 1000 then "\((. / 100 | round) / 10)K"
+              else tostring end')
+          sed -i -E "s#(<title id=\"title\">Downloads: )[^<]+#\1$count#; s#(id=\"count\">)[^<]+#\1$count#" "$badge"
+          if git diff --quiet -- "$badge"; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Refresh download badge" -- "$badge"
+          git push

@@ -30,17 +30,8 @@ namespace AudioQualityChecker
     {
         // ─── NP Background Animation Picker ───
 
-        private void NpBgFx_Click(object sender, RoutedEventArgs e)
-        {
-            if (NpBgFxPopup.IsOpen)
-            {
-                NpBgFxPopup.IsOpen = false;
-                return;
-            }
-
-            NpSyncBgFxPopup();
-            NpBgFxPopup.IsOpen = true;
-        }
+        private void NpBgFx_Click(object sender, RoutedEventArgs e) =>
+            NpToggleQuickPopup("bgfx", NpBgFxPopup, NpSyncBgFxPopup);
 
         private void NpSyncBgFxPopup()
         {
@@ -84,7 +75,7 @@ namespace AudioQualityChecker
 
         private void NpBgFxModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (_npBgFxPopupSyncing) return;
+            if (_npBgFxPopupSyncing || !IsInitialized) return;
             ThemeManager.NpBackgroundAnimationMode = ThemeManager.NormalizeNpBackgroundAnimationMode(NpBgFxModeCombo.SelectedItem?.ToString());
             if (ThemeManager.NpBackgroundAnimationMode == "Rain" && !ThemeManager.NpRainLightningPromptShown)
             {
@@ -97,67 +88,67 @@ namespace AudioQualityChecker
             }
             ThemeManager.SavePlayOptions();
             NpSyncBgFxPopup();
-            ApplyAnimationsEnabledState();
+            ApplyNpBackgroundEffects();
         }
 
         private void NpBgFxColorDrift_Changed(object sender, RoutedEventArgs e)
         {
-            if (_npBgFxPopupSyncing) return;
+            if (_npBgFxPopupSyncing || !IsInitialized) return;
             ThemeManager.NpColorDriftBackgroundEnabled = NpBgFxColorDriftCheck.IsChecked == true;
             ThemeManager.SavePlayOptions();
-            ApplyAnimationsEnabledState();
+            ApplyNpBackgroundEffects();
         }
 
         private void NpBgFxAlbumColors_Changed(object sender, RoutedEventArgs e)
         {
-            if (_npBgFxPopupSyncing) return;
+            if (_npBgFxPopupSyncing || !IsInitialized) return;
             ThemeManager.NpBackgroundUseAlbumColors = NpBgFxAlbumColorsCheck.IsChecked == true;
             ThemeManager.SavePlayOptions();
-            ApplyAnimationsEnabledState();
+            ApplyNpBackgroundEffects();
         }
 
         private void NpBgFxCycle_Changed(object sender, RoutedEventArgs e)
         {
-            if (_npBgFxPopupSyncing) return;
+            if (_npBgFxPopupSyncing || !IsInitialized) return;
             ThemeManager.NpBackgroundCycleEnabled = NpBgFxCycleCheck.IsChecked == true;
             ThemeManager.SavePlayOptions();
-            ApplyAnimationsEnabledState();
+            ApplyNpBackgroundEffects();
         }
 
         private void NpBgFxCycleSpeed_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
-            if (_npBgFxPopupSyncing) return;
+            if (_npBgFxPopupSyncing || !IsInitialized) return;
             ThemeManager.NpBackgroundCycleSpeed = Math.Clamp(NpBgFxCycleSpeedSlider.Value, 0.25, 3.0);
             ThemeManager.SavePlayOptionsDebounced();
-            ApplyAnimationsEnabledState();
+            RequestNpBackgroundPreview();
         }
 
         private void NpBgFxCycleSong_Changed(object sender, RoutedEventArgs e)
         {
-            if (_npBgFxPopupSyncing) return;
+            if (_npBgFxPopupSyncing || !IsInitialized) return;
             ThemeManager.NpBackgroundCycleOnSongChange = NpBgFxCycleSongCheck.IsChecked == true;
             ThemeManager.SavePlayOptions();
         }
 
         private void NpBgFxDensity_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
-            if (_npBgFxPopupSyncing) return;
+            if (_npBgFxPopupSyncing || !IsInitialized) return;
             string mode = ThemeManager.NormalizeNpBackgroundAnimationMode(ThemeManager.NpBackgroundAnimationMode);
             if (mode == "Rain") ThemeManager.NpRainIntensity = ThemeManager.ClampNpRainIntensity(NpBgFxDensitySlider.Value);
             else if (mode is "Snow" or "Leaves") ThemeManager.NpSnowDensity = ThemeManager.ClampNpSnowDensity(NpBgFxDensitySlider.Value);
             else ThemeManager.NpStarDensity = ThemeManager.ClampNpStarDensity(NpBgFxDensitySlider.Value);
             ThemeManager.SavePlayOptionsDebounced();
-            ApplyAnimationsEnabledState();
+            RequestNpBackgroundPreview();
         }
 
         private void NpBgFxLightning_Changed(object sender, RoutedEventArgs e)
         {
-            if (_npBgFxPopupSyncing) return;
+            if (_npBgFxPopupSyncing || !IsInitialized) return;
             ThemeManager.NpRainLightningEnabled = NpBgFxLightningCheck.IsChecked == true;
             if (NpBgFxLightningPrompt != null)
                 NpBgFxLightningPrompt.Visibility = Visibility.Collapsed;
             ThemeManager.SavePlayOptions();
-            ApplyAnimationsEnabledState();
+            ApplyNpBackgroundEffects();
         }
 
         private void NpBgFxLightningPromptNo_Click(object sender, RoutedEventArgs e) =>
@@ -182,15 +173,15 @@ namespace AudioQualityChecker
             if (NpBgFxLightningPrompt != null)
                 NpBgFxLightningPrompt.Visibility = Visibility.Collapsed;
             ThemeManager.SavePlayOptions();
-            ApplyAnimationsEnabledState();
+            ApplyNpBackgroundEffects();
         }
 
         private void NpBgFxSnowflake_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
-            if (_npBgFxPopupSyncing) return;
+            if (_npBgFxPopupSyncing || !IsInitialized) return;
             ThemeManager.NpSnowflakeAmount = ThemeManager.ClampNpSnowflakeAmount(NpBgFxSnowflakeSlider.Value);
             ThemeManager.SavePlayOptionsDebounced();
-            ApplyAnimationsEnabledState();
+            RequestNpBackgroundPreview();
         }
     }
 }

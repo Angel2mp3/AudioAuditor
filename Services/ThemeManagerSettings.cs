@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AudioQualityChecker.Abstractions;
+using AudioQualityChecker.Models;
 
 namespace AudioQualityChecker.Services
 {
@@ -23,6 +24,7 @@ namespace AudioQualityChecker.Services
         public bool EqualizerEnabled => ThemeManager.EqualizerEnabled;
         public IReadOnlyList<float> EqualizerGains => ThemeManager.EqualizerGains;
         public bool SpatialAudioEnabled => ThemeManager.SpatialAudioEnabled;
+        public int SpatialAudioStrength => ThemeManager.SpatialAudioStrength;
         public PlaybackLoopMode LoopMode => ThemeManager.LoopMode switch
         {
             AudioQualityChecker.Services.LoopMode.All => PlaybackLoopMode.All,
@@ -31,6 +33,9 @@ namespace AudioQualityChecker.Services
         };
 
         public bool EnableBpmDetection => ThemeManager.BpmDetectionEnabled;
+        public bool EnableIntegrityVerification => ThemeManager.IntegrityVerificationEnabled;
+        public bool EnableAudioDefects => ThemeManager.AudioDefectsEnabled;
+        public AudioDefectSensitivity AudioDefectSensitivity => ThemeManager.AudioDefectSensitivity;
         public bool EnableExperimentalAi => ThemeManager.ExperimentalAiDetection;
         public bool EnableSilenceDetection => ThemeManager.SilenceDetectionEnabled;
         public bool EnableFakeStereoDetection => ThemeManager.FakeStereoDetectionEnabled;
@@ -39,10 +44,16 @@ namespace AudioQualityChecker.Services
         public bool EnableLufs => ThemeManager.LufsEnabled;
         public bool EnableClippingDetection => ThemeManager.ClippingDetectionEnabled;
         public bool EnableMqaDetection => ThemeManager.MqaDetectionEnabled;
+        public bool EnableBitDepthAnalysis => ThemeManager.BitDepthAnalysisEnabled;
+        public bool EnableHdcdDetection => ThemeManager.HdcdDetectionEnabled;
+        public bool Enable8DDetection => ThemeManager.EightDDetectionEnabled;
+        public bool EnableMdctAlignmentCheck => ThemeManager.MdctAlignmentCheckEnabled;
         public bool EnableDefaultAiDetection => ThemeManager.DefaultAiDetectionEnabled;
+        public AiDetectionMode AiDetectionMode => ThemeManager.DefaultAiDetectionMode;
         public bool AlwaysFullAnalysis => ThemeManager.AlwaysFullAnalysis;
         public bool FrequencyCutoffAllowEnabled => ThemeManager.FrequencyCutoffAllowEnabled;
         public int FrequencyCutoffAllowHz => ThemeManager.FrequencyCutoffAllowHz;
+        public bool FlagHiResUpsamplingAsFake => ThemeManager.FlagHiResUpsamplingAsFake;
 
         public SilenceSettings Silence => new(
             ThemeManager.SilenceMinGapEnabled,
@@ -72,7 +83,6 @@ namespace AudioQualityChecker.Services
                 "listenbrainz" or "listenbrainztoken" => EmptyToNull(ThemeManager.ListenBrainzUserToken),
                 "discord" or "discordrpc" or "discordrpcclientid" => EmptyToNull(ThemeManager.DiscordRpcClientId),
                 "acoustid" or "acoustidapikey" => EmptyToNull(ThemeManager.AcoustIdApiKey),
-                "shlabs" or "shlabsapikey" => EmptyToNull(ThemeManager.SHLabsCustomApiKey),
                 _ => null
             };
         }
@@ -114,10 +124,6 @@ namespace AudioQualityChecker.Services
                 case "acoustid":
                 case "acoustidapikey":
                     ThemeManager.AcoustIdApiKey = value;
-                    break;
-                case "shlabs":
-                case "shlabsapikey":
-                    ThemeManager.SHLabsCustomApiKey = value;
                     break;
                 default:
                     throw new ArgumentException($"Unsupported credential service '{service}'.", nameof(service));

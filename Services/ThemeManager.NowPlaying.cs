@@ -97,6 +97,7 @@ namespace AudioQualityChecker.Services
                 MusicServiceSlots, MusicServiceSlotVisible, CustomServiceUrls, CustomServiceIcons, force);
 
         public static string NpButtonOrder { get => NowPlayingSettings.NpButtonOrder; set => NowPlayingSettings.NpButtonOrder = value; }
+        public static string NpToolbarPreset { get => NowPlayingSettings.NpToolbarPreset; set => NowPlayingSettings.NpToolbarPreset = value; }
         public static string NpButtonHidden { get => NowPlayingSettings.NpButtonHidden; set => NowPlayingSettings.NpButtonHidden = value; }
         public static string NpTransportOrder { get => NowPlayingSettings.NpTransportOrder; set => NowPlayingSettings.NpTransportOrder = value; }
         public static string NpSongInfoOrder { get => NowPlayingSettings.NpSongInfoOrder; set => NowPlayingSettings.NpSongInfoOrder = value; }

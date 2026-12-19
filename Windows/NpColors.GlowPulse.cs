@@ -32,10 +32,100 @@ namespace AudioQualityChecker
         private DispatcherTimer? _npGlowPulseTimer;
         private double _npGlowPhase;
 
+        /// <summary>How far a glow extends past the cover, its corner radius, and how soft its edge is.</summary>
+        private readonly record struct NpGlowShape(double Inset, double Corner, double Blur);
+
+        // Inset + Blur must equal the element's negative margin in MainWindow.xaml.
+        private static readonly NpGlowShape NpOuterGlow = new(24, 20, 30);
+        private static readonly NpGlowShape NpInnerGlow = new(14, 14, 18);
+
+        private Size _npGlowMaskCoverSize;
+        private DispatcherTimer? _npGlowMaskTimer;
+
+        /// <summary>
+        /// The first mask is built straight away so the glow never shows a hard edge. After that, a
+        /// mask stretching with the cover looks the same, so a window drag only pays for one rebuild
+        /// once the size settles.
+        /// </summary>
+        private void NpQueueGlowMaskRebuild(Size cover)
+        {
+            if (NpCoverGlow1.OpacityMask == null)
+            {
+                NpRebuildGlowMasks(cover);
+                return;
+            }
+            if (_npGlowMaskTimer == null)
+            {
+                _npGlowMaskTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+                _npGlowMaskTimer.Tick += (_, _) =>
+                {
+                    _npGlowMaskTimer.Stop();
+                    NpRebuildGlowMasks(new Size(NpCoverBorder.ActualWidth, NpCoverBorder.ActualHeight));
+                };
+            }
+            _npGlowMaskTimer.Stop();
+            _npGlowMaskTimer.Start();
+        }
+
+        private void NpRebuildGlowMasks(Size cover)
+        {
+            if (cover.Width < 1 || cover.Height < 1 || cover == _npGlowMaskCoverSize) return;
+            _npGlowMaskCoverSize = cover;
+            NpCoverGlow1.OpacityMask = NpBakeGlowMask(NpOuterGlow, cover);
+            NpCoverGlow2.OpacityMask = NpBakeGlowMask(NpInnerGlow, cover);
+            NpFitGlowBrushes();
+        }
+
+        // Masks rebuild during a live window drag, so they have to be quick. A soft edge survives being
+        // scaled up, and half the resolution with half the blur radius costs a fraction of the time.
+        private const double NpGlowMaskScale = 0.5;
+
+        private static ImageBrush NpBakeGlowMask(NpGlowShape shape, Size cover)
+        {
+            var box = new Size((cover.Width + 2 * shape.Inset) * NpGlowMaskScale, (cover.Height + 2 * shape.Inset) * NpGlowMaskScale);
+            double blur = shape.Blur * NpGlowMaskScale;
+            var full = new Size(box.Width + 2 * blur, box.Height + 2 * blur);
+            var host = new Grid { Width = full.Width, Height = full.Height };
+            host.Children.Add(new Border
+            {
+                Width = box.Width,
+                Height = box.Height,
+                CornerRadius = new CornerRadius(shape.Corner * NpGlowMaskScale),
+                Background = Brushes.Black,
+                Effect = new System.Windows.Media.Effects.BlurEffect { Radius = blur }
+            });
+            host.Measure(full);
+            host.Arrange(new Rect(full));
+
+            var bitmap = new RenderTargetBitmap((int)Math.Ceiling(full.Width), (int)Math.Ceiling(full.Height), 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(host);
+            bitmap.Freeze();
+            var mask = new ImageBrush(bitmap) { Stretch = Stretch.Fill };
+            mask.Freeze();
+            return mask;
+        }
+
+        // The glow element is larger than the glow box so the soft edge has room. These keep the
+        // gradient spanning the box itself, so its colours land where they always did.
+        private void NpFitGlowBrushes()
+        {
+            NpFitGlowBrush(NpCoverGlow1, NpOuterGlow, _npGlowMaskCoverSize);
+            NpFitGlowBrush(NpCoverGlow2, NpInnerGlow, _npGlowMaskCoverSize);
+        }
+
+        private static void NpFitGlowBrush(Border glow, NpGlowShape shape, Size cover)
+        {
+            if (cover.Width < 1 || glow.Background is not LinearGradientBrush gradient || gradient.IsFrozen) return;
+            double boxWidth = cover.Width + 2 * shape.Inset, boxHeight = cover.Height + 2 * shape.Inset;
+            gradient.RelativeTransform = new ScaleTransform(
+                boxWidth / (boxWidth + 2 * shape.Blur), boxHeight / (boxHeight + 2 * shape.Blur), 0.5, 0.5);
+        }
+
         private void NpApplyCoverGlowBrushes(Color primary, Color secondary)
         {
             NpCoverGlow1.Background = NpCreateCoverGlowBrush(primary, secondary, false);
             NpCoverGlow2.Background = NpCreateCoverGlowBrush(secondary, primary, true);
+            NpFitGlowBrushes();
             NpApplyGlowMotionFrame();
         }
 
@@ -79,6 +169,11 @@ namespace AudioQualityChecker
 
         private void NpGlowPulse_Tick(object? sender, EventArgs e)
         {
+            if (!IsNowPlayingUiActive())
+            {
+                _npGlowPulseTimer?.Stop();
+                return;
+            }
             if (!AnimationPolicy.IsMotionAllowed(AnimationArea.CoverGlow))
             {
                 NpStopGlowPulse();

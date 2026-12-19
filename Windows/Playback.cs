@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -8,6 +11,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -24,10 +28,25 @@ namespace AudioQualityChecker
         // ═══════════════════════════════════════════
 
         private void PlayPause_Click(object sender, RoutedEventArgs e)
+            => TogglePlayback();
+
+        private void RequestMediaPlay()
         {
+            if (!_player.IsPlaying) TogglePlayback();
+        }
+
+        private void RequestMediaPause()
+        {
+            if (_player.IsPlaying) TogglePlayback();
+        }
+
+        private void TogglePlayback()
+        {
+            if (_mainWindowClosed) return;
             if (_player.IsPlaying)
             {
                 _player.Pause();
+                _playbackPausedSince ??= DateTime.UtcNow;
                 _playerTimer.Stop();
                 _pendingPlaybackVisual = false; // explicit pause overrides any in-flight skip visual
 
@@ -48,6 +67,8 @@ namespace AudioQualityChecker
             else if (_player.IsPaused)
             {
                 _player.Resume();
+                if (_playbackPausedSince is { } pausedAt) _playbackPausedTotal += DateTime.UtcNow - pausedAt;
+                _playbackPausedSince = null;
 
                 // Fix: restore cached playing state for smooth waveform interpolation
                 _cachedPositionSec = _player.CurrentPosition.TotalSeconds;
@@ -67,7 +88,7 @@ namespace AudioQualityChecker
 
                 _smtc?.UpdatePlaybackState(true, false);
             }
-            else if (FileGrid.SelectedItem is AudioFileInfo file2)
+            else if (!_pendingPlaybackVisual && _pendingPlayRequest == null && FileGrid.SelectedItem is AudioFileInfo file2)
             {
                 PlayFile(file2, isManualSkip: true);
             }
@@ -75,7 +96,7 @@ namespace AudioQualityChecker
 
         private void Stop_Click(object sender, RoutedEventArgs e)
         {
-            _crossfadeEarlyTriggered = false;
+            ClearEarlyCrossfade();
             _pendingPlaybackVisual = false; // explicit stop overrides any in-flight skip visual
             CancelPendingSkip();            // ...and a queued burst target must not fire afterwards
             _player.Stop();
@@ -245,22 +266,21 @@ namespace AudioQualityChecker
             if (maxCount <= 0)
                 return upcoming;
 
-            foreach (var queued in _queue)
+            for (int i = FindPlayableQueueIndex(_queue); i >= 0; i = FindPlayableQueueIndex(_queue, i + 1))
             {
-                if (queued.Status == AudioStatus.Corrupt)
-                    continue;
-                upcoming.Add(queued);
+                upcoming.Add(_queue[i]);
                 if (upcoming.Count >= maxCount)
                     return upcoming;
             }
 
-            var items = _filteredView?.Cast<AudioFileInfo>().ToList();
-            if (items == null || items.Count == 0)
+            var view = _filteredView;
+            if (view == null)
                 return upcoming;
 
-            if (ThemeManager.LoopMode == LoopMode.One)
+            var loop = ThemeManager.LoopMode;
+            if (loop == LoopMode.One)
             {
-                var current = FindCurrentTrack(items);
+                var current = FindCurrentTrack(EnumeratePreviewRows(view));
                 if (current != null && current.Status != AudioStatus.Corrupt)
                 {
                     while (upcoming.Count < maxCount)
@@ -271,6 +291,8 @@ namespace AudioQualityChecker
 
             if (_shuffleMode)
             {
+                var items = view.Cast<AudioFileInfo>().ToList();
+                if (items.Count == 0) return upcoming;
                 foreach (var track in PeekShuffleTracks(items, maxCount - upcoming.Count))
                     upcoming.Add(track);
                 return upcoming;
@@ -280,31 +302,59 @@ namespace AudioQualityChecker
             if (currentPath == null)
                 return upcoming;
 
-            int currentIdx = items.FindIndex(f => string.Equals(f.FilePath, currentPath, StringComparison.OrdinalIgnoreCase));
-            int nextIdx = currentIdx + 1;
-            int scanned = 0;
-            bool loopAll = ThemeManager.LoopMode == LoopMode.All;
-
-            while (upcoming.Count < maxCount && scanned < items.Count)
+            bool foundCurrent = false;
+            var rows = EnumeratePreviewRows(view);
+            foreach (var candidate in rows)
             {
-                if (nextIdx >= items.Count)
+                if (!foundCurrent)
                 {
-                    if (!loopAll)
-                        break;
-                    nextIdx = 0;
+                    foundCurrent = string.Equals(candidate.FilePath, currentPath, StringComparison.OrdinalIgnoreCase);
+                    continue;
                 }
-
-                var candidate = items[nextIdx++];
-                scanned++;
                 if (candidate.Status == AudioStatus.Corrupt)
                     continue;
                 upcoming.Add(candidate);
+                if (upcoming.Count >= maxCount)
+                    return upcoming;
+            }
+
+            // A filtered-out track starts from the head. Loop All wraps through the anchor once.
+            if (!foundCurrent || loop == LoopMode.All)
+            {
+                foreach (var candidate in rows)
+                {
+                    if (candidate.Status != AudioStatus.Corrupt)
+                        upcoming.Add(candidate);
+                    if (upcoming.Count >= maxCount || foundCurrent && string.Equals(candidate.FilePath, currentPath, StringComparison.OrdinalIgnoreCase))
+                        break;
+                }
             }
 
             return upcoming;
         }
 
-        private AudioFileInfo? FindCurrentTrack(List<AudioFileInfo> items)
+        private static IEnumerable<AudioFileInfo> EnumeratePreviewRows(ICollectionView view)
+        {
+            // The library's folder groups have one level. Walk the leaves directly, since the
+            // grouped view's enumerator traverses the grouping hierarchy for every preview.
+            if (view.Groups is { } groups && view.GroupDescriptions.Count == 1
+                && view.GroupDescriptions[0] is PropertyGroupDescription { PropertyName: nameof(AudioFileInfo.FolderPath) })
+            {
+                foreach (CollectionViewGroup group in groups)
+                {
+                    var items = group.Items;
+                    for (int i = 0; i < items.Count; i++)
+                        yield return (AudioFileInfo)items[i];
+                }
+            }
+            else
+            {
+                foreach (AudioFileInfo row in view)
+                    yield return row;
+            }
+        }
+
+        private AudioFileInfo? FindCurrentTrack(IEnumerable<AudioFileInfo> items)
         {
             string? currentPath = CurrentTrackAnchorPath();
             if (currentPath == null)
@@ -324,7 +374,7 @@ namespace AudioQualityChecker
 
         private void PrevTrack_Click(object sender, RoutedEventArgs e)
         {
-            _crossfadeEarlyTriggered = false;
+            ClearEarlyCrossfade();
             var now = DateTime.UtcNow;
             bool isPlaying = _player.IsPlaying || _player.IsPaused;
 
@@ -384,22 +434,67 @@ namespace AudioQualityChecker
             AdvanceToNextTrack(isManualSkip: true, preserveCrossfadeGuard: false);
         }
 
+        private static int FindPlayableQueueIndex(IReadOnlyList<AudioFileInfo> queue, int start = 0)
+        {
+            for (int i = start; i < queue.Count; i++)
+                if (queue[i].Status != AudioStatus.Corrupt) return i;
+            return -1;
+        }
+
+        internal static AudioFileInfo? ConsumePlayableQueueHead(ObservableCollection<AudioFileInfo> queue, AudioFileInfo? expected = null)
+        {
+            int index = FindPlayableQueueIndex(queue);
+            var next = index < 0 ? null : queue[index];
+            if (expected != null && !ReferenceEquals(next, expected)) return null;
+            int count = index < 0 ? queue.Count : index + 1;
+            for (int i = 0; i < count; i++) queue.RemoveAt(0);
+            return next;
+        }
+
+        internal static AudioFileInfo? ConsumePreparedQueueTrack(ObservableCollection<AudioFileInfo> queue, AudioFileInfo expected)
+        {
+            if (ConsumePlayableQueueHead(queue, expected) is { } head) return head;
+            for (int index = 0; index < queue.Count; index++)
+            {
+                if (!ReferenceEquals(queue[index], expected)) continue;
+                queue.RemoveAt(index);
+                return expected;
+            }
+            return null;
+        }
+
+        internal static AudioFileInfo? FindNextSequentialTrack(IReadOnlyList<AudioFileInfo> items, int currentIndex, bool wrap)
+        {
+            int index = currentIndex + 1;
+            for (int inspected = 0; inspected < items.Count; inspected++, index++)
+            {
+                if (index >= items.Count)
+                {
+                    if (!wrap) return null;
+                    index = 0;
+                }
+                if (items[index].Status != AudioStatus.Corrupt) return items[index];
+            }
+            return null;
+        }
+
+        private void ClearEarlyCrossfade()
+        {
+            _crossfadeEarlyTriggered = false;
+            _crossfadeTargetPath = null;
+        }
+
         private void AdvanceToNextTrack(bool isManualSkip, bool preserveCrossfadeGuard)
         {
             if (!preserveCrossfadeGuard)
-                _crossfadeEarlyTriggered = false;
+                ClearEarlyCrossfade();
             // Check queue first
-            if (_queue.Count > 0)
+            if (ConsumePlayableQueueHead(_queue) is { } nextFile)
             {
-                var nextFile = _queue[0];
-                _queue.RemoveAt(0);
-                if (nextFile.Status != AudioStatus.Corrupt)
-                {
-                    FileGrid.SelectedItem = nextFile;
-                    FileGrid.ScrollIntoView(nextFile);
-                    PlayFile(nextFile, isManualSkip, preserveCrossfadeGuard);
-                    return;
-                }
+                FileGrid.SelectedItem = nextFile;
+                FileGrid.ScrollIntoView(nextFile);
+                PlayFile(nextFile, isManualSkip, preserveCrossfadeGuard);
+                return;
             }
 
             var items = _filteredView?.Cast<AudioFileInfo>().ToList();
@@ -425,14 +520,12 @@ namespace AudioQualityChecker
             else if (FileGrid.SelectedItem is AudioFileInfo sel)
                 currentIdx = items.IndexOf(sel);
 
-            int nextIdx = currentIdx + 1;
-            if (nextIdx >= items.Count) nextIdx = 0;
-
-            var nextInList = items[nextIdx];
+            var nextInList = FindNextSequentialTrack(items, currentIdx,
+                wrap: isManualSkip || ThemeManager.LoopMode == LoopMode.All);
+            if (nextInList == null) return;
             FileGrid.SelectedItem = nextInList;
             FileGrid.ScrollIntoView(nextInList);
-            if (nextInList.Status != AudioStatus.Corrupt)
-                PlayFile(nextInList, isManualSkip, preserveCrossfadeGuard);
+            PlayFile(nextInList, isManualSkip, preserveCrossfadeGuard);
         }
 
         private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -448,7 +541,9 @@ namespace AudioQualityChecker
 
             // Persist volume so it's restored across sessions. Skip the save while muted
             // (mute writes 0 to the slider — we want the user's pre-mute level to survive).
-            if (!_isMuted)
+            // Also skip it while the window is being built: the XAML default of 100 raises this event
+            // before the saved level is restored, and used to overwrite it on every launch.
+            if (!_isMuted && IsInitialized)
             {
                 ThemeManager.Volume = VolumeSlider.Value;
                 ThemeManager.SavePlayOptionsDebounced();
@@ -471,6 +566,7 @@ namespace AudioQualityChecker
             if (NpVolumeSlider != null && NpVolumeSlider.Value != VolumeSlider.Value)
                 NpVolumeSlider.Value = VolumeSlider.Value;
             NpUpdateVolumeIcon();
+            _miniPlayerWindow?.SyncVolume(VolumeSlider.Value);
         }
 
         // Parsed once and frozen. Geometry.Parse walks the path mini-language and builds a fresh
@@ -535,25 +631,8 @@ namespace AudioQualityChecker
             // Track click — compute position and seek immediately to avoid snap-back races
             if (SeekSlider.ActualWidth > 0 && _player.TotalDuration.TotalSeconds > 0)
             {
-                double ratio = Math.Clamp(e.GetPosition(SeekSlider).X / SeekSlider.ActualWidth, 0, 1);
-                double posSec = ratio * _player.TotalDuration.TotalSeconds;
-
-                SeekSlider.Value = posSec;
-                _player.Seek(posSec);
-                _lastSeekTime = DateTime.UtcNow;
-                _lastSeekTargetPosition = TimeSpan.FromSeconds(posSec);
                 _isSeeking = true;
-
-                // Sync NP slider
-                NpSeekSlider.ValueChanged -= NpSeekSlider_ValueChanged;
-                if (NpSeekSlider.Maximum > 0)
-                    NpSeekSlider.Value = posSec;
-                NpSeekSlider.ValueChanged += NpSeekSlider_ValueChanged;
-
-                _npCurrentLyricIndex = -1;
-                NpUpdateLyricHighlight(_lastSeekTargetPosition);
-                UpdateWaveformProgress();
-                NpRenderPlaybarStyle();
+                CommitPlayerSeek(SeekBarInput.PositionSeconds(SeekSlider, e, _player.TotalDuration.TotalSeconds));
             }
             e.Handled = true;
         }
@@ -576,19 +655,7 @@ namespace AudioQualityChecker
             if (_player.TotalDuration.TotalSeconds > 0 && SeekSlider.Maximum > 0)
             {
                 double pos = SeekSlider.Value / SeekSlider.Maximum * _player.TotalDuration.TotalSeconds;
-                _player.Seek(pos);
-                _lastSeekTime = DateTime.UtcNow;
-                _lastSeekTargetPosition = TimeSpan.FromSeconds(pos);
-
-                // Sync NP slider
-                NpSeekSlider.ValueChanged -= NpSeekSlider_ValueChanged;
-                if (NpSeekSlider.Maximum > 0)
-                    NpSeekSlider.Value = pos;
-                NpSeekSlider.ValueChanged += NpSeekSlider_ValueChanged;
-
-                // Force immediate lyric re-sync
-                _npCurrentLyricIndex = -1;
-                NpUpdateLyricHighlight(_lastSeekTargetPosition);
+                CommitPlayerSeek(pos);
             }
             _isSeeking = false;
             UpdateWaveformProgress();
@@ -598,6 +665,22 @@ namespace AudioQualityChecker
         private void SeekSlider_MouseMove(object sender, MouseEventArgs e)
         {
             UpdateSeekTooltip(SeekSlider, e);
+        }
+
+        private void CommitPlayerSeek(double seconds)
+        {
+            _player.Seek(seconds);
+            _lastSeekTime = DateTime.UtcNow;
+            _lastSeekTargetPosition = TimeSpan.FromSeconds(seconds);
+            _cachedPositionSec = seconds;
+            _cachedPositionTime = _lastSeekTime;
+            SeekSlider.Maximum = NpSeekSlider.Maximum = _player.TotalDuration.TotalSeconds;
+            SeekSlider.Value = NpSeekSlider.Value = seconds;
+            _npCurrentLyricIndex = -1;
+            NpUpdateLyricHighlight(_lastSeekTargetPosition);
+            UpdatePlayerTimeText();
+            UpdateWaveformProgress();
+            NpRenderPlaybarStyle();
         }
 
         private void UpdateSeekTooltip(Slider slider, MouseEventArgs e)
@@ -614,17 +697,8 @@ namespace AudioQualityChecker
         private int _consecutiveFailedPlays;
         private const int MaxConsecutiveFailedPlays = 3;
 
-        // Rapid-click debounce: collapse a burst of PlayFile calls so only the latest target plays.
-        // _playFileBusy guards re-entrancy; _pendingPlayRequest holds the last requested track during
-        // a play-in-progress.
-        //
-        // The first skip of a burst plays immediately — a single deliberate Next must not gain any
-        // latency. Anything arriving within SkipSettleMs of the last one is collapsed instead: the
-        // target text updates right away, its decoder is warmed in the background, and the settle
-        // timer is pushed out. Only when the clicking stops does the final target actually load, so
-        // a 6-click burst pays ONE device teardown + decoder open instead of six. The old behaviour
-        // (120 ms cooldown + an immediate Background-priority drain) re-loaded every intermediate
-        // track in full, which is what made rapid skipping stutter.
+        // Serialize decoder preparation and collapse rapid requests to the latest target.
+        // A deliberate skip starts immediately; a burst settles for 80 ms before opening its final decoder.
         private int _playFileBusy;
         private AudioFileInfo? _pendingPlayRequest;
         private bool _pendingIsManualSkip;
@@ -640,7 +714,7 @@ namespace AudioQualityChecker
         private long _lastPlayFileTickMs;
         // Absolute deadline for the queued burst target: the last click's time + SkipSettleMs.
         private long _pendingDeadlineMs;
-        private const int SkipSettleMs = 250;
+        private const int SkipSettleMs = 80;
         private DispatcherTimer? _skipSettleTimer;
 
         // True while a PlayFile load is in flight. PlayFile stops the current track and loads the
@@ -680,180 +754,147 @@ namespace AudioQualityChecker
             return _playingFileLookupResult;
         }
 
-        // Bumped each time a load begins; a backgrounded load discards its result if superseded.
+        // Bumped for every request, including queued requests and explicit cancellation.
         private int _loadGeneration;
+        private PlaybackStartupTrace.Request? _pendingStartMeasurement;
+
+        internal Func<string, CancellationToken, AudioPlayer.PreparedTrack>? PlaybackPreparer { get; set; }
+        internal Action<AudioPlayer.PreparedTrack, PlaybackSettingsSnapshot, bool>? PlaybackStarter { get; set; }
+        private CancellationTokenSource? _playbackLoadCts;
+        private int _pendingPlayGeneration;
 
         private void PlayFile(AudioFileInfo file, bool isManualSkip = false, bool preserveCrossfadeGuard = false)
         {
-            // Burst collapse: a load is already in flight, or the previous one finished within the
-            // settle window. Either way this is part of a click burst — queue it instead of paying
-            // another teardown/decoder-open cycle.
+            if (_mainWindowClosed || !CanUseReportAudio(file)) return;
+            if (preserveCrossfadeGuard) _crossfadeTargetPath = file.FilePath;
+            int generation = Interlocked.Increment(ref _loadGeneration);
+            AudioDefectMarkersCanvas.Children.Clear();
+            _playbackLoadCts?.Cancel();
+            _npColorGeneration++;
+            _npPreloadCts?.Cancel();
+            StartPlaybackRequest(file, generation, isManualSkip, preserveCrossfadeGuard);
+        }
+
+        private void StartPlaybackRequest(AudioFileInfo file, int generation, bool isManualSkip, bool preserveCrossfadeGuard)
+        {
+            using var startupMeasurement = PlaybackStartupTrace.Begin(file.FilePath);
+            PlaybackStartupTrace.Mark("selection");
+            if (_mainWindowClosed || generation != Volatile.Read(ref _loadGeneration)) return;
             long nowMs = Environment.TickCount64;
-            if (System.Threading.Interlocked.Exchange(ref _playFileBusy, 1) == 1)
+            if (Interlocked.Exchange(ref _playFileBusy, 1) == 1)
             {
-                QueuePendingPlay(file, isManualSkip, preserveCrossfadeGuard);
+                QueuePendingPlay(file, generation, isManualSkip, preserveCrossfadeGuard);
                 return;
             }
             if (nowMs - _lastPlayFileTickMs < SkipSettleMs)
             {
-                System.Threading.Interlocked.Exchange(ref _playFileBusy, 0);
-                QueuePendingPlay(file, isManualSkip, preserveCrossfadeGuard);
+                Interlocked.Exchange(ref _playFileBusy, 0);
+                QueuePendingPlay(file, generation, isManualSkip, preserveCrossfadeGuard);
                 return;
             }
 
-            // A real load starts here, so any queued burst target is superseded by this one.
             _lastPlayFileTickMs = nowMs;
+            PlaybackStartupTrace.Mark("load-begin");
             _pendingPlayRequest = null;
             _skipSettleTimer?.Stop();
-
-            if (!preserveCrossfadeGuard)
-                _crossfadeEarlyTriggered = false;
-            _npColorGeneration++;
-            // Drop the outgoing track's lyrics NOW (before the background load) so they can't
-            // linger or scroll-snap to the top during the load window. NpSetTrack rebuilds them
-            // for the new track once it's loaded.
+            if (!preserveCrossfadeGuard) ClearEarlyCrossfade();
+            BeginTrackArtworkWork();
             NpBeginTrackTransition(file.FilePath);
-            // We intend to be playing once this load completes; hold the playing-state visual so
-            // the icon doesn't flicker to "paused" during the stop+background-load window.
             _pendingPlaybackVisual = true;
+            bool navigatingHistory = _navigatingHistory;
+            var cancellation = new CancellationTokenSource();
+            _playbackLoadCts = cancellation;
             bool asyncHandoff = false;
             try
             {
-                // Track playback history for back-button navigation
-                if (!_navigatingHistory)
+                var settings = CreatePlaybackSettingsSnapshot();
+                if (_defectPlaybackRequest is { } inspection && inspection.Generation == generation && ReferenceEquals(inspection.Row, file))
+                    settings = settings with { CrossfadeEnabled = false };
+                bool crossfade = settings.CrossfadeEnabled && _player.IsPlaying
+                    && (!isManualSkip || settings.CrossfadeOnManualSkip);
+                if (!crossfade)
                 {
-                    // If we navigated back and then play a new track, trim forward history
-                    if (_playHistoryIndex >= 0 && _playHistoryIndex < _playHistory.Count - 1)
-                        _playHistory.RemoveRange(_playHistoryIndex + 1, _playHistory.Count - _playHistoryIndex - 1);
-
-                    _playHistory.Add(file);
-                    _playHistoryIndex = _playHistory.Count - 1;
-                }
-
-                var playbackSettings = CreatePlaybackSettingsSnapshot();
-                bool normalize = playbackSettings.AudioNormalization;
-                bool crossfade = playbackSettings.CrossfadeEnabled;
-
-                // ALWAYS stop current playback cleanly first to prevent audio bleed
-                // The crossfade path handles its own stop internally
-                // Respect manual-skip setting: skip crossfade on manual Next/Prev if disabled
-                if (crossfade && _player.IsPlaying && (!isManualSkip || playbackSettings.CrossfadeOnManualSkip))
-                {
-                    _player.SetUserVolume((float)(VolumeSlider.Value / 100.0));
-
-                    // Warm the decoder on a BACKGROUND thread first, then crossfade on the UI thread.
-                    // PlayWithCrossfade adopts the warm decoder, so the UI thread only does the
-                    // fade-out handoff and pipeline init — never a decode. For a sequential advance
-                    // the track is already warm and PrepareNextDecoder returns immediately; this only
-                    // costs a dispatcher hop. The outgoing track keeps playing during the open, which
-                    // is what a crossfade wants anyway. The busy guard is held until the continuation
-                    // runs, so rapid skips still collapse into _pendingPlayRequest.
-                    int gen = ++_loadGeneration;
-                    asyncHandoff = true;
-                    string warmPath = file.FilePath;
-                    System.Threading.Tasks.Task.Run(() =>
-                    {
-                        try { _player.PrepareNextDecoder(warmPath); } catch { }
-
-                        Dispatcher.BeginInvoke(new Action(() =>
-                        {
-                            try
-                            {
-                                if (gen == _loadGeneration)
-                                {
-                                    try
-                                    {
-                                        _player.PlayWithCrossfade(warmPath, normalize, playbackSettings);
-                                        ApplyPlaybackTrackUi(file);
-                                        _consecutiveFailedPlays = 0;
-                                        PreloadNextTrackData();
-                                    }
-                                    catch (Exception ex)
-                                    {
-                                        HandlePlayFailure(file, ex);
-                                    }
-                                }
-                            }
-                            finally
-                            {
-                                System.Threading.Interlocked.Exchange(ref _playFileBusy, 0);
-                                RestartSkipSettleTimer();
-                            }
-                        }));
-                    });
-                }
-                else
-                {
-                    // Stop current playback on the UI thread FIRST. This is what guarantees the old
-                    // track (and, in gapless mode, its pre-buffered next source) is torn down
-                    // before the new load begins — without it the outgoing track keeps playing and
-                    // can fire its own TrackFinished mid-skip, double-advancing the shuffle deck.
-                    // The decoder load itself still runs on a BACKGROUND thread below so a slow file
-                    // (large FLAC, VBR MP3 duration scan, MediaFoundation parse) never freezes the
-                    // UI. The busy guard is held until the load completes (released in the
-                    // continuation), so loads stay serialized and rapid skips still collapse into
-                    // _pendingPlayRequest.
-                    var stopWatch = Stopwatch.StartNew();
+                    PlaybackStartupTrace.Mark("stop-begin");
+                    // Stop on the dispatcher before opening a decoder, so the outgoing track cannot advance the queue.
+                    _player.BeginTrackReplacement();
                     _player.Stop();
-                    Debug.WriteLine($"[SkipPerf] Stop() (UI thread) {stopWatch.ElapsedMilliseconds}ms");
+                    PlaybackStartupTrace.Mark("stop-end");
                     _playerTimer.Stop();
-                    _player.SetUserVolume((float)(VolumeSlider.Value / 100.0));
-                    int gen = ++_loadGeneration;
-                    asyncHandoff = true;
-                    System.Threading.Tasks.Task.Run(() =>
-                    {
-                        Exception? err = null;
-                        var loadWatch = Stopwatch.StartNew();
-                        try { _player.Play(file.FilePath, normalize, playbackSettings); }
-                        catch (Exception ex) { err = ex; }
-                        Debug.WriteLine($"[SkipPerf] Play() load {loadWatch.ElapsedMilliseconds}ms — {IOPath.GetFileName(file.FilePath)}");
-
-                        Dispatcher.BeginInvoke(new Action(() =>
-                        {
-                            try
-                            {
-                                if (gen == _loadGeneration)
-                                {
-                                    if (err != null)
-                                    {
-                                        HandlePlayFailure(file, err);
-                                    }
-                                    else
-                                    {
-                                        ApplyPlaybackTrackUi(file);
-                                        _consecutiveFailedPlays = 0;
-                                        PreloadNextTrackData();
-                                    }
-                                }
-                            }
-                            finally
-                            {
-                                System.Threading.Interlocked.Exchange(ref _playFileBusy, 0);
-                                RestartSkipSettleTimer();
-                            }
-                        }));
-                    });
                 }
+                _player.SetUserVolume((float)(VolumeSlider.Value / 100.0));
+                asyncHandoff = true;
+                Task.Run(() =>
+                {
+                    AudioPlayer.PreparedTrack? prepared = null;
+                    Exception? error = null;
+                    PlaybackStartupTrace.Mark("worker-begin", generation.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    try
+                    {
+                        prepared = PlaybackPreparer != null
+                            ? PlaybackPreparer(file.FilePath, cancellation.Token)
+                            : _player.PreparePlayback(file.FilePath, cancellation.Token, settings);
+                    }
+                    catch (Exception ex) { error = ex; }
+
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        try
+                        {
+                            if (_mainWindowClosed || generation != Volatile.Read(ref _loadGeneration)
+                                || cancellation.IsCancellationRequested) return;
+                            if (error != null) { HandlePlayFailure(file, error, generation); return; }
+                            if (prepared == null) return;
+                            PlaybackStartupTrace.Mark("ui-handoff-begin");
+                            // Only an accepted request may activate an output device; workers never start playback.
+                            if (PlaybackStarter != null) PlaybackStarter(prepared, settings, crossfade);
+                            else _player.PlayPrepared(prepared, settings.AudioNormalization, settings, crossfade);
+                            if (!navigatingHistory)
+                            {
+                                if (_playHistoryIndex >= 0 && _playHistoryIndex < _playHistory.Count - 1)
+                                    _playHistory.RemoveRange(_playHistoryIndex + 1, _playHistory.Count - _playHistoryIndex - 1);
+                                _playHistory.Add(file);
+                                _playHistoryIndex = _playHistory.Count - 1;
+                            }
+                            ApplyPlaybackTrackUi(file);
+                            PlaybackStartupTrace.Mark("ui-handoff-end");
+                            _consecutiveFailedPlays = 0;
+                            PreloadNextTrackData();
+                        }
+                        catch (Exception ex)
+                        {
+                            if (generation == Volatile.Read(ref _loadGeneration))
+                                HandlePlayFailure(file, ex, generation);
+                        }
+                        finally
+                        {
+                            prepared?.Dispose();
+                            if (ReferenceEquals(_playbackLoadCts, cancellation)) _playbackLoadCts = null;
+                            cancellation.Dispose();
+                            Interlocked.Exchange(ref _playFileBusy, 0);
+                            RestartSkipSettleTimer();
+                        }
+                    }), DispatcherPriority.Input);
+                });
             }
-            catch (Exception ex)
-            {
-                HandlePlayFailure(file, ex);
-            }
+            catch (Exception ex) { HandlePlayFailure(file, ex, generation); }
             finally
             {
-                // The async branch releases the guard in its continuation; only the synchronous
-                // paths (crossfade / a pre-load exception) release it here.
                 if (!asyncHandoff)
                 {
-                    System.Threading.Interlocked.Exchange(ref _playFileBusy, 0);
+                    _playbackLoadCts = null;
+                    cancellation.Dispose();
+                    Interlocked.Exchange(ref _playFileBusy, 0);
                     RestartSkipSettleTimer();
                 }
             }
         }
 
         /// <summary>Shared playback-failure handling: auto-skip a few bad files, then surface a dialog.</summary>
-        private void HandlePlayFailure(AudioFileInfo file, Exception ex)
+        private void HandlePlayFailure(AudioFileInfo file, Exception ex, int generation)
         {
+            if (_mainWindowClosed || generation != Volatile.Read(ref _loadGeneration)) return;
+            ClearEarlyCrossfade();
+            _pendingPlaybackVisual = false;
             _consecutiveFailedPlays++;
             string fileName = file?.FileName ?? Path.GetFileName(file?.FilePath ?? "(unknown)");
             string filePath = file?.FilePath ?? "";
@@ -862,7 +903,12 @@ namespace AudioQualityChecker
             {
                 // Auto-advance past the bad file so a single unsupported track doesn't halt the queue.
                 System.Diagnostics.Debug.WriteLine($"[PlayFile] '{fileName}' failed ({ex.GetType().Name}: {ex.Message}) — auto-skipping ({_consecutiveFailedPlays}/{MaxConsecutiveFailedPlays})");
-                Dispatcher.BeginInvoke(new Action(() => NextTrack_Click(this, new RoutedEventArgs())));
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_mainWindowClosed || generation != Volatile.Read(ref _loadGeneration)) return;
+                    FileGrid.SelectedItem = file;
+                    NextTrack_Click(this, new RoutedEventArgs());
+                }));
             }
             else
             {
@@ -879,10 +925,9 @@ namespace AudioQualityChecker
         /// <summary>
         /// Records the latest target of a click burst without loading it. The grid selection was
         /// already moved by the caller; here we mirror it in the playbar/Now Playing text so the
-        /// skip looks instant, warm the decoder so the settle window is spent usefully, and push
-        /// the settle deadline out.
+        /// skip looks instant and push the settle deadline out.
         /// </summary>
-        private void QueuePendingPlay(AudioFileInfo file, bool isManualSkip, bool preserveCrossfade)
+        private void QueuePendingPlay(AudioFileInfo file, int generation, bool isManualSkip, bool preserveCrossfade)
         {
             // A genuinely new click pushes the deadline out. A re-queue of the SAME target (the
             // settle timer fired while a load was still in flight) must not, or a long load would
@@ -892,16 +937,15 @@ namespace AudioQualityChecker
                 _pendingDeadlineMs = Environment.TickCount64 + SkipSettleMs;
 
             _pendingPlayRequest = file;
+            _pendingPlayGeneration = generation;
+            _pendingStartMeasurement = PlaybackStartupTrace.Current.Value;
+            PlaybackStartupTrace.Mark("queued");
             _pendingIsManualSkip = isManualSkip;
             _pendingPreserveCrossfade = preserveCrossfade;
             _pendingNavigatingHistory = _navigatingHistory;
+            _player.CancelPendingDecoderOpen();
 
             ShowPendingTrackText(file);
-            // Only a NEW target is worth warming. Re-queues of the same file would otherwise stack
-            // another background open on every pass — and a decoder open is a full-file decode for
-            // FLAC, so a handful of re-queues during a slow load was enough to swamp the thread pool.
-            if (!sameTarget)
-                WarmPendingDecoder(file.FilePath);
             RestartSkipSettleTimer();
         }
 
@@ -939,22 +983,6 @@ namespace AudioQualityChecker
             _skipSettleTimer.Start();
         }
 
-        /// <summary>
-        /// Pre-opens the burst target's decoder so the load that finally runs is nearly instant.
-        /// Gapless and crossfade have their own next-track machinery and never adopt through
-        /// Play(), so warming there would just hold a file handle for nothing.
-        /// </summary>
-        private void WarmPendingDecoder(string filePath)
-        {
-            if (string.IsNullOrEmpty(filePath)) return;
-            if (ThemeManager.GaplessEnabled || ThemeManager.Crossfade) return;
-
-            Task.Run(() =>
-            {
-                try { _player.PrepareNextDecoder(filePath); }
-                catch { /* cold open at the settle is the fallback */ }
-            });
-        }
 
         /// <summary>
         /// Cheap text-only feedback for a queued skip — no cover, palette, lyrics or waveform work.
@@ -965,7 +993,7 @@ namespace AudioQualityChecker
             _pendingPlaybackVisual = true;
 
             if (!string.IsNullOrEmpty(file.FilePath))
-                PlayerFileText.Text = IOPath.GetFileName(file.FilePath);
+                PlayerFileText.Text = file.IsCueVirtualTrack ? file.FileName : IOPath.GetFileName(file.FilePath);
 
             var displayTitle = file.Title
                 ?? (file.FileName != null ? IOPath.GetFileNameWithoutExtension(file.FileName) : null)
@@ -977,11 +1005,17 @@ namespace AudioQualityChecker
 
         /// <summary>
         /// Drops a queued burst target. Called whenever the user explicitly takes playback over
-        /// (Stop, double-clicking a row) so a stale settle timer can't override their choice.
+        /// (Stop, Clear All, or closing the window) so a stale load cannot restart playback.
         /// </summary>
         private void CancelPendingSkip()
         {
+            Interlocked.Increment(ref _loadGeneration);
+            _npColorGeneration++;
+            _playbackLoadCts?.Cancel();
+            _npPreloadCts?.Cancel();
+            _pendingPlaybackVisual = false;
             _skipSettleTimer?.Stop();
+            _pendingStartMeasurement = null;
             _pendingPlayRequest = null;
             try { _player.DisposePreparedDecoder(); } catch { }
         }
@@ -1004,7 +1038,8 @@ namespace AudioQualityChecker
 
             bool previous = _navigatingHistory;
             _navigatingHistory = navigatingHistory;
-            try { PlayFile(pending, manual, preserve); }
+            using var pendingMeasurement = new PlaybackStartupTrace.Scope(_pendingStartMeasurement);
+            try { StartPlaybackRequest(pending, _pendingPlayGeneration, manual, preserve); }
             finally { _navigatingHistory = previous; }
         }
 
@@ -1017,6 +1052,8 @@ namespace AudioQualityChecker
 
         private void ApplyPlaybackTrackUi(AudioFileInfo file, bool updateQueuePopup = false, bool deferHeavyUi = true)
         {
+            int requestGeneration = Volatile.Read(ref _loadGeneration);
+            Dispatcher.BeginInvoke(new Action(() => AudioDefectPlaybackReady(file, requestGeneration)));
             // Load finished and real playback state is now established — drop the optimistic
             // playing-state visual used to suppress the mid-skip icon flicker.
             _pendingPlaybackVisual = false;
@@ -1030,6 +1067,8 @@ namespace AudioQualityChecker
             _cachedPositionTime = DateTime.UtcNow;
             _isPlayingCached = _player.IsPlaying;
             _playbackStartTime = DateTime.UtcNow;
+            _playbackPausedTotal = TimeSpan.Zero;
+            _playbackPausedSince = null;
             _playbackTrack = file;
 
             // Update taskbar description
@@ -1060,14 +1099,21 @@ namespace AudioQualityChecker
             // That block runs at Background priority, which the per-frame lyric render loop can starve,
             // leaving the OS media session (and therefore Pano Scrobbler) stuck on the old track or
             // never populated at all. The heavy tag/cover read is offloaded inside the service.
-            _smtc?.UpdateNowPlayingFromTags(file.FilePath);
+            if (file.IsCueVirtualTrack)
+                _smtc?.UpdateNowPlayingFromTags(CueVirtualTracks.AudioPath(file), file.Artist, file.Title.Length > 0 ? file.Title : file.FileName);
+            else
+                _smtc?.UpdateNowPlayingFromTags(file.FilePath);
             _smtc?.UpdatePlaybackState(true, false);
 
             // Heavy UI rebuilds. Normally deferred so rapid manual skips feel instant. For
             // automatic transitions (gapless) the caller passes deferHeavyUi:false so the full
             // refresh runs synchronously and can't be starved by the render loop.
+            int visualGeneration = _npColorGeneration;
             var applyHeavyUi = new Action(() =>
             {
+                if (_mainWindowClosed || requestGeneration != Volatile.Read(ref _loadGeneration) || visualGeneration != _npColorGeneration
+                    || !string.Equals(_player.CurrentFile, file.FilePath, StringComparison.OrdinalIgnoreCase)) return;
+                PlaybackStartupTrace.Mark("visual-refresh-begin");
                 var heavyWatch = Stopwatch.StartNew();
                 DrawWaveformBackground();
 
@@ -1081,10 +1127,12 @@ namespace AudioQualityChecker
                 _lastScrobbleError = null; // fresh track — drop any stale failure from the last one
                 _scrobbler.OnTrackStarted(file, _player.TotalDuration.TotalSeconds);
                 UpdateScrobbleWidgetVisual();
+                _openQueueWindow?.RefreshUpNext();
 
                 ObserveUiTask(UpdateAlbumCoverAsync(file.FilePath, _npColorGeneration), nameof(UpdateAlbumCoverAsync));
                 ObserveUiTask(LoadMainCoverColors(file.FilePath), nameof(LoadMainCoverColors));
                 Debug.WriteLine($"[SkipPerf] heavy UI block (UI thread) {heavyWatch.ElapsedMilliseconds}ms");
+                PlaybackStartupTrace.Mark("visual-refresh-end");
             });
 
             // A newer skip is already queued, so this track is only a stepping stone in a burst —
@@ -1096,6 +1144,9 @@ namespace AudioQualityChecker
                 _pendingPlaybackVisual = true; // still mid-burst — don't let the icon flip backward
                 return;
             }
+
+            _visualizerStartupMeasurement = PlaybackStartupTrace.Current.Value;
+            ResetVisualizerForTrackChange();
 
             if (deferHeavyUi)
                 Dispatcher.BeginInvoke(applyHeavyUi, DispatcherPriority.Background);
@@ -1125,6 +1176,10 @@ namespace AudioQualityChecker
 
         private void ResetVisualizerForTrackChange()
         {
+            if (_visualizerResetGeneration == _npColorGeneration) return;
+            _visualizerResetGeneration = _npColorGeneration;
+            _lastVizRenderTime = TimeSpan.Zero;
+            PlaybackStartupTrace.Mark("visualizer-reset");
             Array.Clear(_vizSmoothed, 0, _vizSmoothed.Length);
             Array.Clear(_vizBarValues, 0, _vizBarValues.Length);
             // Drop the previous song's trailing samples so the new track's visualizer starts clean
@@ -1152,8 +1207,10 @@ namespace AudioQualityChecker
 
         private void FileGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
         {
-            if (FileGrid.SelectedItem is AudioFileInfo file)
-                PlayFile(file, isManualSkip: true);
+            if (e.ChangedButton != MouseButton.Left || e.OriginalSource is not DependencyObject source) return;
+            if (ItemsControl.ContainerFromElement(FileGrid, source) is not DataGridRow { Item: AudioFileInfo file }) return;
+            e.Handled = true;
+            PlayFile(file, isManualSkip: true);
         }
 
         /// <summary>
@@ -1163,7 +1220,7 @@ namespace AudioQualityChecker
         private void FileGrid_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
         {
             // Find the ScrollViewer inside the DataGrid
-            var scrollViewer = FindVisualChild<ScrollViewer>(FileGrid);
+            var scrollViewer = _fileGridScrollViewer ??= FindVisualChild<ScrollViewer>(FileGrid);
             if (scrollViewer == null) return;
 
             // Shift+scroll → horizontal scroll
@@ -1174,14 +1231,7 @@ namespace AudioQualityChecker
                 return;
             }
 
-            // Suppress small vertical scroll events that arrive during a touchpad horizontal swipe
-            // (touchpads often send both horizontal + tiny vertical deltas simultaneously)
-            if ((DateTime.UtcNow - _lastHorizontalScrollTime).TotalMilliseconds < 300 &&
-                Math.Abs(e.Delta) < 96)
-            {
-                RestoreFileGridVerticalOffsetDuringHorizontalGesture(scrollViewer);
-                e.Handled = true;
-            }
+            AcceptFileGridVerticalInput();
         }
 
         /// <summary>
@@ -1199,11 +1249,23 @@ namespace AudioQualityChecker
             return null;
         }
 
+        private void ApplySettingsNormalizationChange(bool previous)
+        {
+            bool enabled = ThemeManager.AudioNormalization;
+            if (enabled != previous && (_player.IsPlaying || _player.IsPaused))
+                _player.SetNormalization(enabled);
+        }
+
         private void PlayerTimer_Tick(object? sender, EventArgs e)
         {
+            if (_renderLoopsParked && _player.IsPlaying)
+                WakeParkedRenderLoops();
+
             // Cache position for smooth waveform interpolation
-            _cachedPositionSec = _player.CurrentPosition.TotalSeconds;
-            _cachedDurationSec = _player.TotalDuration.TotalSeconds;
+            var position = _player.CurrentPosition;
+            var duration = _player.TotalDuration;
+            _cachedPositionSec = position.TotalSeconds;
+            _cachedDurationSec = duration.TotalSeconds;
             _cachedPositionTime = DateTime.UtcNow;
             _isPlayingCached = _player.IsPlaying;
 
@@ -1217,7 +1279,7 @@ namespace AudioQualityChecker
                 UpdateWaveformProgress();
             }
 
-            UpdatePlayerTimeText();
+            UpdatePlayerTimeText(position, duration);
 
             // NOTE: no PlaybackSettingsSnapshot here. This tick fires every 50ms and building one
             // allocates a ThemeManagerSettings, the record, and a copy of the EQ gains array — 60
@@ -1225,7 +1287,7 @@ namespace AudioQualityChecker
             // branch below builds one only when it actually needs to hand it to the player.
 
             // Scrobble threshold check (Last.fm / Libre.fm / ListenBrainz)
-            _scrobbler.OnPositionUpdate(_player.CurrentPosition.TotalSeconds);
+            _scrobbler.OnPositionUpdate(_cachedPositionSec);
 
             // Push the live timeline to SMTC ~once a second. This is what makes Pano Scrobbler
             // (and the OS seek bar) see a moving position/duration — without it the session looks
@@ -1242,7 +1304,7 @@ namespace AudioQualityChecker
             {
                 var discordFile = FindPlayingFileCached();
                 _discord.UpdatePresence(discordFile?.Artist, discordFile?.Title, discordFile?.FileName,
-                    _player.TotalDuration, _player.CurrentPosition, false);
+                    duration, position, false);
             }
 
             // Gapless pre-buffer: prepare the next track when <5s remaining (earlier than the old
@@ -1263,20 +1325,36 @@ namespace AudioQualityChecker
                     // this the swarm of overlapping prepares keeps _gaplessNext nulled and the track
                     // switch loses the bookkeeping that updates CurrentFile / the UI.
                     _gaplessPrepInFlight = true;
+                    int queueIndex = FindPlayableQueueIndex(_queue);
+                    string nextPath = nextTrack.FilePath;
+                    Volatile.Write(ref _gaplessAdvance, new GaplessAdvance(Volatile.Read(ref _loadGeneration), nextPath,
+                        queueIndex >= 0 && ReferenceEquals(_queue[queueIndex], nextTrack) ? nextTrack : null));
                     var gaplessSettings = CreatePlaybackSettingsSnapshot();
                     _ = System.Threading.Tasks.Task.Run(() =>
                     {
-                        try { _player.PrepareGapless(nextTrack.FilePath, gaplessSettings.AudioNormalization, gaplessSettings); }
+                        try { _player.PrepareGapless(nextPath, gaplessSettings.AudioNormalization, gaplessSettings); }
                         catch { /* gapless prep failed — normal TrackFinished will handle it */ }
                         finally { _gaplessPrepInFlight = false; }
                     });
                 }
             }
 
-            // Early crossfade: start next track before current one ends so there is real overlap
+            UpdateEarlyCrossfade();
+        }
+
+        /// <summary>Starts the next track before the current one ends, so there is real overlap.</summary>
+        private void UpdateEarlyCrossfade()
+        {
             // Add 100ms safety buffer to avoid cutting off the end if the timer fires late
             double remaining = _cachedDurationSec - _cachedPositionSec;
             double crossfadeDuration = ThemeManager.CrossfadeDuration;
+            // Once the new track has outlasted the fade, it may start its own. Until then the flag keeps
+            // the outgoing track's ending from advancing the queue a second time.
+            if (_crossfadeEarlyTriggered && !_pendingPlaybackVisual && _pendingPlayRequest == null && _player.IsPlaying
+                && string.Equals(_player.CurrentFile, _crossfadeTargetPath, StringComparison.OrdinalIgnoreCase)
+                && _cachedPositionSec >= crossfadeDuration && remaining > crossfadeDuration + 0.1)
+                ClearEarlyCrossfade();
+
             if (ThemeManager.Crossfade && ThemeManager.AutoPlayNext
                 && _player.IsPlaying && !_player.IsGaplessActive
                 && !_crossfadeEarlyTriggered
@@ -1284,32 +1362,55 @@ namespace AudioQualityChecker
                 && remaining > 0.5 && remaining <= crossfadeDuration + 0.1)
             {
                 _crossfadeEarlyTriggered = true;
+                // Until a replacement is requested, this track's own ending still decides what comes next.
+                _crossfadeTargetPath = _player.CurrentFile;
+                // Loop One repeats when the track ends, so there is nothing to fade into unless a track is queued.
+                if (ThemeManager.LoopMode == LoopMode.One && FindPlayableQueueIndex(_queue) < 0) return;
                 AdvanceToNextTrack(isManualSkip: false, preserveCrossfadeGuard: true);
             }
         }
 
         private DateTime _playbackStartTime;
+        // Paused time is not listening time: Wrapped and the lifetime total used to count an
+        // hour-long pause as an hour of listening.
+        private TimeSpan _playbackPausedTotal;
+        private DateTime? _playbackPausedSince;
         private AudioFileInfo? _playbackTrack;
+        private DateTime _lastListeningTotalSaveUtc = DateTime.MinValue;
+        private static readonly TimeSpan ListeningTotalSaveInterval = TimeSpan.FromMinutes(5);
 
         private void RecordPlaybackStats()
         {
             if (_playbackTrack == null) return;
-            double elapsed = (DateTime.UtcNow - _playbackStartTime).TotalSeconds;
+            var now = DateTime.UtcNow;
+            var paused = _playbackPausedTotal + (_playbackPausedSince is { } pausedAt ? now - pausedAt : TimeSpan.Zero);
+            double elapsed = (now - _playbackStartTime - paused).TotalSeconds;
             if (elapsed > 0.5)
             {
                 LocalStatsCollector.RecordTrackPlayed(_playbackTrack, elapsed);
                 ThemeManager.TotalListeningSecondsLifetime += elapsed;
-                // Persist off the hot path: a track transition must not block on a full
-                // options-file write. SavePlayOptions is lock-guarded so this is race-safe.
-                _ = System.Threading.Tasks.Task.Run(() => ThemeManager.SavePlayOptions());
+                // The lifetime total alone is not worth rewriting options.txt on every track or
+                // skip. Save it at most every 5 minutes; the exit flush writes the remainder.
+                if (DateTime.UtcNow - _lastListeningTotalSaveUtc >= ListeningTotalSaveInterval)
+                {
+                    _lastListeningTotalSaveUtc = DateTime.UtcNow;
+                    ThemeManager.SavePlayOptionsDebounced();
+                }
+                else
+                {
+                    ThemeManager.MarkPlayOptionsDirty();
+                }
             }
             _playbackTrack = null;
         }
 
         private void Player_PlaybackStopped(object? sender, EventArgs e)
         {
+            int generation = Volatile.Read(ref _loadGeneration);
             Dispatcher.InvokeAsync(() =>
             {
+                if (_mainWindowClosed || generation != Volatile.Read(ref _loadGeneration)) return;
+                if (_pendingPlaybackVisual && (Volatile.Read(ref _playFileBusy) != 0 || _pendingPlayRequest != null)) return;
                 // Guard against spurious stop events while audio is still playing
                 if (_player.IsPlaying)
                 {
@@ -1326,6 +1427,7 @@ namespace AudioQualityChecker
                     return;
                 }
                 _playerTimer.Stop();
+                _smtc?.UpdatePlaybackState(false, false);
                 UpdatePlayerUI();
                 if (!ThemeManager.MainColorMatchEnabled)
                     RestoreMainColorMatch();
@@ -1335,8 +1437,10 @@ namespace AudioQualityChecker
 
         private void Player_TrackFinished(object? sender, EventArgs e)
         {
+            int finishedGeneration = Volatile.Read(ref _loadGeneration);
             Dispatcher.InvokeAsync(() =>
             {
+                if (finishedGeneration != Volatile.Read(ref _loadGeneration) || _mainWindowClosed) return;
                 RecordPlaybackStats();
 
                 // Debounce: prevent double-fire from NAudio race conditions
@@ -1346,23 +1450,22 @@ namespace AudioQualityChecker
                 // If gapless handled the transition, don't also do a normal play
                 if (_player.IsGaplessActive && _player.IsPlaying) return;
 
-                // If early crossfade already advanced to the next track, suppress double-advance
-                if (_crossfadeEarlyTriggered && _player.IsPlaying)
+                // An early transition owns EOF while the outgoing track finishes and while its
+                // replacement plays. Only the replacement's own EOF may advance the queue again.
+                if (_crossfadeEarlyTriggered)
                 {
-                    _crossfadeEarlyTriggered = false;
-                    return;
+                    if (_player.IsPlaying || !string.Equals(_player.CurrentFile, _crossfadeTargetPath,
+                        StringComparison.OrdinalIgnoreCase)) return;
+                    ClearEarlyCrossfade();
                 }
-                _crossfadeEarlyTriggered = false;
+                else ClearEarlyCrossfade();
 
                 if (!ThemeManager.AutoPlayNext) return;
 
                 // If queue has items, play from queue first. Skip past corrupt entries
                 // instead of abandoning the queue when the head item is bad.
-                while (_queue.Count > 0)
+                if (ConsumePlayableQueueHead(_queue) is { } nextFile)
                 {
-                    var nextFile = _queue[0];
-                    _queue.RemoveAt(0);
-                    if (nextFile.Status == AudioStatus.Corrupt) continue;
                     FileGrid.SelectedItem = nextFile;
                     FileGrid.ScrollIntoView(nextFile);
                     PlayFile(nextFile);
@@ -1413,29 +1516,7 @@ namespace AudioQualityChecker
                     currentIdx = items.FindIndex(f => string.Equals(f.FilePath, currentPath, StringComparison.OrdinalIgnoreCase));
                 }
 
-                int nextIdx = currentIdx + 1;
-                // Walk forward (with optional wrap) past corrupt entries so a single bad file
-                // doesn't halt automatic advance. Bound the search to one full pass through
-                // the list to avoid an infinite loop when every track is corrupt.
-                AudioFileInfo? nextInList = null;
-                int scanned = 0;
-                bool loopAll = ThemeManager.LoopMode == LoopMode.All;
-                while (scanned < items.Count)
-                {
-                    if (nextIdx >= items.Count)
-                    {
-                        if (loopAll) nextIdx = 0;
-                        else return; // end of list, no looping
-                    }
-                    var candidate = items[nextIdx];
-                    if (candidate.Status != AudioStatus.Corrupt)
-                    {
-                        nextInList = candidate;
-                        break;
-                    }
-                    nextIdx++;
-                    scanned++;
-                }
+                var nextInList = FindNextSequentialTrack(items, currentIdx, wrap: ThemeManager.LoopMode == LoopMode.All);
                 if (nextInList == null) return;
 
                 FileGrid.SelectedItem = nextInList;
@@ -1471,19 +1552,18 @@ namespace AudioQualityChecker
                 BtnPlayPause.ToolTip = label;
             }
 
-            PlayerFileText.Text = _player.CurrentFile != null
-                ? IOPath.GetFileName(_player.CurrentFile)
-                : "";
+            PlayerFileText.Text = _player.CurrentFile == null ? ""
+                : _playbackTrack is { IsCueVirtualTrack: true } cueTrack && string.Equals(cueTrack.FilePath, _player.CurrentFile, StringComparison.OrdinalIgnoreCase)
+                    ? cueTrack.FileName
+                    : IOPath.GetFileName(_player.CurrentFile);
 
             UpdatePlayerTimeText();
         }
 
-        private void UpdatePlayerTimeText()
-        {
-            var cur = _player.CurrentPosition;
-            var tot = _player.TotalDuration;
-            PlayerTimeText.Text = $"{FormatTime(cur)} / {FormatTime(tot)}";
-        }
+        private void UpdatePlayerTimeText() => UpdatePlayerTimeText(_player.CurrentPosition, _player.TotalDuration);
+
+        private void UpdatePlayerTimeText(TimeSpan position, TimeSpan duration)
+            => PlayerTimeText.Text = $"{FormatTime(position)} / {FormatTime(duration)}";
 
         private static string FormatTime(TimeSpan ts)
         {
@@ -1494,38 +1574,65 @@ namespace AudioQualityChecker
 
         // ─── Gapless Playback ───
 
+        private bool _npQueuePreviewRefreshPending;
+
+        private void Queue_PreparationChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        {
+            try { _player.DisposePreparedDecoder(); } catch { }
+            _player.CancelPreparedGapless();
+            // Keep the handoff until its dispatcher callback consumes the adopted queue entry.
+            if (!_npVisible || _npQueuePreviewRefreshPending) return;
+            _npQueuePreviewRefreshPending = true;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _npQueuePreviewRefreshPending = false;
+                if (!_mainWindowClosed && _npVisible) NpUpdateNextTrackPreview();
+            }), DispatcherPriority.Background);
+        }
+
+        private sealed record GaplessAdvance(int Generation, string Path, AudioFileInfo? QueuedTrack);
+        private GaplessAdvance? _gaplessAdvance;
+
         /// <summary>
         /// Determines the next track that gapless should pre-buffer, using the same
         /// logic as Player_TrackFinished (queue → shuffle → sequential).
         /// </summary>
         private AudioFileInfo? GetNextTrackForGapless()
         {
-            return GetUpcomingTracks(1).FirstOrDefault();
+            var next = GetUpcomingTracks(1).FirstOrDefault();
+            return next != null && (string.IsNullOrEmpty(next.ImportedReportPath)
+                || ReportImportService.CanReadAudio(next, _reportAudioAccess)) ? next : null;
         }
 
         private void Player_GaplessTrackChanged(object? sender, EventArgs e)
         {
+            int generation = Volatile.Read(ref _loadGeneration);
+            string? switchedPath = _player.CurrentFile;
+            var prepared = Volatile.Read(ref _gaplessAdvance);
             AudioQualityChecker.Services.GaplessTrace.Log("Player_GaplessTrackChanged: handler entered, queuing UI update");
             Dispatcher.InvokeAsync(() =>
             {
+                if (_mainWindowClosed || generation != Volatile.Read(ref _loadGeneration)
+                    || !string.Equals(switchedPath, _player.CurrentFile, StringComparison.OrdinalIgnoreCase)) return;
                 _lastTrackFinishedTime = DateTime.UtcNow; // prevent TrackFinished from double-firing
 
-                // Dequeue if the gapless track came from the queue
-                if (_queue.Count > 0)
+                AudioFileInfo? queuedTrack = null;
+                if (prepared is { QueuedTrack: { } expected } && prepared.Generation == generation
+                    && string.Equals(prepared.Path, switchedPath, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(expected.FilePath, switchedPath, StringComparison.OrdinalIgnoreCase))
                 {
-                    var expected = _queue[0];
-                    if (string.Equals(expected.FilePath, _player.CurrentFile, StringComparison.OrdinalIgnoreCase))
-                        _queue.RemoveAt(0);
+                    queuedTrack = ConsumePreparedQueueTrack(_queue, expected);
                 }
 
                 // Find the new file in the grid and update UI
-                var newFile = _files.FirstOrDefault(f =>
+                var newFile = queuedTrack ?? _files.FirstOrDefault(f =>
                     string.Equals(f.FilePath, _player.CurrentFile, StringComparison.OrdinalIgnoreCase));
                 AudioQualityChecker.Services.GaplessTrace.Log(
                     $"Player_GaplessTrackChanged: UI update running; CurrentFile={AudioQualityChecker.Services.GaplessTrace.Name(_player.CurrentFile)}; matchInFiles={(newFile != null)}; filesCount={_files.Count}");
                 if (newFile != null)
                 {
                     _npColorGeneration++;
+                    BeginTrackArtworkWork();
                     NpAdvanceBackgroundAnimationOnSongChange();
                     FileGrid.SelectedItem = newFile;
                     FileGrid.ScrollIntoView(newFile);

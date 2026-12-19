@@ -139,6 +139,8 @@ namespace AudioQualityChecker
                 result = result with { Lines = normalizedLines };
             }
 
+            if (!_npCurrentLyrics.Lines.Select(l => l.Text).SequenceEqual(result.Lines.Select(l => l.Text)))
+                _npTranslatedLines = null;
             _npCurrentLyrics = result;
             _npCurrentLyricIndex = -1;
             NpBuildLyricLines();
@@ -178,6 +180,29 @@ namespace AudioQualityChecker
                 await Dispatcher.InvokeAsync(SyncLoadedLyrics, DispatcherPriority.ContextIdle);
             }
         }
+
+        /// <summary>Shows lyrics the user chose, dropping any lookup or translation still running for the old ones.</summary>
+        private void NpApplyLyrics(LyricsResult lyrics)
+        {
+            NpCancelLyricsWork(invalidateVersion: true);
+            _npTranslatedLines = null;
+            _npCurrentLyrics = lyrics;
+            _npCurrentLyricIndex = -1;
+            NpBuildLyricLines();
+            NpResyncLyricsAfterRebuild();
+            NpUpdateSaveLyricsButton();
+        }
+
+        /// <summary>Applies lyrics chosen for <paramref name="filePath"/>, unless another song has started since.</summary>
+        private bool NpApplyLyricsFor(string filePath, LyricsResult lyrics)
+        {
+            if (!lyrics.HasLyrics || !NpIsCurrentSong(filePath)) return false;
+            NpApplyLyrics(lyrics);
+            return true;
+        }
+
+        private bool NpIsCurrentSong(string? filePath) =>
+            string.Equals(_player.CurrentFile, filePath, StringComparison.OrdinalIgnoreCase);
 
         private void NpShowLyricStatus(string message, bool restoreLyrics = true)
         {
@@ -223,6 +248,7 @@ namespace AudioQualityChecker
             NpLyricsPanel.Children.Clear();
             _npLyricTextBlocks.Clear();
             _npLyricEffectsCleared = false; // fresh lines need their focus effects (re)applied
+            _npLastLyricEffects = null;
 
             if (!_npCurrentLyrics.HasLyrics)
             {
@@ -253,11 +279,11 @@ namespace AudioQualityChecker
                     TextWrapping = TextWrapping.Wrap,
                     TextAlignment = TextAlignment.Left,
                     Margin = new Thickness(0, 6, 0, _npTranslateEnabled && _npTranslatedLines != null ? 0 : 6),
-                    FontSize = _npLyricsSize > 0 ? _npLyricsSize : (WindowState == WindowState.Maximized ? 22 : 18),
+                    FontSize = _npLyricsSize > 0 ? _npLyricsSize : NpCurrentAutoSizes().Lyrics,
                     FontFamily = new FontFamily("Segoe UI"),
                     Cursor = _npCurrentLyrics.IsTimed ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow,
                     Foreground = new SolidColorBrush(
-                        System.Windows.Media.Color.FromArgb(85, 255, 255, 255))
+                        NpLyricColor(85))
                 };
 
                 // Karaoke mode: build word-by-word Runs; otherwise plain text.
@@ -266,17 +292,12 @@ namespace AudioQualityChecker
                 // falling back to line-duration guessing.
                 if (_npKaraokeEnabled && _npCurrentLyrics.IsTimed)
                 {
-                    IEnumerable<string> displayWords = line.Words is { Count: > 0 }
-                        ? line.Words.Select(w => w.Text).Where(w => !string.IsNullOrWhiteSpace(w))
-                        : System.Text.RegularExpressions.Regex.Split(line.Text, @"\s+|[,.\-—!?;:\(\)\[\]""]+")
-                            .Where(w => !string.IsNullOrEmpty(w));
-
-                    foreach (var word in displayWords)
+                    foreach (var fragment in line.DisplayFragments)
                     {
-                        var run = new System.Windows.Documents.Run(word.Trim() + " ")
+                        var run = new System.Windows.Documents.Run(fragment)
                         {
                             Foreground = new SolidColorBrush(
-                                System.Windows.Media.Color.FromArgb(85, 255, 255, 255))
+                                NpLyricColor(85))
                         };
                         tb.Inlines.Add(run);
                     }
@@ -291,7 +312,9 @@ namespace AudioQualityChecker
                 {
                     int lineIndex = i;
                     var capturedLyrics = _npCurrentLyrics; // capture for closure safety
-                    tb.MouseLeftButtonDown += (s, e) =>
+                    tb.Focusable = true;
+                    System.Windows.Automation.AutomationProperties.SetName(tb, "Seek to lyric: " + line.Text);
+                    void SeekToLine()
                     {
                         try
                         {
@@ -316,10 +339,6 @@ namespace AudioQualityChecker
                             if (SeekSlider?.Maximum > 0)
                                 SeekSlider.Value = seekTime.TotalSeconds / _player.TotalDuration.TotalSeconds * SeekSlider.Maximum;
 
-                            // Resume playback if paused
-                            if (!_player.IsPlaying && _player.IsPaused)
-                                _player.Resume();
-
                             // Force immediate lyric highlight update
                             _npCurrentLyricIndex = -1;
                             try
@@ -343,14 +362,18 @@ namespace AudioQualityChecker
                         {
                             System.Diagnostics.Debug.WriteLine($"Lyric seek error: {ex.Message}");
                         }
+                    }
+                    tb.MouseLeftButtonDown += (_, e) => { tb.Focus(); SeekToLine(); e.Handled = true; };
+                    tb.KeyDown += (_, e) =>
+                    {
+                        if (e.Key == System.Windows.Input.Key.Enter) { SeekToLine(); e.Handled = true; }
                     };
-
                 }
 
                 tb.ContextMenu = NpCreateLyricLineContextMenu(includeSaveLyrics: _npCurrentLyrics.IsTimed);
 
                 _npLyricTextBlocks.Add(tb);
-                NpLyricsPanel.Children.Add(tb);
+                NpLyricsPanel.Children.Add(new Border { Child = tb });
 
                 // Show translation below the original line
                 if (_npTranslateEnabled && _npTranslatedLines != null && i < _npTranslatedLines.Count)
@@ -369,10 +392,10 @@ namespace AudioQualityChecker
                             FontStyle = FontStyles.Italic,
                             FontFamily = new FontFamily("Segoe UI"),
                             Foreground = new SolidColorBrush(
-                                System.Windows.Media.Color.FromArgb(140, 255, 255, 255)),
-                            Tag = "translation" // mark for styling
+                                NpLyricColor(140)),
+                            Tag = i // pair the translation with its timed original
                         };
-                        NpLyricsPanel.Children.Add(transTb);
+                        NpLyricsPanel.Children.Add(new Border { Child = transTb });
                     }
                 }
             }
@@ -380,7 +403,7 @@ namespace AudioQualityChecker
             NpLyricsPanel.Children.Add(new Border { Height = 200 });
 
             // If translate was just enabled, kick off translation
-            if (_npTranslateEnabled && _npTranslatedLines == null && !_npTranslationInProgress)
+            if (_npTranslateEnabled && _npTranslatedLines == null && !ReferenceEquals(_npTranslatingLyrics, _npCurrentLyrics))
                 NpTranslateLyricsAsync().Observe(nameof(NpTranslateLyricsAsync));
 
             NpApplyFocusedLyricsEffects();
@@ -452,9 +475,8 @@ namespace AudioQualityChecker
             if (!lyrics.IsTimed || _npLyricTextBlocks.Count == 0) return;
             if (_npLyricTextBlocks.Count != lyrics.Lines.Count) return; // out of sync, skip
 
-            // Use custom lyrics size if set, otherwise window-state default
-            bool fs = WindowState == WindowState.Maximized;
-            double baseLyricSize = _npLyricsSize > 0 ? _npLyricsSize : (fs ? 22 : 18);
+            // Use custom lyrics size if set, otherwise the size for the current window
+            double baseLyricSize = _npLyricsSize > 0 ? _npLyricsSize : NpCurrentAutoSizes().Lyrics;
 
             // Add 200 ms lookahead to compensate for NAudio audio-buffer lag —
             // the reported position trails actual playback by one buffer length (~50–200 ms).
@@ -483,7 +505,10 @@ namespace AudioQualityChecker
             }
 
             if (!lineChanged)
+            {
+                NpApplyFocusedLyricsEffects();
                 return;
+            }
 
             int oldIdx = _npCurrentLyricIndex;
             _npCurrentLyricIndex = newIdx;
@@ -531,8 +556,8 @@ namespace AudioQualityChecker
                     }
                     else
                     {
-                        var activeBrush = NpEnsureMutableForeground(tb, Colors.White);
-                        NpApplyBrushColor(activeBrush, Colors.White, duration, ease);
+                        var activeBrush = NpEnsureMutableForeground(tb, NpLyricColor(255));
+                        NpApplyBrushColor(activeBrush, NpLyricColor(255), duration, ease);
                     }
                 }
                 else
@@ -556,7 +581,7 @@ namespace AudioQualityChecker
                     }
                     else
                     {
-                        var brush = NpEnsureMutableForeground(tb, Colors.White);
+                        var brush = NpEnsureMutableForeground(tb, NpLyricColor(255));
                         NpApplyBrushColor(brush, targetColor, duration, ease);
                     }
 
@@ -677,18 +702,18 @@ namespace AudioQualityChecker
             // Blur: inactive lines are white (distinguished by the blur/opacity effect instead).
             // Uniform: all lines share the same near-white colour (active distinguished by size only).
             if ((NpBlurMode || NpUniformMode) && activeIndex >= 0)
-                return Colors.White;
+                return NpLyricColor(255);
 
             // Standard: past lines dimmer, upcoming lines slightly brighter.
             return lineIndex < activeIndex
-                ? System.Windows.Media.Color.FromArgb(68, 255, 255, 255)
-                : System.Windows.Media.Color.FromArgb(85, 255, 255, 255);
+                ? NpLyricColor(68)
+                : NpLyricColor(85);
         }
 
         private double NpGetFocusedLyricOpacity(int lineIndex)
         {
-            if (!NpBlurMode || _npCurrentLyricIndex < 0)
-                return 1.0;
+            if (!NpBlurMode) return 1.0;
+            if (_npCurrentLyricIndex < 0) return 0.35;
 
             int distance = Math.Abs(lineIndex - _npCurrentLyricIndex);
             if (distance == 0)
@@ -812,7 +837,8 @@ namespace AudioQualityChecker
                     byte a = (byte)(90 + (255 - 90) * factor);
                     byte rgb = (byte)(180 + (255 - 180) * factor);
                     var targetColor = System.Windows.Media.Color.FromArgb(a, 255, rgb, rgb);
-                    if (factor >= 0.85) targetColor = Colors.White;
+                    if (factor >= 0.85) targetColor = NpLyricColor(255);
+                    if (NpIsLightTheme) targetColor = NpLyricColor((byte)(85 + 170 * factor));
 
                     var brush = NpEnsureMutableRunForeground(runs[w], targetColor);
                     NpApplyBrushColor(brush, targetColor, dur, ease);
@@ -852,7 +878,8 @@ namespace AudioQualityChecker
                 byte a = (byte)(90 + (255 - 90) * factor);
                 byte rgb = (byte)(180 + (255 - 180) * factor);
                 var targetColor = System.Windows.Media.Color.FromArgb(a, 255, rgb, rgb);
-                if (factor >= 0.85) targetColor = Colors.White;
+                if (factor >= 0.85) targetColor = NpLyricColor(255);
+                if (NpIsLightTheme) targetColor = NpLyricColor((byte)(85 + 170 * factor));
 
                 var brush = NpEnsureMutableRunForeground(runs[w], targetColor);
                 NpApplyBrushColor(brush, targetColor, dur, ease);
@@ -951,13 +978,7 @@ namespace AudioQualityChecker
 
         private void NpFocusedLyrics_Click(object sender, RoutedEventArgs e)
         {
-            // The button opens a small picker of the lyric display modes (Standard / Blur).
-            var menu = new ContextMenu();
-            menu.SetResourceReference(System.Windows.FrameworkElement.StyleProperty, typeof(ContextMenu));
-            NpAddLyricModeItems(menu);
-            menu.PlacementTarget = NpFocusedLyricsBtn;
-            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
-            menu.IsOpen = true;
+            NpSetLyricMode(NpBlurMode ? NpLyricDisplayMode.Standard : NpLyricDisplayMode.Blur);
         }
 
         private void NpSetLyricMode(NpLyricDisplayMode mode)
@@ -981,6 +1002,7 @@ namespace AudioQualityChecker
         }
 
         private bool _npLyricEffectsCleared;
+        private (bool Active, int Index, double Radius)? _npLastLyricEffects;
 
         private void NpApplyFocusedLyricsEffects()
         {
@@ -991,6 +1013,10 @@ namespace AudioQualityChecker
                                        && IsNowPlayingUiActive()
                                        && _npCurrentLyrics.IsTimed;
 
+            var state = (focusedLyricsActive, _npCurrentLyricIndex, _npFocusedLyricsBlurRadius);
+            if (_npLastLyricEffects == state) return;
+            _npLastLyricEffects = state;
+
             if (!focusedLyricsActive)
             {
                 // Nothing to blur/dim. Clear effects, opacity and scale once, then skip on every
@@ -998,9 +1024,9 @@ namespace AudioQualityChecker
                 // on each change was a needless animation storm.
                 if (_npLyricEffectsCleared)
                     return;
-                foreach (var tb in _npLyricTextBlocks)
+                foreach (var tb in _npLyricTextBlocks.Concat(NpLyricTranslationLines()))
                 {
-                    tb.Effect = null;
+                    NpSetLyricBlur(tb, null);
                     NpApplyLyricOpacity(tb, 1.0);
                     NpApplyLyricScale(tb, 1.0, TimeSpan.Zero, null);
                 }
@@ -1015,23 +1041,55 @@ namespace AudioQualityChecker
             for (int i = 0; i < _npLyricTextBlocks.Count; i++)
             {
                 var tb = _npLyricTextBlocks[i];
-                bool inactiveFocusedLine = _npCurrentLyricIndex >= 0 && i != _npCurrentLyricIndex;
-                tb.Effect = shouldBlurInactive && inactiveFocusedLine ? inactiveBlur : null;
+                bool inactiveFocusedLine = i != _npCurrentLyricIndex;
+                NpSetLyricBlur(tb, shouldBlurInactive && inactiveFocusedLine ? inactiveBlur : null);
                 NpApplyLyricOpacity(tb, inactiveFocusedLine ? NpGetFocusedLyricOpacity(i) : 1.0);
             }
+            foreach (var translation in NpLyricTranslationLines())
+            {
+                int index = (int)translation.Tag;
+                bool inactive = index != _npCurrentLyricIndex;
+                NpSetLyricBlur(translation, shouldBlurInactive && inactive ? inactiveBlur : null);
+                NpApplyLyricOpacity(translation, inactive ? NpGetFocusedLyricOpacity(index) : 1.0);
+            }
+        }
+
+        private IEnumerable<TextBlock> NpLyricTranslationLines() =>
+            NpLyricsPanel.Children.OfType<Border>().Select(host => host.Child).OfType<TextBlock>().Where(line => line.Tag is int);
+
+        // A blurred line only re-renders when its own text or colour changes, so anything else
+        // animating behind it no longer re-runs its blur. Each line has a host Border because WPF
+        // applies an element's own Effect on top of its own cache. The sharp active line stays
+        // uncached, which keeps its text rendered directly at full quality. No pixel snapping: lines
+        // scroll, and snapped lines would step against the smoothly moving active line.
+        private static readonly BitmapCache NpBlurredLyricCache = CreateBlurredLyricCache();
+
+        private static BitmapCache CreateBlurredLyricCache()
+        {
+            var cache = new BitmapCache();
+            cache.Freeze();
+            return cache;
+        }
+
+        private static void NpSetLyricBlur(TextBlock line, System.Windows.Media.Effects.Effect? blur)
+        {
+            line.Effect = blur;
+            if (line.Parent is Border host)
+                host.CacheMode = blur != null ? NpBlurredLyricCache : null;
         }
 
         private static void NpApplyLyricOpacity(TextBlock textBlock, double targetOpacity)
         {
-            if (!AnimationPolicy.IsMotionAllowed(AnimationArea.Lyrics))
-            {
-                textBlock.BeginAnimation(UIElement.OpacityProperty, null);
-                textBlock.Opacity = targetOpacity;
+            if ((double)textBlock.GetAnimationBaseValue(UIElement.OpacityProperty) == targetOpacity)
                 return;
-            }
+            double previous = textBlock.Opacity;
+            textBlock.BeginAnimation(UIElement.OpacityProperty, null);
+            textBlock.Opacity = targetOpacity;
+            if (!AnimationPolicy.IsMotionAllowed(AnimationArea.Lyrics))
+                return;
 
             textBlock.BeginAnimation(UIElement.OpacityProperty,
-                new DoubleAnimation(targetOpacity, TimeSpan.FromMilliseconds(180))
+                new DoubleAnimation(previous, targetOpacity, TimeSpan.FromMilliseconds(180))
                 {
                     EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
                 });
@@ -1039,9 +1097,11 @@ namespace AudioQualityChecker
 
         private void NpClearFocusedLyricsEffects()
         {
-            foreach (var tb in _npLyricTextBlocks)
+            _npLastLyricEffects = null;
+            _npLyricEffectsCleared = false;
+            foreach (var tb in _npLyricTextBlocks.Concat(NpLyricTranslationLines()))
             {
-                tb.Effect = null;
+                NpSetLyricBlur(tb, null);
                 tb.BeginAnimation(UIElement.OpacityProperty, null);
                 tb.Opacity = 1.0;
                 NpApplyLyricScale(tb, 1.0, TimeSpan.Zero, null);
@@ -1108,6 +1168,7 @@ namespace AudioQualityChecker
         {
             ApplyAnimationsEnabledState();
             ApplyVisualizerPerformancePolicy();
+            RenderPlaybarAnim();
         }
 
         private void NpResyncLyricsAfterRebuild()
@@ -1144,88 +1205,70 @@ namespace AudioQualityChecker
             }, DispatcherPriority.ContextIdle);
         }
 
-        private void NpTranslateSettings_Click(object sender, RoutedEventArgs e)
-        {
-            // Toggle popup
-            if (NpTranslatePopup.IsOpen)
-            {
-                NpTranslatePopup.IsOpen = false;
-                return;
-            }
+        private void NpTranslateSettings_Click(object sender, RoutedEventArgs e) => NpRevealControl("translateset");
 
+        private void NpPrepareTranslateSettings()
+        {
             // Populate combos if empty
             if (NpTranslateFromCombo.Items.Count == 0)
             {
                 NpTranslateFromCombo.Items.Add(new ComboBoxItem { Content = "Auto-detect", Tag = "auto" });
                 foreach (var kv in TranslateService.LanguageNames)
                     NpTranslateFromCombo.Items.Add(new ComboBoxItem { Content = kv.Value, Tag = kv.Key });
-                NpTranslateFromCombo.SelectedIndex = 0;
             }
             if (NpTranslateToCombo.Items.Count == 0)
             {
                 foreach (var kv in TranslateService.LanguageNames)
                     NpTranslateToCombo.Items.Add(new ComboBoxItem { Content = kv.Value, Tag = kv.Key });
-                // Default: English
-                for (int i = 0; i < NpTranslateToCombo.Items.Count; i++)
-                {
-                    if (NpTranslateToCombo.Items[i] is ComboBoxItem ci && ci.Tag is string t && t == "en")
-                    { NpTranslateToCombo.SelectedIndex = i; break; }
-                }
-                if (NpTranslateToCombo.SelectedIndex < 0)
-                    NpTranslateToCombo.SelectedIndex = 0;
             }
-            NpTranslatePopup.IsOpen = true;
+            static object? Language(ComboBox combo, string code) =>
+                combo.Items.OfType<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, code));
+            NpTranslateFromCombo.SelectedItem = Language(NpTranslateFromCombo, _npTranslateFrom) ?? NpTranslateFromCombo.Items[0];
+            NpTranslateToCombo.SelectedItem = Language(NpTranslateToCombo, _npTranslateTo) ?? Language(NpTranslateToCombo, "en");
         }
 
         private void NpTranslateFrom_Changed(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
         {
-            if (NpTranslateFromCombo.SelectedItem is ComboBoxItem item && item.Tag is string lang)
+            if (NpTranslateFromCombo.SelectedItem is not ComboBoxItem { Tag: string lang } || lang == _npTranslateFrom) return;
+            _npTranslateFrom = lang;
+            NpRestartTranslation();
+        }
+
+        private void NpRestartTranslation()
+        {
+            NpSavePreferences();
+            if (!_npTranslateEnabled) return;
+            if (ThemeManager.OfflineModeEnabled)
             {
-                _npTranslateFrom = lang;
-                if (_npTranslateEnabled)
-                {
-                    if (ThemeManager.OfflineModeEnabled)
-                    {
-                        ShowOfflineNotice("Lyric translation");
-                        return;
-                    }
-                    _npTranslatedLines = null;
-                    NpTranslateLyricsAsync().Observe(nameof(NpTranslateLyricsAsync));
-                }
+                ShowOfflineNotice("Lyric translation");
+                return;
             }
+            _npTranslatedLines = null;
+            NpTranslateLyricsAsync().Observe(nameof(NpTranslateLyricsAsync));
         }
 
         private void NpTranslateTo_Changed(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
         {
-            if (NpTranslateToCombo.SelectedItem is ComboBoxItem item && item.Tag is string lang)
-            {
-                _npTranslateTo = lang;
-                if (_npTranslateEnabled)
-                {
-                    if (ThemeManager.OfflineModeEnabled)
-                    {
-                        ShowOfflineNotice("Lyric translation");
-                        return;
-                    }
-                    _npTranslatedLines = null;
-                    NpTranslateLyricsAsync().Observe(nameof(NpTranslateLyricsAsync));
-                }
-            }
+            if (NpTranslateToCombo.SelectedItem is not ComboBoxItem { Tag: string lang } || lang == _npTranslateTo) return;
+            _npTranslateTo = lang;
+            NpRestartTranslation();
         }
 
         private async Task NpTranslateLyricsAsync()
         {
-            if (_npTranslationInProgress)
-                return;
+            if (ThemeManager.OfflineModeEnabled) return;
 
             var lyrics = _npCurrentLyrics; // capture reference before async work
             if (!lyrics.HasLyrics) return;
-            int version = _npLyricsVersion; // snapshot to detect track change
+            int request = ++_npTranslationRequest;
+            string toLang = _npTranslateTo;
+            // Only the newest request may finish, and only while the lyrics it was made for are showing.
+            bool IsCurrent() => request == _npTranslationRequest && _npTranslateEnabled && ReferenceEquals(lyrics, _npCurrentLyrics);
 
             var lines = lyrics.Lines.Select(l => l.Text).ToList();
             if (lines.Count == 0) return;
 
-            _npTranslationInProgress = true;
+            _npTranslatingLyrics = lyrics;
             try
             {
                 // Detect source language if set to auto
@@ -1242,10 +1285,10 @@ namespace AudioQualityChecker
                         fromLang = "en"; // fallback
                 }
 
-                if (version != _npLyricsVersion) return; // track changed during await
+                if (!IsCurrent()) return;
 
                 // Don't translate if source == target
-                if (string.Equals(fromLang, _npTranslateTo, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(fromLang, toLang, StringComparison.OrdinalIgnoreCase))
                 {
                     _npTranslatedLines = null;
                     NpBuildLyricLines();
@@ -1253,22 +1296,18 @@ namespace AudioQualityChecker
                     return;
                 }
 
-                try
-                {
-                    _npTranslatedLines = await TranslateService.TranslateLinesAsync(lines, fromLang, _npTranslateTo);
-                }
-                catch
-                {
-                    _npTranslatedLines = null;
-                }
+                List<string>? translated;
+                try { translated = await _npTranslateLines(lines, fromLang, toLang); }
+                catch { translated = null; }
 
-                if (version != _npLyricsVersion) return; // track changed during await
+                if (!IsCurrent()) return;
+                _npTranslatedLines = translated;
                 NpBuildLyricLines();
                 NpResyncLyricsAfterRebuild();
             }
             finally
             {
-                _npTranslationInProgress = false;
+                if (request == _npTranslationRequest) _npTranslatingLyrics = null;
             }
         }
 
@@ -1344,14 +1383,7 @@ namespace AudioQualityChecker
             if (lrcFile == null) return;
 
             var result = LyricService.LoadFromLrcFile(lrcFile);
-            if (result.HasLyrics)
-            {
-                _npCurrentLyrics = result;
-                _npCurrentLyricIndex = -1;
-                NpBuildLyricLines();
-                NpResyncLyricsAfterRebuild();
-                NpUpdateSaveLyricsButton();
-            }
+            if (result.HasLyrics) NpApplyLyrics(result);
         }
 
         // ─── NP Load LRC File (file picker) ───
@@ -1363,18 +1395,15 @@ namespace AudioQualityChecker
                 Filter = "LRC files (*.lrc)|*.lrc|All files (*.*)|*.*",
                 Title = "Select LRC lyrics file"
             };
-            if (dlg.ShowDialog() == true)
+            string? song = _player.CurrentFile;
+            if (dlg.ShowDialog() != true) return;
+            if (!NpIsCurrentSong(song))
             {
-                var result = LyricService.LoadFromLrcFile(dlg.FileName);
-                if (result.HasLyrics)
-                {
-                    _npCurrentLyrics = result;
-                    _npCurrentLyricIndex = -1;
-                    NpBuildLyricLines();
-                    NpResyncLyricsAfterRebuild();
-                    NpUpdateSaveLyricsButton();
-                }
+                NpShowLyricStatus("The song changed while you were choosing a file.", restoreLyrics: true);
+                return;
             }
+            var result = LyricService.LoadFromLrcFile(dlg.FileName);
+            if (result.HasLyrics) NpApplyLyrics(result);
         }
 
         // ─── NP Search LRCLIB ───
@@ -1393,7 +1422,7 @@ namespace AudioQualityChecker
             if (currentFile == null) return;
 
             var artist = currentFile.Artist ?? "";
-            var title = currentFile.Title ?? currentFile.FileName ?? "";
+            var title = currentFile.DisplayTitle;
 
             if (string.IsNullOrWhiteSpace(artist) && string.IsNullOrWhiteSpace(title)) return;
 
@@ -1402,17 +1431,14 @@ namespace AudioQualityChecker
             try
             {
                 var results = await LyricService.SearchLrcLibAsync(artist, title);
+                if (!NpIsCurrentSong(currentFile.FilePath)) return;
                 if (results.Count > 0)
                 {
                     var best = results.FirstOrDefault(r => r.HasSyncedLyrics)
                                ?? results.FirstOrDefault(r => r.HasPlainLyrics);
                     if (best != null)
                     {
-                        _npCurrentLyrics = LyricService.ApplySearchResult(best);
-                        _npCurrentLyricIndex = -1;
-                        NpBuildLyricLines();
-                        NpResyncLyricsAfterRebuild();
-                        NpUpdateSaveLyricsButton();
+                        NpApplyLyrics(LyricService.ApplySearchResult(best));
                         // Restore the info row (NpSetTrack rebuilds it and hides the status line).
                         if (_player.CurrentFile != null)
                         {
@@ -1427,7 +1453,7 @@ namespace AudioQualityChecker
             }
             catch
             {
-                NpShowSongInfoStatus("Search failed");
+                if (NpIsCurrentSong(currentFile.FilePath)) NpShowSongInfoStatus("Search failed");
             }
         }
 
@@ -1445,7 +1471,7 @@ namespace AudioQualityChecker
             if (currentFile == null) return;
 
             string artist = currentFile.Artist ?? "";
-            string title = currentFile.Title ?? currentFile.FileName ?? "";
+            string title = currentFile.DisplayTitle;
             if (string.IsNullOrWhiteSpace(artist) && string.IsNullOrWhiteSpace(title)) return;
 
             NpShowLyricStatus("Finding alternate lyrics...", restoreLyrics: true);
@@ -1453,21 +1479,22 @@ namespace AudioQualityChecker
             try
             {
                 var results = await LyricService.SearchLrcLibAsync(artist, title);
+                if (!NpIsCurrentSong(currentFile.FilePath)) return;
                 if (results.Count == 0)
                 {
                     NpShowLyricStatus("No alternate lyrics found.", restoreLyrics: true);
                     return;
                 }
 
-                NpShowAlternateLyricsWindow(results);
+                NpShowAlternateLyricsWindow(results, currentFile.FilePath);
             }
             catch
             {
-                NpShowLyricStatus("Alternate lyric search failed.", restoreLyrics: true);
+                if (NpIsCurrentSong(currentFile.FilePath)) NpShowLyricStatus("Alternate lyric search failed.", restoreLyrics: true);
             }
         }
 
-        private void NpShowAlternateLyricsWindow(IReadOnlyList<LrcLibSearchResult> results)
+        private void NpShowAlternateLyricsWindow(IReadOnlyList<LrcLibSearchResult> results, string filePath)
         {
             var window = new Window
             {
@@ -1540,13 +1567,8 @@ namespace AudioQualityChecker
                 {
                     var applied = LyricService.ApplySearchResult(result);
                     if (!applied.HasLyrics) return;
-                    _npCurrentLyrics = applied;
-                    _npCurrentLyricIndex = -1;
-                    _npTranslatedLines = null;
-                    NpBuildLyricLines();
-                    NpResyncLyricsAfterRebuild();
-                    NpUpdateSaveLyricsButton();
-                    window.Close();
+                    if (NpApplyLyricsFor(filePath, applied)) window.Close();
+                    else header.Text = "These lyrics are for the previous song";
                 };
                 Grid.SetColumn(useButton, 1);
                 grid.Children.Add(useButton);
@@ -1598,6 +1620,8 @@ namespace AudioQualityChecker
             _npColorMatchEnabled = ThemeManager.NpColorMatchEnabled;
             _npLyricsHidden = ThemeManager.NpLyricsHidden;
             _npTranslateEnabled = ThemeManager.NpTranslateEnabled;
+            _npProviderIndex = Math.Max(0, Array.FindIndex(NpLyricProviders, p => p.Provider.ToString() == NowPlayingSettings.NpLyricSource));
+            _npLyricProvider = NpLyricProviders[_npProviderIndex].Provider;
             _npKaraokeEnabled = ThemeManager.NpKaraokeEnabled;
             _npLyricMode = ThemeManager.NpLyricMode;
             _npFocusedLyricsBlurRadius = ThemeManager.NpFocusedLyricsBlurRadius;
@@ -1622,6 +1646,7 @@ namespace AudioQualityChecker
             ThemeManager.NpColorMatchEnabled = _npColorMatchEnabled;
             ThemeManager.NpLyricsHidden = _npLyricsHidden;
             ThemeManager.NpTranslateEnabled = _npTranslateEnabled;
+            NowPlayingSettings.NpLyricSource = _npLyricProvider.ToString();
             ThemeManager.NpKaraokeEnabled = _npKaraokeEnabled;
             ThemeManager.NpLyricMode = _npLyricMode;
             ThemeManager.NpFocusedLyricsBlurRadius = _npFocusedLyricsBlurRadius;

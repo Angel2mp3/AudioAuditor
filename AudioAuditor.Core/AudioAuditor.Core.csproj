@@ -1,12 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>AudioQualityChecker</RootNamespace>
     <AssemblyName>AudioAuditor.Core</AssemblyName>
-    <Version>2.0.0</Version>
+    <Version>3.0.0</Version>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
     <DefineConstants>CROSS_PLATFORM</DefineConstants>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
@@ -26,24 +27,42 @@
     <!-- Discord Rich Presence moved here from the WPF project so Avalonia gets it too;
          the library itself is platform-agnostic. -->
     <PackageReference Include="DiscordRichPresence" Version="1.2.1.24" />
+    <!-- Scan cache storage. Brings the bundled native SQLite library for every shipped RID. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove="RegressionTests*/**" />
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>AudioAuditor.Core.Tests</_Parameter1>
     </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>AudioAuditor.Windows.Tests</_Parameter1>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>AudioAuditor.Gpu.Prototype</_Parameter1>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>AudioAuditor.RegressionTests</_Parameter1>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>AudioAuditor.Avalonia</_Parameter1>
+    </AssemblyAttribute>
+    <!-- Out-of-process test host that simulates restarts of the scan cache. -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>ProcessHost</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
 
-  <!-- Services/SHLabsSecrets.cs holds the proxy HMAC key and is gitignored, but
-       SHLabsDetectionService references it unconditionally. Public clones don't have it, so fall
-       back to an empty key: the build succeeds and proxy requests simply fail signature
-       verification, which is correct for a fork. Fallbacks/ is kept out of the default glob so
-       the two never compile together, and is named to dodge the gitignored build/ pattern. -->
+  <!-- Retired proxy credentials must never enter an assembly, including local builds. -->
   <ItemGroup>
     <Compile Remove="Fallbacks\**" />
-  </ItemGroup>
-  <ItemGroup Condition="!Exists('$(MSBuildProjectDirectory)\Services\SHLabsSecrets.cs')">
-    <Compile Include="Fallbacks\SHLabsSecrets.Fallback.cs" />
+    <Compile Remove="Services\ProxySecrets.cs" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="../AudioAuditor.TrueHd/AudioAuditor.TrueHd.csproj" />
+    <EmbeddedResource Include="Resources/ffmpeg-packages.json" />
+    <EmbeddedResource Include="Resources/update-trust.json" LogicalName="AudioAuditor.Core.Resources.update-trust.json" />
+  </ItemGroup>
 </Project>

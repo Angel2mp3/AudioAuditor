@@ -1,0 +1,42 @@
+name: Build and regression tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build shipping solution
+        run: dotnet build "Audio Quality Checker.sln" -c Release
+      - name: Run public Core and Windows regression tests
+        run: dotnet test "Audio Quality Checker.sln" -c Release --no-build --no-restore
+
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build portable CLI
+        run: dotnet build AudioAuditorCLI/AudioAuditorCLI.csproj -c Release
+      - name: Run portable regression tests
+        run: dotnet test AudioAuditor.Core/RegressionTests/AudioAuditor.RegressionTests.csproj -c Release
+      - name: Run fixture-free TrueHD tests
+        run: dotnet test AudioAuditor.TrueHd.Tests/AudioAuditor.TrueHd.Tests.csproj -c Release --filter Category=PublicCI

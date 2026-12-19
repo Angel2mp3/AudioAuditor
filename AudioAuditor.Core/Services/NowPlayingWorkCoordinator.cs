@@ -35,6 +35,13 @@ public static class NowPlayingWorkCoordinator
     public static bool CanRunMiniPlayerWork(NowPlayingWorkState state) =>
         state.IsMiniPlayerUiActive;
 
+    /// <summary>
+    /// Whether the library's spectrogram strip can be seen. Now Playing covers the library, and a
+    /// minimized or tray-hidden window shows nothing, so generating the strip then is wasted work.
+    /// </summary>
+    public static bool CanRenderLibrarySpectrogram(NowPlayingWorkState state) =>
+        state.IsMainWindowActive && !state.NowPlayingVisible;
+
     public static VisualizerSurfaceOwner ResolveVisualizerOwner(NowPlayingWorkState state)
     {
         if (!state.PlaybackActive || !state.IsMainWindowActive)

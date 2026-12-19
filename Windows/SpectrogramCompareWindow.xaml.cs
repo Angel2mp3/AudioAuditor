@@ -2,20 +2,29 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using AudioQualityChecker.Models;
 using AudioQualityChecker.Services;
 
 namespace AudioQualityChecker
 {
     public partial class SpectrogramCompareWindow : Window
     {
-        private readonly string _fileA;
-        private readonly string _fileB;
+        private CancellationTokenSource? _renderCts;
+        private CancellationTokenSource? _differenceCts;
+        private int _differenceVersion;
+        private bool _linearScale, _differenceChannel;
+        private string _comparisonRange = "";
+        private readonly AudioFileInfo _fileA;
+        private readonly AudioFileInfo _fileB;
+        private AlignedLevels? _levels;
+        private double _floorDb;
         private BitmapSource? _imgA;
         private BitmapSource? _imgB;
         private int _imgAPixelWidth;
@@ -33,69 +42,97 @@ namespace AudioQualityChecker
         private string _viewMode = "Stacked";
 
         public SpectrogramCompareWindow(string fileA, string fileB)
+            : this(new AudioFileInfo { FilePath = fileA, FileName = System.IO.Path.GetFileName(fileA) },
+                   new AudioFileInfo { FilePath = fileB, FileName = System.IO.Path.GetFileName(fileB) })
+        {
+        }
+
+        public SpectrogramCompareWindow(AudioFileInfo fileA, AudioFileInfo fileB)
         {
             _fileA = fileA;
             _fileB = fileB;
             InitializeComponent();
+            this.EnableEdgeResize();
+            _linearScale = ThemeManager.SpectrogramLinearScale;
+            _differenceChannel = ThemeManager.SpectrogramDifferenceChannel;
+            BtnScale.IsChecked = _linearScale; BtnScale.Content = _linearScale ? "Linear" : "Log";
+            BtnChannel.IsChecked = _differenceChannel; BtnChannel.Content = _differenceChannel ? "L-R" : "Mono";
             Loaded += OnLoaded;
+            Closed += (_, _) => { _renderCts?.Cancel(); _differenceCts?.Cancel(); };
+            // A panel reports its size once it is first shown, so switching to Overlay or Wipe fits too.
+            StackedPanel.SizeChanged += (_, _) => UpdateLayout();
+            OverlayPanel.SizeChanged += (_, _) => UpdateLayout();
         }
 
         private async void OnLoaded(object sender, RoutedEventArgs e)
         {
-            StackedLabelA.Text = System.IO.Path.GetFileName(_fileA);
-            StackedLabelB.Text = System.IO.Path.GetFileName(_fileB);
-
+            _renderCts?.Cancel();
+            _differenceCts?.Cancel();
+            _differenceVersion++;
+            using var source = new CancellationTokenSource();
+            _renderCts = source;
+            var token = source.Token;
+            bool linear = _linearScale, hiFi = ThemeManager.SpectrogramHiFiMode;
+            var options = ThemeManager.SpectrogramStripOptions with { RetainLevels = true, Parallelism = ThemeManager.MaxConcurrency };
+            var channel = _differenceChannel ? SpectrogramChannel.Difference : SpectrogramChannel.Mono;
+            StackedLabelA.Text = _fileA.FileName;
+            StackedLabelB.Text = _fileB.FileName;
+            _levels = null;
+            _floorDb = options.FloorDb;
+            StatsText.Text = "Rendering spectrograms...";
+            _imgA = _imgB = null;
+            ImageA.Source = ImageB.Source = StackedImageA.Source = StackedImageB.Source = null;
+            DiffImage.Source = null;
+            _diffBitmap = null;
+            BtnOverlay.IsEnabled = BtnWipe.IsEnabled = false;
             // Generate spectrograms on background thread, using theme settings
             try
             {
-                var channel = ThemeManager.SpectrogramDifferenceChannel ? Services.SpectrogramChannel.Difference : Services.SpectrogramChannel.Mono;
-                var bmpA = await Task.Run(() => SpectrogramGenerator.Generate(_fileA, 1200, 400,
-                    ThemeManager.SpectrogramLinearScale,
-                    channel,
-                    0,
-                    ThemeManager.SpectrogramHiFiMode,
-                    ThemeManager.SpectrogramMagmaColormap));
-                var bmpB = await Task.Run(() => SpectrogramGenerator.Generate(_fileB, 1200, 400,
-                    ThemeManager.SpectrogramLinearScale,
-                    channel,
-                    0,
-                    ThemeManager.SpectrogramHiFiMode,
-                    ThemeManager.SpectrogramMagmaColormap));
+                var dataA = await Task.Run(() => SpectrogramGenerator.GenerateData(CueVirtualTracks.AudioPath(_fileA), options.ForFile(_fileA), 1200, 400,
+                    linear, channel, 0, hiFi, token), token);
+                if (!IsLoaded || token.IsCancellationRequested) return;
+                var dataB = await Task.Run(() => SpectrogramGenerator.GenerateData(CueVirtualTracks.AudioPath(_fileB), options.ForFile(_fileB), 1200, 400,
+                    linear, channel, 0, hiFi, token), token);
+                if (!IsLoaded || token.IsCancellationRequested) return;
+                var bmpA = SpectrogramGenerator.ToBitmap(dataA);
+                var bmpB = SpectrogramGenerator.ToBitmap(dataB);
 
                 if (!IsLoaded) return;   // window closed while generating
 
-                if (bmpA != null)
-                {
-                    _imgA = bmpA;
-                    _imgAPixelWidth = bmpA.PixelWidth;
-                    _imgAPixelHeight = bmpA.PixelHeight;
-                    ImageA.Source = bmpA;
-                    StackedImageA.Source = bmpA;
-                }
-                if (bmpB != null)
-                {
-                    _imgB = bmpB;
-                    _imgBPixelWidth = bmpB.PixelWidth;
-                    _imgBPixelHeight = bmpB.PixelHeight;
-                    ImageB.Source = bmpB;
-                    StackedImageB.Source = bmpB;
-                }
-
-                await ComputeDiffBitmapAsync();
-                if (!IsLoaded) return;   // closed while the diff was computing
+                StackedImageA.Source = bmpA; StackedImageB.Source = bmpB;
+                var aligned = AlignComparison(bmpA, bmpB);
+                _imgA = aligned?.A ?? bmpA; _imgB = aligned?.B ?? bmpB;
+                _levels = aligned == null ? null : await Task.Run(() => SpectrogramGenerator.AlignLevels(dataA, dataB, token), token);
+                if (!IsLoaded || token.IsCancellationRequested) return;
+                _comparisonRange = aligned?.Range ?? "No common time range; use Stacked view.";
+                BtnOverlay.IsEnabled = BtnWipe.IsEnabled = aligned != null;
+                if (aligned == null) _viewMode = "Stacked";
+                _imgAPixelWidth = _imgA.PixelWidth; _imgAPixelHeight = _imgA.PixelHeight;
+                _imgBPixelWidth = _imgB.PixelWidth; _imgBPixelHeight = _imgB.PixelHeight;
+                ImageA.Source = _imgA; ImageB.Source = _imgB;
+                if (aligned != null) await ComputeDiffBitmapAsync(token);
+                if (!IsLoaded || token.IsCancellationRequested) return;
                 UpdateViewMode();
                 UpdateStats();
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                ErrorDialog.Show("Error", $"Failed to generate spectrograms:\n{ex.Message}", this);
+                if (ThemeManager.CrashLoggingEnabled) LocalCrashLogger.Write(ex, "Spectrogram comparison");
+                if (IsLoaded && !token.IsCancellationRequested)
+                {
+                    StatsText.Text = "Could not generate spectrograms: " + ex.Message;
+                    ErrorDialog.Show("Error", $"Failed to generate spectrograms:\n{ex.Message}", this);
+                }
             }
+            finally { if (ReferenceEquals(_renderCts, source)) _renderCts = null; }
         }
 
         private void UpdateViewMode()
         {
             var accent = Application.Current.TryFindResource("AccentColor") as Brush;
             var btnBg = Application.Current.TryFindResource("ButtonBg") as Brush;
+            DifferenceLegend.Visibility = _viewMode == "Overlay" ? Visibility.Visible : Visibility.Collapsed;
             var textPrimary = Application.Current.TryFindResource("TextPrimary") as Brush;
             var white = new SolidColorBrush(Colors.White);
 
@@ -127,7 +164,7 @@ namespace AudioQualityChecker
                 {
                     ImageB.Opacity = 1;
                     ImageB.RenderTransform = new TranslateTransform(0, 0);
-                    ImageB.Clip = new RectangleGeometry(new Rect(0, 0, _imgBPixelWidth, _imgBPixelHeight));
+                    ImageB.Clip = null;   // Wipe's clip must not carry over
                 }
                 if (_diffBitmap != null)
                 {
@@ -153,83 +190,46 @@ namespace AudioQualityChecker
                 }
                 DiffImage.Visibility = Visibility.Collapsed;
                 WipeLine.Visibility = Visibility.Visible;
-                UpdateWipe();
                 UpdateLayout();
             }
         }
 
         /// <summary>
-        /// Builds the red "difference" overlay. Two 1200x400 CopyPixels plus a ~480k-iteration
-        /// nested loop used to run inline on the dispatcher, freezing the window right after the
-        /// spectrograms appeared. Only the WriteableBitmap itself needs the UI thread.
+        /// Builds the level difference overlay from both renders' dB values. Only the WriteableBitmap
+        /// itself needs the UI thread.
         /// </summary>
-        private async Task ComputeDiffBitmapAsync()
+        private async Task ComputeDiffBitmapAsync(CancellationToken token)
         {
-            if (_imgA == null || _imgB == null) return;
+            if (_levels is not { } levels) return;
+            int version = ++_differenceVersion;
+            int offsetX = (int)OffsetSlider.Value;
+            int offsetY = (int)Math.Round(_imgAPixelHeight * (1 - MergeSlider.Value / 100));
+            double floorDb = _floorDb;
 
-            int w = Math.Min(_imgAPixelWidth, _imgBPixelWidth);
-            int h = Math.Min(_imgAPixelHeight, _imgBPixelHeight);
+            int w = levels.Width, h = levels.Height;
             _diffPixelWidth = w;
             _diffPixelHeight = h;
 
-            int strideA = _imgAPixelWidth * 3;
-            int strideB = _imgBPixelWidth * 3;
-            int strideD = w * 3;
-            var pixelsA = new byte[strideA * _imgAPixelHeight];
-            var pixelsB = new byte[strideB * _imgBPixelHeight];
+            var pixelsD = await Task.Run(() => SpectrogramGenerator.PaintLevelDifference(levels.A, levels.B, w, h, offsetX, offsetY, floorDb, token), token);
 
-            // CopyPixels is safe here: both sources are frozen BitmapSources from the generator.
-            _imgA.CopyPixels(pixelsA, strideA, 0);
-            _imgB.CopyPixels(pixelsB, strideB, 0);
-
-            var pixelsD = await Task.Run(() =>
-            {
-                var buffer = new byte[strideD * h];
-                for (int y = 0; y < h; y++)
-                {
-                    for (int x = 0; x < w; x++)
-                    {
-                        int iA = y * strideA + x * 3;
-                        int iB = y * strideB + x * 3;
-                        int iD = y * strideD + x * 3;
-
-                        int dr = Math.Abs(pixelsA[iA] - pixelsB[iB]);
-                        int dg = Math.Abs(pixelsA[iA + 1] - pixelsB[iB + 1]);
-                        int db = Math.Abs(pixelsA[iA + 2] - pixelsB[iB + 2]);
-
-                        // Map average diff to red intensity; boost contrast
-                        int avgDiff = Math.Min(255, (dr + dg + db) / 3 * 3);
-                        buffer[iD] = (byte)avgDiff;      // R
-                        buffer[iD + 1] = 0;              // G
-                        buffer[iD + 2] = 0;              // B
-                    }
-                }
-                return buffer;
-            }).ConfigureAwait(true);
-
+            if (token.IsCancellationRequested || !IsLoaded || version != _differenceVersion) return;
             _diffBitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Rgb24, null);
-            _diffBitmap.WritePixels(new Int32Rect(0, 0, w, h), pixelsD, strideD, 0);
+            _diffBitmap.WritePixels(new Int32Rect(0, 0, w, h), pixelsD, w * 3, 0);
         }
 
         private void UpdateStackedLayout()
         {
             if (_imgA == null) return;
 
-            double scale = 1;
-            if (!_isFullZoom)
+            // Two stacked images always overflow vertically, so the vertical scroll bar takes its width.
+            double available = Math.Max(StackedPanel.ActualWidth - SystemParameters.VerticalScrollBarWidth - 4, 100);
+            void Size(Image target)
             {
-                double containerW = Math.Max(StackedPanel.ActualWidth - 16, 100);
-                scale = Math.Min(containerW / _imgAPixelWidth, 1.0);
-                if (double.IsNaN(scale) || scale <= 0) scale = 1;
+                if (target.Source is not BitmapSource bitmap) return;
+                double scale = _isFullZoom ? 1 : Math.Min(available / bitmap.PixelWidth, 1);
+                target.Width = bitmap.PixelWidth * scale; target.Height = bitmap.PixelHeight * scale;
             }
-
-            StackedImageA.Width = _imgAPixelWidth * scale;
-            StackedImageA.Height = _imgAPixelHeight * scale;
-            if (_imgB != null)
-            {
-                StackedImageB.Width = _imgBPixelWidth * scale;
-                StackedImageB.Height = _imgBPixelHeight * scale;
-            }
+            Size(StackedImageA); Size(StackedImageB);
         }
 
         private new void UpdateLayout()
@@ -241,52 +241,41 @@ namespace AudioQualityChecker
                 return;
             }
 
-            double containerW = SpectCanvas.ActualWidth;
-            double containerH = SpectCanvas.ActualHeight;
+            // The canvas is sized from the images below, so the space to fit into is the panel's.
+            // Leave room for the vertical scroll bar that appears while B sits below A.
+            double containerW = OverlayPanel.ActualWidth - SystemParameters.VerticalScrollBarWidth;
+            double containerH = OverlayPanel.ActualHeight;
             double imgW = _imgAPixelWidth;
             double imgH = _imgAPixelHeight;
 
-            if (_isFullZoom)
+            double scale = 1;
+            if (!_isFullZoom)
             {
-                ImageA.Width = imgW;
-                ImageA.Height = imgH;
-                if (_imgB != null)
-                {
-                    ImageB.Width = _imgBPixelWidth;
-                    ImageB.Height = _imgBPixelHeight;
-                }
-                SpectCanvas.Width = imgW;
-                SpectCanvas.Height = imgH;
-            }
-            else
-            {
-                if (containerW <= 0 || containerH <= 0)
-                {
-                    return;
-                }
-                double scale = Math.Min(containerW / imgW, containerH / imgH);
+                if (containerW <= 0 || containerH <= 0) return;
+                scale = Math.Min(containerW / imgW, containerH / imgH);
                 if (double.IsNaN(scale) || scale <= 0) scale = 1;
-                ImageA.Width = imgW * scale;
-                ImageA.Height = imgH * scale;
-                if (_imgB != null)
-                {
-                    ImageB.Width = _imgBPixelWidth * scale;
-                    ImageB.Height = _imgBPixelHeight * scale;
-                }
-                if (_diffBitmap != null)
-                {
-                    DiffImage.Width = _diffPixelWidth * scale;
-                    DiffImage.Height = _diffPixelHeight * scale;
-                }
-                SpectCanvas.Width = Math.Max(ImageA.Width, ImageB?.Width ?? 0);
-                SpectCanvas.Height = Math.Max(ImageA.Height, ImageB?.Height ?? 0);
             }
+            ImageA.Width = imgW * scale;
+            ImageA.Height = imgH * scale;
+            if (_imgB != null)
+            {
+                ImageB.Width = _imgBPixelWidth * scale;
+                ImageB.Height = _imgBPixelHeight * scale;
+            }
+            if (_diffBitmap != null)
+            {
+                DiffImage.Width = _diffPixelWidth * scale;
+                DiffImage.Height = _diffPixelHeight * scale;
+            }
+            SpectCanvas.Width = Math.Max(ImageA.Width, ImageB.Width);
+            SpectCanvas.Height = Math.Max(ImageA.Height, ImageB.Height);
 
             if (_viewMode == "Overlay")
             {
                 ApplyMerge();
                 ApplyOffset();
             }
+            else UpdateWipe();
         }
 
         private void ApplyMerge()
@@ -295,23 +284,26 @@ namespace AudioQualityChecker
 
             double merge = MergeSlider.Value / 100.0;
             double scale = ImageA.Height / _imgAPixelHeight;
-            double totalH = _imgAPixelHeight * scale;
+            if (double.IsNaN(scale)) return;   // not laid out yet
+            double totalH = ImageA.Height;
 
             // 0% = fully below A, 100% = fully overlapping A
-            double bY = totalH * (1.0 - merge);
+            double bY = Math.Round(_imgAPixelHeight * (1.0 - merge)) * scale;
 
             var ttB = (TranslateTransform)ImageB.RenderTransform;
             ttB.Y = bY;
+            // The transform does not take part in layout: grow the canvas so B can be scrolled to.
+            SpectCanvas.Height = Math.Max(totalH, bY + ImageB.Height);
 
-            // Update diff image: same position as B, clipped to overlap region
-            if (_diffBitmap != null)
+            // Update diff image: same position as B, clipped to overlap region. Clips are in the
+            // element's own (scaled) units, not bitmap pixels.
+            if (_diffBitmap != null && !double.IsNaN(DiffImage.Width))
             {
                 var ttD = (TranslateTransform)DiffImage.RenderTransform;
                 ttD.Y = bY;
 
                 double overlapH = Math.Max(0, totalH - bY);
-                double clipH = overlapH / scale;
-                DiffImage.Clip = new RectangleGeometry(new Rect(0, 0, _diffPixelWidth, Math.Min(_diffPixelHeight, clipH)));
+                DiffImage.Clip = new RectangleGeometry(new Rect(0, 0, DiffImage.Width, Math.Min(DiffImage.Height, overlapH)));
             }
         }
 
@@ -321,6 +313,7 @@ namespace AudioQualityChecker
 
             int offset = (int)OffsetSlider.Value;
             double scale = ImageA.Width / _imgAPixelWidth;
+            if (double.IsNaN(scale)) return;
             double visualOffset = offset * scale;
 
             var ttB = (TranslateTransform)ImageB.RenderTransform;
@@ -333,17 +326,35 @@ namespace AudioQualityChecker
             }
         }
 
+        private async Task RecomputeDifferenceAsync()
+        {
+            if (_imgA == null || _imgB == null || !BtnOverlay.IsEnabled) return;
+            _differenceCts?.Cancel();
+            using var source = new CancellationTokenSource();
+            _differenceCts = source;
+            DiffImage.Source = null;
+            try
+            {
+                await Task.Delay(50, source.Token);
+                await ComputeDiffBitmapAsync(source.Token);
+                if (!IsLoaded || source.IsCancellationRequested) return;
+                DiffImage.Source = _diffBitmap;
+                ApplyMerge(); ApplyOffset();
+            }
+            catch (OperationCanceledException) { }
+            finally { if (ReferenceEquals(_differenceCts, source)) _differenceCts = null; }
+        }
+
         private void UpdateWipe()
         {
             if (_viewMode != "Wipe" || _imgB == null) return;
 
+            if (double.IsNaN(ImageB.Width)) return;   // not laid out yet
             double pct = WipeSlider.Value / 100.0;
-            double scale = ImageB.Width / _imgBPixelWidth;
-            double wipePx = _imgBPixelWidth * pct;
-            double visualWipe = wipePx * scale;
+            // Clip and line share the element's scaled units, so the edge sits on the line.
+            double visualWipe = ImageB.Width * pct;
 
-            var clipRect = new Rect(0, 0, Math.Min(wipePx, _imgBPixelWidth), _imgBPixelHeight);
-            ImageB.Clip = new RectangleGeometry(clipRect);
+            ImageB.Clip = new RectangleGeometry(new Rect(0, 0, visualWipe, ImageB.Height));
 
             WipeLine.Height = ImageB.Height;
             Canvas.SetLeft(WipeLine, visualWipe);
@@ -352,37 +363,15 @@ namespace AudioQualityChecker
 
         private void UpdateStats()
         {
-            string? GetRate(string f)
+            string Describe(Image image)
             {
-                string json = f + ".info.json";
-                if (!File.Exists(json)) return null;
-                try
-                {
-                    var lines = File.ReadAllLines(json);
-                    var line = lines.FirstOrDefault(l => l.Contains("\"sample_rate\":"));
-                    if (line != null)
-                    {
-                        int idx = line.IndexOf(':');
-                        if (idx >= 0)
-                        {
-                            var val = line.Substring(idx + 1).Trim().TrimEnd(',', '"');
-                            if (double.TryParse(val, out double sr))
-                                return $"{sr / 1000:F1} kHz";
-                        }
-                    }
-                }
-                catch { }
-                return null;
+                if (image.Source is not BitmapSource bitmap) return "Unavailable";
+                var metadata = SpectrogramGenerator.GetMetadata(bitmap)!;
+                return $"{metadata.SampleRate:N0} Hz, {(double)metadata.FrameCount / metadata.SampleRate:N2} s";
             }
-
-            var infoA = GetRate(_fileA);
-            var infoB = GetRate(_fileB);
-            var parts = new System.Collections.Generic.List<string>();
-            parts.Add($"File A: {_imgAPixelWidth}×{_imgAPixelHeight}px");
-            if (infoA != null) parts.Add($"Sample Rate: {infoA}");
-            parts.Add($"| File B: {_imgBPixelWidth}×{_imgBPixelHeight}px");
-            if (infoB != null) parts.Add($"Sample Rate: {infoB}");
-            StatsText.Text = string.Join(" ", parts);
+            StatsText.Text = $"A: {Describe(StackedImageA)} | B: {Describe(StackedImageB)} | {_comparisonRange}";
+            StatsText.ToolTip = "dB difference shows file A minus file B, reaching full color at 30 dB. "
+                + "Stacked view retains each full recording. " + (_linearScale ? "Linear frequency scale." : "Logarithmic frequency scale.");
         }
 
         // ─── Event Handlers ───
@@ -411,12 +400,16 @@ namespace AudioQualityChecker
 
         private void Channel_Click(object sender, RoutedEventArgs e)
         {
-            // Mono toggle — future feature
+            _differenceChannel = BtnChannel.IsChecked == true;
+            BtnChannel.Content = _differenceChannel ? "L-R" : "Mono";
+            if (IsLoaded) OnLoaded(this, e);
         }
 
         private void Scale_Click(object sender, RoutedEventArgs e)
         {
-            // Log/linear scale toggle — future feature
+            _linearScale = BtnScale.IsChecked == true;
+            BtnScale.Content = _linearScale ? "Linear" : "Log";
+            if (IsLoaded) OnLoaded(this, e);
         }
 
         private void Zoom_Click(object sender, RoutedEventArgs e)
@@ -431,6 +424,7 @@ namespace AudioQualityChecker
             if (_imgB == null) return;
             MergeLabel.Text = $"{(int)e.NewValue}%";
             ApplyMerge();
+            RecomputeDifferenceAsync().Observe(nameof(RecomputeDifferenceAsync));
         }
 
         private void OffsetSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -438,6 +432,7 @@ namespace AudioQualityChecker
             if (_imgB == null) return;
             OffsetLabel.Text = $"{(int)e.NewValue} px";
             ApplyOffset();
+            RecomputeDifferenceAsync().Observe(nameof(RecomputeDifferenceAsync));
         }
 
         private void WipeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -447,13 +442,5 @@ namespace AudioQualityChecker
             UpdateWipe();
         }
 
-        protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
-        {
-            base.OnRenderSizeChanged(sizeInfo);
-            if (sizeInfo.WidthChanged || sizeInfo.HeightChanged)
-            {
-                UpdateLayout();
-            }
-        }
     }
 }

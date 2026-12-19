@@ -93,11 +93,14 @@
                 <StackPanel>
                     <TextBlock TextWrapping="Wrap" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
                                Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,12">
-                        AudioAuditor is built on the work of these open-source projects. Huge thanks
-                        to their authors and contributors. Each library is the property of its
-                        respective owner and used under the license shown.
+                        AudioAuditor is built on the work of these open-source projects. Bundled
+                        components, the separately distributed AI detector pack, and optional
+                        external tools are listed separately. Each project remains the property
+                        of its respective owner and is used under the license shown.
                     </TextBlock>
 
+                    <TextBlock Text="Logo by ParsecFirefly." FontSize="12" Margin="0,0,0,12"
+                               FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextSecondary}"/>
                     <!-- Library cards are generated in code-behind -->
                     <ItemsControl x:Name="CreditsList"/>
                 </StackPanel>
@@ -107,9 +110,9 @@
             <StackPanel Grid.Row="4">
                 <TextBlock TextWrapping="Wrap" FontSize="11" FontFamily="{DynamicResource AppFontFamily}"
                            Foreground="{DynamicResource TextDim}" Margin="0,0,0,8">
-                    <Run Text="AudioAuditor itself is licensed under the "/><Hyperlink NavigateUri="https://www.apache.org/licenses/LICENSE-2.0"
+                    <Run Text="AudioAuditor is free software under the "/><Hyperlink NavigateUri="https://www.gnu.org/licenses/gpl-3.0.html"
                               RequestNavigate="Hyperlink_RequestNavigate"
-                              Foreground="{DynamicResource AccentColor}" TextDecorations="None">Apache License 2.0</Hyperlink><Run Text=". The AudioAuditor name, logo, and brand assets are not part of that grant."/>
+                              Foreground="{DynamicResource AccentColor}" TextDecorations="None">GNU GPL v3 only</Hyperlink><Run Text=". You can modify and redistribute it under those terms. There is no warranty. Trademark rights are reserved."/>
                 </TextBlock>
                 <Grid>
                     <TextBlock VerticalAlignment="Center" FontSize="11" FontFamily="{DynamicResource AppFontFamily}">

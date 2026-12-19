@@ -13,7 +13,7 @@ namespace AudioQualityChecker.Models
     }
 
     /// <summary>
-    /// Result of checking a CD ripping log (EAC / XLD / whipper) with the bundled cambia binary.
+    /// Result of checking a CD ripping log with an optional user-supplied cambia binary.
     /// Score is the OPS-style 0–100 evaluation; <see cref="Deductions"/> explains every point lost.
     /// </summary>
     public sealed class RipLogResult

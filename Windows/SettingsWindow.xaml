@@ -1,15 +1,25 @@
-﻿<Window x:Class="AudioQualityChecker.SettingsWindow"
+<Window x:Class="AudioQualityChecker.SettingsWindow" Title="Settings"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="clr-namespace:AudioQualityChecker.Services"
         WindowStyle="None"
         ResizeMode="NoResize"
-        Height="740" Width="540"
+        Height="740" Width="740"
         WindowStartupLocation="CenterOwner"
         Background="Transparent"
         Foreground="{DynamicResource TextPrimary}"
         AllowsTransparency="True">
 
     <Window.Resources>
+        <!-- Options that depend on a checkbox above them fade out while it is off. -->
+        <Style x:Key="FadeWhenDisabledPanel" TargetType="StackPanel">
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Opacity" Value="0.4"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
         <!-- Themed ComboBox ToggleButton -->
         <ControlTemplate x:Key="ComboBoxToggleButton" TargetType="ToggleButton">
             <Grid>
@@ -20,7 +30,7 @@
                 <Border x:Name="Border" Grid.ColumnSpan="2"
                         Background="{DynamicResource InputBg}"
                         BorderBrush="{DynamicResource ButtonBorder}"
-                        BorderThickness="1" CornerRadius="3"/>
+                        BorderThickness="1" CornerRadius="6"/>
                 <Path x:Name="Arrow" Grid.Column="1"
                       Data="M 0 0 L 4 4 L 8 0" Stroke="{DynamicResource TextMuted}"
                       StrokeThickness="1.5" HorizontalAlignment="Center"
@@ -55,7 +65,7 @@
                                    Focusable="False" PopupAnimation="Slide">
                                 <Border Background="{DynamicResource GlassFloatingBg}"
                                         BorderBrush="{DynamicResource GlassBorderBrush}"
-                                        BorderThickness="1" CornerRadius="3"
+                                        BorderThickness="1" CornerRadius="6"
                                         MinWidth="{TemplateBinding ActualWidth}"
                                         MaxHeight="300" Margin="0,2,0,0">
                                     <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -65,6 +75,11 @@
                                 </Border>
                             </Popup>
                         </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -86,7 +101,7 @@
                             <Trigger Property="IsHighlighted" Value="True">
                                 <Setter TargetName="Bd" Property="Background"
                                         Value="{DynamicResource SelectionBg}"/>
-                                <Setter Property="Foreground" Value="White"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextOnSelection}"/>
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background"
@@ -108,22 +123,79 @@
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="FontSize" Value="11"/>
             <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}"/>
+            <Setter Property="services:UiMotion.HoverFade" Value="True"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="bd"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="1" CornerRadius="3"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
+                        <!-- "hover" is faded by UiMotion.HoverFade; see DarkButton in MainWindow.xaml. -->
+                        <Grid>
+                            <Border x:Name="bd"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="1" CornerRadius="6"/>
+                            <Border x:Name="hover" Opacity="0"
+                                    Background="{DynamicResource ButtonHover}"
+                                    BorderBrush="{DynamicResource AccentColor}"
+                                    BorderThickness="1" CornerRadius="6"/>
+                            <Border BorderThickness="1" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Themed Expander: chevron toggle instead of the default white circle -->
+        <Style TargetType="Expander">
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Expander">
+                        <DockPanel>
+                            <ToggleButton x:Name="HeaderSite" DockPanel.Dock="Top" Cursor="Hand"
+                                          Foreground="{TemplateBinding Foreground}"
+                                          Content="{TemplateBinding Header}"
+                                          ContentTemplate="{TemplateBinding HeaderTemplate}"
+                                          IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="hb" Background="Transparent" CornerRadius="6" Padding="4,4">
+                                            <DockPanel LastChildFill="True">
+                                                <Path x:Name="arrow" DockPanel.Dock="Left" Data="M 1 1 L 5 5 L 9 1"
+                                                      Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.8"
+                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                                      Width="10" Height="6" Margin="2,0,10,0" VerticalAlignment="Center"
+                                                      RenderTransformOrigin="0.5,0.5">
+                                                    <Path.RenderTransform>
+                                                        <RotateTransform Angle="-90"/>
+                                                    </Path.RenderTransform>
+                                                </Path>
+                                                <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                                            </DockPanel>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="hb" Property="Background" Value="{DynamicResource ButtonHover}"/>
+                                                <Setter TargetName="arrow" Property="Stroke" Value="{DynamicResource AccentColor}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="arrow" Property="RenderTransform">
+                                                    <Setter.Value>
+                                                        <RotateTransform Angle="0"/>
+                                                    </Setter.Value>
+                                                </Setter>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="ExpandSite" DockPanel.Dock="Bottom" Visibility="Collapsed"
+                                              Margin="{TemplateBinding Padding}" Focusable="False"/>
+                        </DockPanel>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Background"
-                                        Value="{DynamicResource ButtonHover}"/>
-                                <Setter TargetName="bd" Property="BorderBrush"
-                                        Value="{DynamicResource AccentColor}"/>
+                            <Trigger Property="IsExpanded" Value="True">
+                                <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -135,14 +207,19 @@
         <Style TargetType="CheckBox">
             <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
             <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Grid Background="Transparent" SnapsToDevicePixels="True">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
                             <Border x:Name="checkBorder" Width="16" Height="16"
                                     Background="{DynamicResource InputBg}"
                                     BorderBrush="{DynamicResource ButtonBorder}"
-                                    BorderThickness="1" CornerRadius="3"
+                                    BorderThickness="1" CornerRadius="4"
                                     VerticalAlignment="Center" Margin="0,0,6,0">
                                 <TextBlock x:Name="checkMark" Text="&#xE73E;"
                                            FontFamily="Segoe MDL2 Assets" FontSize="12"
@@ -150,8 +227,8 @@
                                            HorizontalAlignment="Center" VerticalAlignment="Center"
                                            Visibility="Collapsed"/>
                             </Border>
-                            <ContentPresenter VerticalAlignment="Center"/>
-                        </StackPanel>
+                            <ContentPresenter Grid.Column="1" VerticalAlignment="Center"/>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="checkMark" Property="Visibility" Value="Visible"/>
@@ -161,6 +238,14 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="checkBorder" Property="BorderBrush"
                                         Value="{DynamicResource AccentColor}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="checkBorder" Property="BorderThickness" Value="2"/>
+                                <Setter TargetName="checkBorder" Property="BorderBrush"
+                                        Value="{DynamicResource AccentColor}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -184,7 +269,7 @@
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="3">
+                                CornerRadius="6">
                             <ScrollViewer x:Name="PART_ContentHost" Margin="2,0"
                                           VerticalAlignment="Center"/>
                         </Border>
@@ -193,6 +278,39 @@
                                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource AccentColor}"/>
                             </Trigger>
                             <Trigger Property="IsFocused" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource AccentColor}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="PasswordBox">
+            <Setter Property="Background" Value="{DynamicResource InputBg}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource ButtonBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="4,3"/>
+            <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="PasswordBox">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource AccentColor}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
                                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource AccentColor}"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
@@ -271,9 +389,9 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="TabItem">
                         <Border x:Name="tabBd" Background="{TemplateBinding Background}"
-                                CornerRadius="4,4,0,0" Padding="{TemplateBinding Padding}" Margin="2,0,2,0">
+                                CornerRadius="4" Padding="{TemplateBinding Padding}" Margin="2,2,2,2">
                             <ContentPresenter ContentSource="Header"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                              HorizontalAlignment="Left" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsSelected" Value="True">
@@ -299,14 +417,16 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="TabControl">
                         <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
-                            </Grid.RowDefinitions>
-                            <Border Grid.Row="0" BorderBrush="{DynamicResource ButtonBorder}" BorderThickness="0,0,0,1">
-                                <TabPanel IsItemsHost="True" Background="Transparent"/>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="164"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" BorderBrush="{DynamicResource ButtonBorder}" BorderThickness="0,0,1,0" Padding="0,10,6,0">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <StackPanel IsItemsHost="True" Background="Transparent" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                </ScrollViewer>
                             </Border>
-                            <Border Grid.Row="1" Background="Transparent">
+                            <Border Grid.Column="1" Background="Transparent">
                                 <ContentPresenter ContentSource="SelectedContent"/>
                             </Border>
                         </Grid>
@@ -366,10 +486,9 @@
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="3"
+                                CornerRadius="6"
                                 SnapsToDevicePixels="True">
                             <ScrollViewer x:Name="PART_ContentHost"
-                                          Margin="{TemplateBinding Padding}"
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -412,7 +531,7 @@
                         Foreground="{DynamicResource TextMuted}" Padding="6,4">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="bd" Background="Transparent" CornerRadius="3" Padding="6,4">
+                            <Border x:Name="bd" Background="Transparent" CornerRadius="6" Padding="6,4">
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             <ControlTemplate.Triggers>
@@ -442,7 +561,7 @@
                            IsHitTestVisible="False"/>
                 <TextBlock x:Name="SettingsSearchPlaceholder" Text="Search settings..."
                            FontFamily="{DynamicResource AppFontFamily}" FontSize="13"
-                           Foreground="{DynamicResource TextDim}" VerticalAlignment="Center"
+                           Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"
                            HorizontalAlignment="Left" Margin="27,0,0,0"
                            IsHitTestVisible="False"/>
 
@@ -451,7 +570,7 @@
                        Focusable="False" PopupAnimation="Fade">
                     <Border Background="{DynamicResource GlassFloatingBg}"
                             BorderBrush="{DynamicResource GlassBorderBrush}"
-                            BorderThickness="1" CornerRadius="3" Margin="0,2,0,0"
+                            BorderThickness="1" CornerRadius="6" Margin="0,2,0,0"
                             MinWidth="{Binding ActualWidth, ElementName=SettingsSearchBox}"
                             MaxWidth="{Binding ActualWidth, ElementName=SettingsSearchBox}">
                         <ListBox x:Name="SettingsSearchResults"
@@ -509,7 +628,7 @@
             </Grid>
 
             <!-- Tabbed content -->
-            <TabControl x:Name="SettingsTabControl" Grid.Row="1" Margin="8,0,8,0" SelectionChanged="SettingsTabControl_SelectionChanged">
+            <TabControl x:Name="SettingsTabControl" Grid.Row="1" Margin="8,0,8,0" TabStripPlacement="Left" SelectionChanged="SettingsTabControl_SelectionChanged">
 
                 <!-- ═══════════════════════════════════ APPEARANCE ═══════════════════════════════════ -->
                 <TabItem Header="Appearance">
@@ -521,7 +640,7 @@
                                        Margin="0,0,0,8"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="110"/>
+                                    <ColumnDefinition Width="140"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions>
@@ -553,12 +672,14 @@
                                           SelectionChanged="PlaybarCombo_SelectionChanged"/>
 
                                 <TextBlock Grid.Row="4" Grid.Column="0" Text="Main Bar Animation:"
+                                           TextWrapping="Wrap"
                                            FontSize="13" FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center"
                                            Foreground="{DynamicResource TextSecondary}"/>
                                 <ComboBox Grid.Row="4" Grid.Column="1" x:Name="MainPlaybarAnimationCombo" FontSize="13"
                                           SelectionChanged="MainPlaybarAnimationCombo_SelectionChanged"/>
 
                                 <TextBlock Grid.Row="6" Grid.Column="0" Text="NP Bar Animation:"
+                                           TextWrapping="Wrap"
                                            FontSize="13" FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center"
                                            Foreground="{DynamicResource TextSecondary}"/>
                                 <ComboBox Grid.Row="6" Grid.Column="1" x:Name="NpPlaybarAnimationCombo" FontSize="13"
@@ -581,23 +702,37 @@
                                 </StackPanel>
                             </Grid>
 
-                            <CheckBox x:Name="ChkReduceMotion"
+                            <StackPanel x:Name="MotionSettingsSection">
+                            <TextBlock Text="Motion" FontSize="14" FontWeight="SemiBold"
+                                       FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
+                                       Margin="0,0,0,0"/>
+                            <CheckBox x:Name="ChkSmoothTransitions"
+                                      Content="Smooth transitions" FontSize="13"
+                                      Margin="0,10,0,0"
+                                      Checked="SmoothTransitions_Changed"
+                                      Unchecked="SmoothTransitions_Changed"/>
+                            <TextBlock Text="Fades buttons, windows, Now Playing and theme changes. Turns off automatically with Reduce motion or Battery Saver."
+                                       FontSize="11" Foreground="{DynamicResource TextMuted}"
+                                       FontFamily="{DynamicResource AppFontFamily}" Margin="22,4,0,0" TextWrapping="Wrap"/>
+<CheckBox x:Name="ChkReduceMotion"
                                       Content="Reduce motion" FontSize="13"
                                       Margin="0,14,0,0"
                                       Checked="ReduceMotion_Changed"
                                       Unchecked="ReduceMotion_Changed"/>
                             <TextBlock Text="Stops decorative animations across the app — Now Playing backgrounds, cover glow, lyric transitions, playbar effects, and the audio visualizer. Lowers GPU/CPU load on lower-end hardware."
-                                       FontSize="11" Foreground="{DynamicResource TextDim}"
+                                       FontSize="11" Foreground="{DynamicResource TextMuted}"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,4,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
 
                             <TextBlock Text="ColorMatch Scope" FontSize="14" FontWeight="SemiBold"
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,20,0,8"/>
                             <TextBlock Text="Choose which surface categories ColorMatch is allowed to recolor with album-art colors, and whether Queue/Settings should tint independently of the Main Window."
-                                       FontSize="11" Foreground="{DynamicResource TextDim}"
+                                       FontSize="11" Foreground="{DynamicResource TextMuted}"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,8" TextWrapping="Wrap"/>
 
-                            <TextBlock Text="Now Playing:" FontSize="12" FontWeight="SemiBold"
+                            <StackPanel x:Name="NpColorScopeSection">
+<TextBlock Text="Now Playing:" FontSize="12" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,2"/>
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                                 <CheckBox x:Name="ChkNpColorMatchBackgrounds" Content="Backgrounds"
@@ -609,6 +744,7 @@
                                 <CheckBox x:Name="ChkNpColorMatchText" Content="Text"
                                           Foreground="{DynamicResource TextSecondary}" FontSize="12"
                                           Checked="NpColorMatchTargets_Changed" Unchecked="NpColorMatchTargets_Changed"/>
+                            </StackPanel>
                             </StackPanel>
 
                             <TextBlock Text="Main Window:" FontSize="12" FontWeight="SemiBold"
@@ -634,7 +770,8 @@
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,4"
                                       Checked="SettingsColorMatch_Changed" Unchecked="SettingsColorMatch_Changed"/>
 
-                            <TextBlock Text="Now Playing Visuals" FontSize="14" FontWeight="SemiBold"
+                            <StackPanel x:Name="NpVisualSettingsSection">
+<TextBlock Text="Now Playing Visuals" FontSize="14" FontWeight="SemiBold"
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,20,0,8"/>
                             <CheckBox x:Name="ChkNpRememberManualColors" Content="Remember manual ColorMatch picks"
@@ -642,10 +779,10 @@
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,4"
                                       Checked="NpRememberManualColors_Changed" Unchecked="NpRememberManualColors_Changed"/>
                             <TextBlock Text="Manual color picker choices are saved with hashed track keys and restored next time."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,6" TextWrapping="Wrap"/>
                             <TextBlock Text="Album art colors are always cached to %APPDATA%\AudioAuditor\ so track switching is instant and palettes survive restarts. Keys are hashed — no file paths are stored."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,4,0,4" TextWrapping="Wrap"/>
                             <StackPanel Orientation="Horizontal" Margin="22,2,0,6">
                                 <TextBlock x:Name="NpColorCacheStatusText" Text=""
@@ -890,6 +1027,7 @@
                                 <Button Content="Reset Main Image" Style="{StaticResource SmallButton}"
                                         Click="ResetMainBackground_Click"/>
                             </StackPanel>
+                            </StackPanel>
 
                             <!-- Custom Theme Builder -->
                             <Expander IsExpanded="False" Margin="0,18,0,6"
@@ -899,7 +1037,7 @@
                                         <TextBlock Text="Custom Theme Builder" FontSize="13" FontWeight="SemiBold"
                                                    FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"/>
                                         <TextBlock Text="Create named themes with portable JSON import/export."
-                                                   Foreground="{DynamicResource TextDim}" FontSize="11"
+                                                   Foreground="{DynamicResource TextMuted}" FontSize="11"
                                                    FontFamily="{DynamicResource AppFontFamily}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </Expander.Header>
@@ -1039,11 +1177,12 @@
                             </Expander>
 
                             <!-- Visualizer Cycle Settings -->
-                            <TextBlock Text="Visualizer Cycle" FontSize="13" FontWeight="SemiBold"
+                            <StackPanel x:Name="NpVisualizerCycleSection">
+<TextBlock Text="Visualizer Cycle" FontSize="13" FontWeight="SemiBold"
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,18,0,6"/>
                             <TextBlock Text="When cycling, automatically switches between visualizer styles."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,6" TextWrapping="Wrap"/>
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                                 <TextBlock Text="Speed:" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
@@ -1087,6 +1226,7 @@
                                           FontFamily="{DynamicResource AppFontFamily}" IsChecked="True"
                                           Checked="CycleStyleCheck_Changed" Unchecked="CycleStyleCheck_Changed"/>
                             </WrapPanel>
+                            </StackPanel>
 
                             <!-- Main window color-match removed from Settings UI — Now Playing panel color-match remains available via the NP panel button -->
 
@@ -1102,7 +1242,7 @@
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                         <StackPanel Margin="12,14,12,14">
 
-                            <TextBlock Text="Playback &amp; Visualizer" FontSize="14" FontWeight="SemiBold"
+                            <TextBlock Text="Playback &amp; Audio" FontSize="14" FontWeight="SemiBold"
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,0,0,8"/>
 
@@ -1122,6 +1262,7 @@
                                       Checked="PlayOption_Changed" Unchecked="PlayOption_Changed"/>
 
                             <StackPanel IsEnabled="{Binding IsChecked, ElementName=ChkCrossfade}"
+                                        Style="{StaticResource FadeWhenDisabledPanel}"
                                         Margin="22,6,0,4">
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                                     <TextBlock Text="Duration:" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
@@ -1191,31 +1332,46 @@
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,10,0,4"
                                       Checked="PlayOption_Changed" Unchecked="PlayOption_Changed"/>
                             <TextBlock Text="Seamless track transitions with zero silence gap. Mutually exclusive with Crossfade."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,0" TextWrapping="Wrap"/>
 
                             <CheckBox x:Name="ChkSpatialAudio" Content="Spatial Audio (Headphones)"
                                       Foreground="{DynamicResource TextSecondary}" FontSize="13"
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,10,0,0"
                                       Checked="PlayOption_Changed" Unchecked="PlayOption_Changed"/>
-                            <TextBlock Text="Creates a wider, room-like soundstage for headphone listening using crossfeed and stereo widening."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                            <TextBlock Text="Mixes a softened, slightly delayed copy of each channel into the other ear, the way speakers sound in a room. Hard-panned music is less tiring on headphones; treble is left alone."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,0" TextWrapping="Wrap"/>
+                            <StackPanel Orientation="Horizontal" Margin="22,6,0,0"
+                                        IsEnabled="{Binding IsChecked, ElementName=ChkSpatialAudio}"
+                                        Style="{StaticResource FadeWhenDisabledPanel}">
+                                <TextBlock Text="Strength:" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
+                                           Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"
+                                           Margin="0,0,8,0"/>
+                                <ComboBox x:Name="SpatialStrengthCombo" Width="110" Height="24"
+                                          SelectionChanged="SpatialStrength_Changed">
+                                    <ComboBoxItem Content="Light"/>
+                                    <ComboBoxItem Content="Medium"/>
+                                    <ComboBoxItem Content="Strong"/>
+                                </ComboBox>
+                            </StackPanel>
 
-                            <CheckBox x:Name="ChkVisualizerFullVolume" Content="Visualizer Full Volume"
+                            <StackPanel x:Name="NpVisualizerVolumeSection">
+<CheckBox x:Name="ChkVisualizerFullVolume" Content="Visualizer Full Volume"
                                       Foreground="{DynamicResource TextSecondary}" FontSize="13"
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,10,0,0"
                                       Checked="VisualizerFullVolume_Changed" Unchecked="VisualizerFullVolume_Changed"/>
                             <TextBlock Text="Makes the visualizer always respond as if the volume is at 100%, even when you lower it. Keeps the visual effects lively at any volume level."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
 
                             <CheckBox x:Name="ChkPreloadNextTrack" Content="Preload next track data"
                                       Foreground="{DynamicResource TextSecondary}" FontSize="13"
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,14,0,0"
                                       Checked="PreloadNextTrack_Changed" Unchecked="PreloadNextTrack_Changed"/>
                             <TextBlock Text="Decodes the next track's album art, colors, and metadata in the background before you skip to it. Reduces transition lag."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,0" TextWrapping="Wrap"/>
 
                         </StackPanel>
@@ -1231,7 +1387,149 @@
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,0,0,8"/>
 
-                            <!-- Silence gap threshold -->
+                            <!-- Scan speed -->
+                            <TextBlock Text="Scan speed" FontSize="13" FontWeight="SemiBold"
+                                       FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
+                                       Margin="0,0,0,4"/>
+                            <TextBlock Text="How quickly a library scans depends mostly on which checks are on. Each check adds time per minute of audio, so a big library multiplies it. The Guide topic &quot;How long scans take&quot; explains the labels."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="CheckSpeedList" FontSize="12" LineHeight="18" TextWrapping="Wrap"
+                                       FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextSecondary}"
+                                       Margin="0,0,0,8"/>
+                            <CheckBox x:Name="ChkSlowScanPrompt" Content="Offer to skip the slower checks before a long scan"
+                                      Foreground="{DynamicResource TextSecondary}" FontSize="12"
+                                      FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,14"
+                                      Checked="SlowScanPrompt_Changed" Unchecked="SlowScanPrompt_Changed"/>
+
+                            <!-- Columns & Features -->
+                            <TextBlock Text="Columns &amp; Features" FontSize="13" FontWeight="SemiBold"
+                                       FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
+                                       Margin="0,18,0,6"/>
+                            <TextBlock Text="Choose which columns appear in the results table. Quality checks also decide whether that check runs during a scan."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,4" TextWrapping="Wrap"/>
+                            <StackPanel x:Name="ColumnsSection">
+                                <StackPanel.Resources>
+                                    <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                                        <Setter Property="FontSize" Value="12"/>
+                                        <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}"/>
+                                        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+                                        <Setter Property="Margin" Value="0,0,12,6"/>
+                                    </Style>
+                                </StackPanel.Resources>
+                                <TextBlock Text="File info" FontSize="12" FontWeight="SemiBold"
+                                           FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextSecondary}"
+                                           Margin="0,10,0,2"/>
+                                <TextBlock Text="Only changes what the results table shows."
+                                           Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                           FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                                <UniformGrid Columns="3">
+                                    <CheckBox x:Name="ColFavoriteCb" Content="★ Favorite"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColStatusCb" Content="Status"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColTitleCb" Content="Title"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColArtistCb" Content="Artist"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColFilenameCb" Content="Filename"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColPathCb" Content="Path"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColFormatCb" Content="Format"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColSizeCb" Content="Size"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColDurationCb" Content="Duration"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColDateModifiedCb" Content="Date modified"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColDateCreatedCb" Content="Date created"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                </UniformGrid>
+                                <TextBlock Text="Audio properties" FontSize="12" FontWeight="SemiBold"
+                                           FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextSecondary}"
+                                           Margin="0,10,0,2"/>
+                                <TextBlock Text="Only changes what the results table shows."
+                                           Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                           FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                                <UniformGrid Columns="3">
+                                    <CheckBox x:Name="ColSampleRateCb" Content="Sample rate"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColBitsCb" Content="Bits"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColChCb" Content="Channels"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColBitrateCb" Content="Bitrate"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColActualBRCb" Content="Detected bitrate"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColMaxFreqCb" Content="Max frequency"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColReplayGainCb" Content="ReplayGain"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColTrueHdCb" Content="Surround / Immersive"
+                                              ToolTip="Show TrueHD/MLP channel layouts and Dolby Atmos signaling, including Digital Plus. Hiding this column does not disable decoding or integrity checks."
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColLraCb" Content="Loudness range (LRA)"
+                                              ToolTip="How much the loudness varies across the track, in LU (EBU Tech 3342). Measured by the LUFS check, which this turns on. Files scanned before this column existed fill in when refreshed."
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColPlrCb" Content="Peak-to-loudness (PLR)"
+                                              ToolTip="True peak minus integrated loudness. Low values point to heavy limiting. Turns on the True Peak and LUFS checks it needs."
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                </UniformGrid>
+                                <TextBlock Text="Quality checks" FontSize="12" FontWeight="SemiBold"
+                                           FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextSecondary}"
+                                           Margin="0,10,0,2"/>
+                                <TextBlock x:Name="QualityChecksDescription" Text="Turning a check off stops it from running and hides its column."
+                                           Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                           FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                                <UniformGrid Columns="3">
+                                    <CheckBox x:Name="ColClippingCb" Content="Clipping"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColStereoCb" Content="Fake stereo"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColMqaCb" Content="MQA"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColResolutionCb" Content="Resolution"
+                                              ToolTip="Checks how many of a file's bits and how much of its sample rate actually carry audio."
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColBpmCb" Content="BPM"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColDRCb" Content="Dynamic range"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColTruePeakCb" Content="True Peak"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColLufsCb" Content="LUFS"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColSilenceCb" Content="Silence"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="Col8DCb" Content="8D"
+                                              ToolTip="Detects &quot;8D&quot; mixes, where the sound circles around your head. Reads each stereo file in full."
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColHdcdCb" Content="HDCD"
+                                              ToolTip="Detects HDCD-encoded CD audio. Needs the extended formats (FFmpeg) and decodes each CD-format file once more."
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColAiCb" Content="AI"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                    <CheckBox x:Name="ColRipLogCb" Content="Rip log"
+                                              Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
+                                </UniformGrid>
+                            </StackPanel>
+                            <TextBlock Text="Whole-file checks (slower)" FontSize="12" FontWeight="SemiBold"
+                                       FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextSecondary}"
+                                       Margin="0,10,0,2"/>
+                            <TextBlock Text="These read every file from start to finish, so they add the most scan time. Off by default."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                            <StackPanel x:Name="ExtraChecksHost"/>
+
+
+                            <!-- Silence detection -->
+                            <TextBlock Text="Silence detection" FontSize="13" FontWeight="SemiBold"
+                                       FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
+                                       Margin="0,18,0,6"/>
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                 <CheckBox x:Name="ChkSilenceMinGap" Content="Flag gaps longer than"
                                           Foreground="{DynamicResource TextSecondary}" FontSize="13"
@@ -1247,7 +1545,7 @@
                                            FontFamily="{DynamicResource AppFontFamily}"/>
                             </StackPanel>
                             <TextBlock Text="Overrides the default 500 ms minimum silence gap for mid-track flagging."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,0,0,8" TextWrapping="Wrap"/>
 
                             <!-- Edge-skip threshold -->
@@ -1266,16 +1564,19 @@
                                            FontFamily="{DynamicResource AppFontFamily}"/>
                             </StackPanel>
                             <TextBlock Text="Suppresses leading/trailing silence flags within the specified zone at each end of the file."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,0,0,8" TextWrapping="Wrap"/>
 
                             <!-- Always full analysis -->
+                            <TextBlock Text="Full-file analysis" FontSize="13" FontWeight="SemiBold"
+                                       FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
+                                       Margin="0,18,0,6"/>
                             <CheckBox x:Name="ChkAlwaysFullAnalysis" Content="Always analyze the entire audio file (much slower)"
                                       Foreground="{DynamicResource TextSecondary}" FontSize="13"
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,4,0,4"
                                       Checked="SilenceOption_Changed" Unchecked="SilenceOption_Changed"/>
                             <TextBlock Text="Forces a complete sample-by-sample pass even when Silence, DR, True Peak, and LUFS detection are all disabled. Useful for bitrate/encoder analysis only."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,0,0,0" TextWrapping="Wrap"/>
 
                             <!-- Hz Cutoff Allow Setting (F13) -->
@@ -1295,130 +1596,168 @@
                                            FontFamily="{DynamicResource AppFontFamily}"/>
                             </StackPanel>
                             <TextBlock Text="When enabled, files whose frequency cutoff meets or exceeds this threshold will not be flagged as low-quality. Default: 19,600 Hz. Off by default."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,0,0,0" TextWrapping="Wrap"/>
+
+                            <!-- Hi-res upsampling verdict policy -->
+                            <TextBlock Text="Hi-Res Upsampling" FontSize="13" FontWeight="SemiBold"
+                                       FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
+                                       Margin="0,18,0,6"/>
+                            <CheckBox x:Name="ChkFlagHiResUpsampling" Content="Flag likely hi-res upsampling as FAKE"
+                                      Foreground="{DynamicResource TextSecondary}" FontSize="13"
+                                      FontFamily="{DynamicResource AppFontFamily}" Margin="0,4,0,4"
+                                      Checked="HiResUpsampling_Changed" Unchecked="HiResUpsampling_Changed"/>
+                            <TextBlock Text="On by default: likely 44.1/48 kHz upsampling is marked FAKE in Quality. Turn this off to keep it as separate Resolution evidence. Applies to new scans and reanalysis."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                       FontFamily="{DynamicResource AppFontFamily}" Margin="22,0,0,0" TextWrapping="Wrap"/>
+
+                            <!-- MDCT frame-alignment check -->
+                            <TextBlock Text="Deep Transcode Check" FontSize="13" FontWeight="SemiBold"
+                                       FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
+                                       Margin="0,18,0,6"/>
+                            <CheckBox x:Name="ChkMdctAlignment" Content="Check MDCT frame alignment (slower)"
+                                      Foreground="{DynamicResource TextSecondary}" FontSize="13"
+                                      FontFamily="{DynamicResource AppFontFamily}" Margin="0,4,0,4"
+                                      Checked="MdctAlignment_Changed" Unchecked="MdctAlignment_Changed"/>
+                            <TextBlock Text="Catches a lossy source that the frequency cutoff cannot: an encoder run without a lowpass leaves content all the way to the top, so there is no spectral edge to measure, but the audio still carries the codec's quantization grid. Adds about 1.2 seconds per minute of audio, and only runs on lossless files that already passed the cutoff check."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                       FontFamily="{DynamicResource AppFontFamily}" Margin="22,0,0,0" TextWrapping="Wrap"/>
+                            <TextBlock Text="Verified against ffmpeg AAC at 320 kbps. It cannot see Opus or MP3 sources, or anything resampled after decoding, and it never marks a file Fake on its own — it downgrades to Unknown so you can look closer."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                       FontFamily="{DynamicResource AppFontFamily}" Margin="22,4,0,0" TextWrapping="Wrap"/>
 
                             <!-- AI Detection -->
                             <TextBlock Text="AI Detection" FontSize="13" FontWeight="SemiBold"
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,18,0,8"/>
 
-                            <CheckBox x:Name="ChkDefaultAi" Content="Default AI Detection (Watermark / Metadata)"
+                            <Button Content="View detection capabilities…" Click="AiCapabilities_Click" Style="{StaticResource SmallButton}"
+                                    HorizontalAlignment="Left" Margin="0,0,0,4" Padding="10,4"
+                                    FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
+                                    Background="{DynamicResource ButtonBg}" Foreground="{DynamicResource TextPrimary}"
+                                    BorderBrush="{DynamicResource ButtonBorder}" Cursor="Hand"/>
+                            <TextBlock Text="Shows supported detection methods and the status of optional components and API keys."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,2,0,10" TextWrapping="Wrap"/>
+
+                            <TextBlock Text="Local checks (audio stays on this device)" FontSize="12" FontWeight="SemiBold"
+                                       FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextSecondary}"
+                                       Margin="0,6,0,6"/>
+                            <CheckBox x:Name="ChkDefaultAi" Content="Local AI Provenance Detection"
                                       Foreground="{DynamicResource TextSecondary}" FontSize="13"
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,2"
                                       Checked="DefaultAi_Changed" Unchecked="DefaultAi_Changed"/>
-                            <TextBlock Text="Scans metadata, watermarks, and known AI markers. Unlimited, no network needed."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                            <TextBlock Text="Optional C2PA validation, installed local watermark checks, and declared AI metadata checks. Audio stays on this device. Off by default; local models add scan time when enabled."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,8" TextWrapping="Wrap"/>
+
+                            <StackPanel Orientation="Horizontal" Margin="22,0,0,4">
+                                <TextBlock Text="Local scan depth:" VerticalAlignment="Center" FontSize="12"
+                                           Foreground="{DynamicResource TextSecondary}" FontFamily="{DynamicResource AppFontFamily}"/>
+                                <ComboBox x:Name="AiModeCombo" Width="125" Margin="8,0,0,0"
+                                          SelectionChanged="AiMode_Changed">
+                                    <ComboBoxItem Content="Fast"/>
+                                    <ComboBoxItem Content="Standard"/>
+                                    <ComboBoxItem Content="Thorough"/>
+                                </ComboBox>
+                            </StackPanel>
+                            <TextBlock x:Name="AiDetectorPackStatusText" Margin="22,0,0,8" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontFamily="{DynamicResource AppFontFamily}"
+                                       TextWrapping="Wrap"/>
 
                             <CheckBox x:Name="ChkExperimentalAi" Content="Aggressive AI Detection (Spectral Analysis)"
                                       Foreground="{DynamicResource TextSecondary}" FontSize="13"
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,2"
                                       Checked="ExperimentalAi_Changed" Unchecked="ExperimentalAi_Changed"/>
                             <TextBlock Text="⚠ Uses spectral analysis (ultrasonic energy, stereo correlation, spectral regularity) to detect AI-generated audio. This will produce more false positives than standard detection but can catch AI audio that has been stripped of metadata markers."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,8" TextWrapping="Wrap"/>
 
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,2">
-                                <CheckBox x:Name="ChkSHLabsAi" Content="SH Labs AI Audio Detection (API)"
-                                          Foreground="{DynamicResource TextSecondary}" FontSize="13"
-                                          FontFamily="{DynamicResource AppFontFamily}"
-                                          Checked="SHLabsAi_Changed" Unchecked="SHLabsAi_Changed"/>
-                                <TextBlock x:Name="SHLabsPrivacyIcon" Text=" ⚠️" FontSize="14"
-                                           VerticalAlignment="Center" Cursor="Hand"
-                                           ToolTip="View SH Labs privacy information"
-                                           PreviewMouseLeftButtonDown="SHLabsPrivacyIcon_Click"/>
-                            </StackPanel>
-                            <TextBlock Text="AI audio detection via SH Labs. Can be better at detecting certain types of AI audio compared to the other options, but limited to 15 scans/day and 100/month. ⚠ Enabling this will significantly slow down scanning as each file must be uploaded for analysis. When the limit is reached, your other selected detection methods will be used instead."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
-                                       FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,4" TextWrapping="Wrap"/>
-                            <TextBlock x:Name="SHLabsQuotaText" Text=""
-                                       Foreground="{DynamicResource AccentColor}" FontSize="11"
-                                       FontFamily="{DynamicResource AppFontFamily}" Margin="22,0,0,6"/>
-
-                            <TextBlock Text="Use your own SH Labs API key (optional):" FontSize="12"
+                            <TextBlock Text="Online checks" FontSize="12" FontWeight="SemiBold"
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextSecondary}"
-                                       Margin="22,4,0,4"/>
-                            <StackPanel Orientation="Horizontal" Margin="22,0,0,2">
-                                <TextBox x:Name="SHLabsApiKeyBox" Width="280" FontSize="12"
-                                         FontFamily="{DynamicResource AppFontFamily}" Padding="4,3"
-                                         Background="{DynamicResource InputBg}"
-                                         Foreground="{DynamicResource TextPrimary}"
-                                         BorderBrush="{DynamicResource ButtonBorder}"
-                                         TextChanged="SHLabsApiKey_Changed"/>
-                                <Button Content="Clear" Margin="8,0,0,0"
-                                        Click="SHLabsApiKeyClear_Click" Style="{StaticResource SmallButton}"/>
-                            </StackPanel>
-                            <TextBlock Text="With your own key, audio goes directly to SH Labs — no proxy, no rate limits, no data collection by AudioAuditor."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
-                                       FontFamily="{DynamicResource AppFontFamily}" Margin="22,3,0,0" TextWrapping="Wrap"/>
-
-                            <!-- Columns & Features -->
-                            <TextBlock Text="Columns &amp; Features" FontSize="13" FontWeight="SemiBold"
-                                       FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
-                                       Margin="0,18,0,8"/>
-                            <TextBlock Text="Toggle which columns and analysis features are enabled. Disabled analysis features won't run or appear in the results table."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Margin="0,14,0,2"/>
+                            <TextBlock Text="These upload audio to a third party, may cost money, and ask for consent separately. Offline mode blocks all of them."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,8" TextWrapping="Wrap"/>
-                            <WrapPanel Orientation="Horizontal">
-                                <CheckBox x:Name="ColFavoriteCb" Content="★ Favorite" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColStatusCb" Content="Status" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColTitleCb" Content="Title" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColArtistCb" Content="Artist" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColFilenameCb" Content="Filename" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColPathCb" Content="Path" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColSampleRateCb" Content="Sample Rate" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColBitsCb" Content="Bits" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColChCb" Content="Ch" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColDurationCb" Content="Duration" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColSizeCb" Content="Size" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColBitrateCb" Content="Bitrate" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColActualBRCb" Content="Actual BR" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColFormatCb" Content="Format" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColMaxFreqCb" Content="Max Freq" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColClippingCb" Content="Clipping" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColBpmCb" Content="BPM" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColReplayGainCb" Content="Replay Gain" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColDRCb" Content="DR" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColMqaCb" Content="MQA" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColAiCb" Content="AI" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColStereoCb" Content="Fake Stereo" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColSilenceCb" Content="Silence" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColDateModifiedCb" Content="Date Modified" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColDateCreatedCb" Content="Date Created" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColTruePeakCb" Content="True Peak" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColLufsCb" Content="LUFS" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                                <CheckBox x:Name="ColRipLogCb" Content="Rip Log" Margin="0,0,12,6" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
-                                          Foreground="{DynamicResource TextPrimary}" Checked="ColumnVisibility_Changed" Unchecked="ColumnVisibility_Changed"/>
-                            </WrapPanel>
 
+                            <CheckBox x:Name="ChkOpenAiBatch" Content="Verify supported OpenAI SynthID during scans"
+                                      Foreground="{DynamicResource TextSecondary}" FontSize="13"
+                                      FontFamily="{DynamicResource AppFontFamily}" Margin="0,2,0,2"
+                                      Checked="OpenAiBatch_Changed" Unchecked="OpenAiBatch_Changed"/>
+                            <TextBlock Text="Optional remote verification. Audio or representative excerpts are uploaded to OpenAI. This is off by default and OpenAI states provenance checks are not eligible for Zero Data Retention."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                       FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,4" TextWrapping="Wrap"/>
+                            <CheckBox x:Name="ChkResembleWatermark" Content="Check Resemble PerTh v1 and v2 during scans"
+                                      Foreground="{DynamicResource TextSecondary}" FontSize="13"
+                                      FontFamily="{DynamicResource AppFontFamily}" Margin="0,2,0,2"
+                                      Checked="ResembleWatermark_Changed" Unchecked="ResembleWatermark_Changed"/>
+                            <TextBlock Text="Optional direct upload to Resemble with your own API key, up to 25 MB per file. Checks PerTh v1 and v2 using Detect plus Watermark analysis; both can incur charges. Zero-retention mode is requested to delete submitted media after analysis; detection results remain. Fresh consent is required for this route. Off by default."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                       FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,4" TextWrapping="Wrap"/>
+                            <TextBlock Text="Resemble API key:" FontSize="12" Margin="22,4,0,4"
+                                       Foreground="{DynamicResource TextSecondary}" FontFamily="{DynamicResource AppFontFamily}"/>
+                            <StackPanel Orientation="Horizontal" Margin="22,0,0,5">
+                                <PasswordBox x:Name="ResembleApiKeyBox" Width="280" Padding="4,3"
+                                             PasswordChanged="ResembleApiKey_Changed"/>
+                                <Button Content="Clear" Margin="8,0,0,0" Click="ResembleApiKeyClear_Click"
+                                        Style="{StaticResource SmallButton}"/>
+                            </StackPanel>
+
+                            <TextBlock Text="OpenAI API key:" FontSize="12" Margin="22,4,0,4"
+                                       Foreground="{DynamicResource TextSecondary}" FontFamily="{DynamicResource AppFontFamily}"/>
+                            <StackPanel Orientation="Horizontal" Margin="22,0,0,5">
+                                <PasswordBox x:Name="OpenAiApiKeyBox" Width="280" Padding="4,3"
+                                             PasswordChanged="OpenAiApiKey_Changed"/>
+                                <Button Content="Clear" Margin="8,0,0,0" Click="OpenAiApiKeyClear_Click"
+                                        Style="{StaticResource SmallButton}"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="22,0,0,8">
+                                <Button Content="Google SynthID info" Tag="https://deepmind.google/models/synthid/"
+                                        Click="OfficialVerifierLink_Click" Style="{StaticResource SmallButton}"/>
+                                <Button Content="ElevenLabs detector" Margin="8,0,0,0"
+                                        Tag="https://elevenlabs.io/docs/eleven-creative/audio-tools/audio-detector"
+                                        Click="OfficialVerifierLink_Click" Style="{StaticResource SmallButton}"/>
+                            </StackPanel>
+
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,2">
+                                <Image Source="/Resources/cosmic-logo.png" Width="16" Height="16" Margin="0,0,6,0"
+                                       VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                <CheckBox x:Name="ChkCosmicAi" Content="COSMIC AI Music Detection (online)"
+                                          Foreground="{DynamicResource TextSecondary}" FontSize="13"
+                                          FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center"
+                                          Checked="CosmicAi_Changed" Unchecked="CosmicAi_Changed"/>
+                                <TextBlock x:Name="CosmicPrivacyIcon" Text=" ⓘ" FontSize="14"
+                                           VerticalAlignment="Center" Cursor="Hand"
+                                           Foreground="{DynamicResource AccentColor}"
+                                           ToolTip="What COSMIC receives and keeps"
+                                           PreviewMouseLeftButtonDown="CosmicPrivacyIcon_Click" services:KeyboardAction.Event="PreviewMouseLeftButtonDown" AutomationProperties.Name="COSMIC upload information"/>
+                            </StackPanel>
+                            <TextBlock Text="Uploads each scanned file to COSMIC (cosmic.audio) for AI music analysis. To use COSMIC here, connect your API key; API access depends on your COSMIC plan. Recordings under 20 seconds are not judged. Uploading adds scan time. Off by default."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                       FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,4" TextWrapping="Wrap"/>
+                            <TextBlock Text="COSMIC API key:" FontSize="12" Margin="22,4,0,4"
+                                       Foreground="{DynamicResource TextSecondary}" FontFamily="{DynamicResource AppFontFamily}"/>
+                            <StackPanel Orientation="Horizontal" Margin="22,0,0,5">
+                                <PasswordBox x:Name="CosmicApiKeyBox" Width="280" Padding="4,3"
+                                             PasswordChanged="CosmicApiKey_Changed"/>
+                                <Button Content="Clear" Margin="8,0,0,0" Click="CosmicApiKeyClear_Click"
+                                        Style="{StaticResource SmallButton}"/>
+                            </StackPanel>
+                            <TextBlock x:Name="CosmicKeyStatusText" Margin="22,0,0,4" FontSize="11"
+                                       Foreground="{DynamicResource AccentColor}" FontFamily="{DynamicResource AppFontFamily}"
+                                       TextWrapping="Wrap"/>
+                            <StackPanel Orientation="Horizontal" Margin="22,0,0,8">
+                                <Button Content="Get an API key" Tag="https://cosmic.audio/account.html"
+                                        Click="OfficialVerifierLink_Click" Style="{StaticResource SmallButton}"/>
+                                <Button Content="Plans &amp; credits" Margin="8,0,0,0" Tag="https://cosmic.audio/pricing.html"
+                                        Click="OfficialVerifierLink_Click" Style="{StaticResource SmallButton}"/>
+                                <Button Content="About COSMIC" Margin="8,0,0,0"
+                                        Click="AboutCosmic_Click" Style="{StaticResource SmallButton}"/>
+                            </StackPanel>
+                            <CheckBox x:Name="ChkCosmicAskEachScan" Content="Ask before each scan that uses COSMIC"
+                                      Foreground="{DynamicResource TextSecondary}" FontSize="12"
+                                      FontFamily="{DynamicResource AppFontFamily}" Margin="22,0,0,8"
+                                      Checked="CosmicAskEachScan_Changed" Unchecked="CosmicAskEachScan_Changed"/>
                         </StackPanel>
                     </ScrollViewer>
                 </TabItem>
@@ -1437,7 +1776,7 @@
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,4"
                                       Checked="ScanCache_Changed" Unchecked="ScanCache_Changed"/>
                             <TextBlock Text="Caches analysis results locally so previously scanned files load instantly without re-analysis. Only uses cached data when the file hasn't been modified (same path, size, and date)."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,6" TextWrapping="Wrap"/>
                             <StackPanel Orientation="Horizontal" Margin="22,0,0,0">
                                 <Button x:Name="BtnClearCache" Content="Clear Cache"
@@ -1456,7 +1795,7 @@
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,14,0,4"
                                       Checked="FocusNewFiles_Changed" Unchecked="FocusNewFiles_Changed"/>
                             <TextBlock Text="After an import finishes, selects and scrolls to the first added song without changing the current search or filter."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,0" TextWrapping="Wrap"/>
 
                             <!-- Restore last session -->
@@ -1465,7 +1804,7 @@
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,18,0,4"
                                       Checked="RestoreLastSession_Changed" Unchecked="RestoreLastSession_Changed"/>
                             <TextBlock Text="Remembers the files and folders you had loaded and offers to restore them next time you open AudioAuditor. Pairs with scan cache so the restored list loads instantly."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,0" TextWrapping="Wrap"/>
 
                             <!-- Local Stats Collection -->
@@ -1474,7 +1813,7 @@
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,18,0,4"
                                       Checked="StatsCollection_Changed" Unchecked="StatsCollection_Changed"/>
                             <TextBlock Text="Collects scanned files, listening time, top tracks/artists, and audio quality metrics locally. 100% offline — nothing is ever uploaded. Default: OFF."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,0" TextWrapping="Wrap"/>
                             <Button Content="View Your Wrapped" Style="{StaticResource SmallButton}"
                                     Click="ViewWrapped_Click" Padding="10,4" Margin="22,8,0,0"
@@ -1487,7 +1826,7 @@
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,18,0,4"
                                       Checked="CrashLogging_Changed" Unchecked="CrashLogging_Changed"/>
                             <TextBlock Text="When enabled, unhandled errors are saved to a local file on your PC. These logs never leave your machine and are only used to help diagnose issues."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,4" TextWrapping="Wrap"/>
                             <StackPanel Orientation="Horizontal" Margin="22,2,0,0">
                                 <Button x:Name="BtnViewCrashLogs" Content="View Logs"
@@ -1507,7 +1846,7 @@
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,18,0,4"
                                       Checked="CloseToTray_Changed" Unchecked="CloseToTray_Changed"/>
                             <TextBlock Text="When enabled, closing the window sends it to the system tray instead of exiting. Playback and analysis continue in the background. Right-click the tray icon to exit."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,0" TextWrapping="Wrap"/>
 
                             <!-- Favorites (F9) -->
@@ -1530,7 +1869,8 @@
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,4,0,0" TextWrapping="Wrap"/>
 
                             <!-- Performance -->
-                            <TextBlock Text="Performance" FontSize="14" FontWeight="SemiBold"
+                            <StackPanel x:Name="PerformanceSettingsSection">
+<TextBlock Text="Performance" FontSize="14" FontWeight="SemiBold"
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,20,0,8"/>
 
@@ -1539,7 +1879,7 @@
                                       Content="Battery Saver" FontSize="13"
                                       Checked="BatterySaver_Changed" Unchecked="BatterySaver_Changed"/>
                             <TextBlock Text="Reduces power use by disabling ambient animations: Now Playing backgrounds, cover glow, lyric transitions, waveform and playbar effects, and the visualizer."
-                                       FontSize="11" Foreground="{DynamicResource TextDim}"
+                                       FontSize="11" Foreground="{DynamicResource TextMuted}"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,4,0,8" TextWrapping="Wrap"/>
 
                             <!-- Visualizer override: the one area Battery Saver can be told to spare -->
@@ -1548,7 +1888,7 @@
                                       FontSize="13" Margin="22,8,0,0"
                                       Checked="BatterySaverKeepVisualizer_Changed" Unchecked="BatterySaverKeepVisualizer_Changed"/>
                             <TextBlock Text="Overrides Battery Saver for the visualizer only — it keeps animating while the rest of the program is paused."
-                                       FontSize="11" Foreground="{DynamicResource TextDim}"
+                                       FontSize="11" Foreground="{DynamicResource TextMuted}"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="44,2,0,0" TextWrapping="Wrap"/>
 
                             <!-- GPU acceleration -->
@@ -1557,17 +1897,17 @@
                                     <ColumnDefinition Width="130"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Hardware acceleration:"
+                                <TextBlock Grid.Column="0" Text="Interface rendering:"
                                            FontSize="13" FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center"
                                            Foreground="{DynamicResource TextSecondary}"/>
                                 <ComboBox Grid.Column="1" x:Name="GpuRenderModeCombo" FontSize="13"
                                           SelectionChanged="GpuRenderMode_Changed"/>
                             </Grid>
                             <TextBlock x:Name="GpuRenderTierText" Text=""
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="130,4,0,0" TextWrapping="Wrap"/>
-                            <TextBlock Text="Auto lets Windows decide. Force software (CPU only) helps if your GPU driver causes glitches or crashes. Changes apply after restart."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                            <TextBlock Text="Controls interface rendering only; audio analysis runs on the CPU. Auto allows GPU rendering when supported. Force software uses the CPU. Changes apply after restart."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="130,2,0,0" TextWrapping="Wrap"/>
 
                             <Grid Margin="0,14,0,0">
@@ -1587,17 +1927,17 @@
                                          BorderBrush="{DynamicResource ButtonBorder}" Padding="4,2"
                                          TextChanged="CustomCpu_Changed"/>
                                 <TextBlock Text=" threads" FontSize="13" FontFamily="{DynamicResource AppFontFamily}"
-                                           Foreground="{DynamicResource TextDim}" VerticalAlignment="Center"/>
+                                           Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
                             </StackPanel>
                             <TextBlock x:Name="ConcurrencyInfoText" Text=""
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                             <Grid Margin="0,12,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="130"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Memory Limit:"
+                                <TextBlock Grid.Column="0" Text="Memory threshold"
                                            FontSize="13" FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center"
                                            Foreground="{DynamicResource TextSecondary}"/>
                                 <ComboBox Grid.Column="1" x:Name="MemoryLimitCombo" FontSize="13"
@@ -1609,11 +1949,12 @@
                                          BorderBrush="{DynamicResource ButtonBorder}" Padding="4,2"
                                          TextChanged="CustomMem_Changed"/>
                                 <TextBlock Text=" MB" FontSize="13" FontFamily="{DynamicResource AppFontFamily}"
-                                           Foreground="{DynamicResource TextDim}" VerticalAlignment="Center"/>
+                                           Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
                             </StackPanel>
                             <TextBlock x:Name="MemoryInfoText" Text=""
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
                             <!-- Rename Pattern -->
                             <TextBlock Text="Quick Rename Pattern" FontSize="14" FontWeight="SemiBold"
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
@@ -1621,10 +1962,10 @@
                             <RadioButton x:Name="RbRenameFake" Content="Filename + [FAKE + Bitrate]"
                                          Margin="0,0,0,6" FontSize="13"
                                          Checked="RenamePattern_Changed"/>
-                            <RadioButton x:Name="RbRenameStatusActual" Content="Filename + [Status + Actual Bitrate]"
+                            <RadioButton x:Name="RbRenameStatusActual" Content="Filename + [Status + Detected Bitrate]"
                                          Margin="0,0,0,6" FontSize="13"
                                          Checked="RenamePattern_Changed"/>
-                            <RadioButton x:Name="RbRenameStatusBoth" Content="Filename + [Status + Bitrate + Actual Bitrate]"
+                            <RadioButton x:Name="RbRenameStatusBoth" Content="Filename + [Status + Bitrate + Detected Bitrate]"
                                          Margin="0,0,0,6" FontSize="13"
                                          Checked="RenamePattern_Changed"/>
 
@@ -1694,7 +2035,7 @@
                                            FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center" Margin="10,0,0,0"/>
                             </StackPanel>
                             <TextBlock Text="Clears in-memory cached spectrograms for the current session. The next time you click a file its spectrogram will be regenerated."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,4,0,0" TextWrapping="Wrap"/>
 
                         </StackPanel>
@@ -1722,25 +2063,40 @@
                             </Grid>
 
                             <!-- Spectrogram Export Quality -->
-                            <TextBlock Text="Spectrogram Export" FontSize="13" FontWeight="SemiBold"
+                            <TextBlock Text="Spectrograms" FontSize="13" FontWeight="SemiBold"
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,16,0,6"/>
                             <CheckBox x:Name="ChkSpectHiFi"
-                                      Content="High-Fidelity spectrogram (16384 FFT, Blackman-Harris window)"
+                                      Content="High-Fidelity spectrogram (16384-point FFT)"
                                       Foreground="{DynamicResource TextSecondary}" FontSize="13"
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,2"
                                       Checked="SpectOption_Changed" Unchecked="SpectOption_Changed"/>
                             <TextBlock Text="Produces sharper frequency detail at the cost of longer render time. Recommended for lossy artifact inspection."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,0,0,8" TextWrapping="Wrap"/>
-                            <CheckBox x:Name="ChkSpectMagma"
-                                      Content="Scientific color theme (Magma perceptual gradient)"
-                                      Foreground="{DynamicResource TextSecondary}" FontSize="13"
-                                      FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,2"
-                                      Checked="SpectOption_Changed" Unchecked="SpectOption_Changed"/>
-                            <TextBlock Text="Replaces the default heatmap with a perceptually uniform dark-purple-to-yellow gradient."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
-                                       FontFamily="{DynamicResource AppFontFamily}" Margin="22,0,0,12" TextWrapping="Wrap"/>
+                            <Grid Margin="0,0,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="120"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Colors" FontSize="13" FontFamily="{DynamicResource AppFontFamily}"
+                                           VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}"/>
+                                <ComboBox Grid.Column="1" x:Name="SpectColormapCombo" FontSize="13"
+                                          SelectionChanged="SpectCombo_Changed"/>
+                            </Grid>
+                            <Grid Margin="0,0,0,2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="120"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Analysis window" FontSize="13" FontFamily="{DynamicResource AppFontFamily}"
+                                           VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}"/>
+                                <ComboBox Grid.Column="1" x:Name="SpectWindowCombo" FontSize="13"
+                                          SelectionChanged="SpectCombo_Changed"/>
+                            </Grid>
+                            <TextBlock Text="Kaiser keeps the area above a lossy cutoff the cleanest. Hann gives the narrowest tones but smears loud content into nearby frequencies."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,12" TextWrapping="Wrap"/>
 
                         </StackPanel>
                     </ScrollViewer>
@@ -1757,7 +2113,7 @@
                                        Margin="0,0,0,8"/>
                             <TextBlock TextWrapping="Wrap" FontSize="11" FontFamily="{DynamicResource AppFontFamily}"
                                        Foreground="{DynamicResource TextMuted}" Margin="0,0,0,8">
-                                <Run Text="Offline mode disables all internet features: lyrics, updates, SH Labs AI, Last.fm, translation, and Discord art. Local analysis and playback are unaffected."/>
+                                <Run Text="Offline mode disables all internet features: lyrics, updates, COSMIC and other online AI checks, Last.fm, translation, and Discord art. Local analysis and playback are unaffected."/>
                             </TextBlock>
                             <CheckBox x:Name="ChkOfflineMode" Content="Offline mode (disable all network calls)"
                                       Foreground="{DynamicResource TextSecondary}" FontSize="13"
@@ -2031,7 +2387,7 @@
                             </Expander>
 
                             <!-- ═══ Now Playing "Look Up This Song" services — collapsible ═══ -->
-                            <Expander IsExpanded="False" Margin="0,0,0,14"
+                            <Expander x:Name="NpSearchSettingsSection" IsExpanded="False" Margin="0,0,0,14"
                                       Foreground="{DynamicResource TextPrimary}">
                                 <Expander.Header>
                                     <TextBlock Text="Now Playing — Look Up This Song" FontSize="14" FontWeight="SemiBold"
@@ -2039,7 +2395,7 @@
                                 </Expander.Header>
                                 <StackPanel Margin="0,8,0,0">
                                     <TextBlock Text="The services shown by the magnifier button on the Now Playing bar. These are separate from the main window's search buttons — set up to 6, and uncheck &quot;Show&quot; to display fewer."
-                                               Foreground="{DynamicResource TextDim}" FontSize="11"
+                                               Foreground="{DynamicResource TextMuted}" FontSize="11"
                                                FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,6" TextWrapping="Wrap"/>
                                     <Button x:Name="NpSearchCopyFromMainBtn" Content="Copy from main window services"
                                             Style="{StaticResource SmallButton}" HorizontalAlignment="Left"
@@ -2054,6 +2410,10 @@
                             <TextBlock Text="Main Toolbar" FontSize="14" FontWeight="SemiBold"
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,20,0,8"/>
+                            <CheckBox x:Name="ChkShowRefreshButton" Content="Show Refresh button (always available in More)"
+                                      Foreground="{DynamicResource TextSecondary}" FontSize="13"
+                                      FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,4"
+                                      Checked="ShowRefreshButton_Changed" Unchecked="ShowRefreshButton_Changed"/>
                             <CheckBox x:Name="ChkShowWrappedButton" Content="Show Your Wrapped button"
                                       Foreground="{DynamicResource TextSecondary}" FontSize="13"
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,4"
@@ -2072,10 +2432,10 @@
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,0,0,8"/>
                             <TextBlock Text="Shows your currently playing track in your Discord status."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,6" TextWrapping="Wrap"/>
 
-                            <TextBlock Foreground="{DynamicResource TextDim}" FontSize="11"
+                            <TextBlock Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,8" TextWrapping="Wrap">
                                 <Run FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}">Setup:</Run>
                                 <Run>1. Go to</Run>
@@ -2134,7 +2494,7 @@
                                         Padding="4,2">
                                     <Button.Template>
                                         <ControlTemplate TargetType="Button">
-                                            <Border x:Name="bd" Background="Transparent" CornerRadius="3" Padding="4,2">
+                                            <Border x:Name="bd" Background="Transparent" CornerRadius="6" Padding="4,2">
                                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                             </Border>
                                             <ControlTemplate.Triggers>
@@ -2188,7 +2548,7 @@
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,20,0,8"/>
                             <TextBlock Text="Scrobbles tracks to your Last.fm account."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,8" TextWrapping="Wrap"/>
 
                             <Button Style="{StaticResource SmallButton}" Click="LastFmCreateApiKey_Click"
@@ -2243,7 +2603,7 @@
                                         Padding="4,2">
                                     <Button.Template>
                                         <ControlTemplate TargetType="Button">
-                                            <Border x:Name="bd" Background="Transparent" CornerRadius="3" Padding="4,2">
+                                            <Border x:Name="bd" Background="Transparent" CornerRadius="6" Padding="4,2">
                                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                             </Border>
                                             <ControlTemplate.Triggers>
@@ -2283,7 +2643,7 @@
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,20,0,8"/>
                             <TextBlock Text="Open-source Last.fm-compatible scrobbling. Uses the same API protocol on libre.fm."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,8" TextWrapping="Wrap"/>
 
                             <Grid Margin="0,0,0,6">
@@ -2327,7 +2687,7 @@
                                         Padding="4,2">
                                     <Button.Template>
                                         <ControlTemplate TargetType="Button">
-                                            <Border x:Name="bd" Background="Transparent" CornerRadius="3" Padding="4,2">
+                                            <Border x:Name="bd" Background="Transparent" CornerRadius="6" Padding="4,2">
                                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                             </Border>
                                             <ControlTemplate.Triggers>
@@ -2371,7 +2731,7 @@
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,20,0,8"/>
                             <TextBlock Text="Submit listens to your ListenBrainz account. Get your User Token from listenbrainz.org/profile."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,8" TextWrapping="Wrap"/>
 
                             <Grid Margin="0,0,0,6">
@@ -2415,7 +2775,7 @@
                                         Padding="4,2">
                                     <Button.Template>
                                         <ControlTemplate TargetType="Button">
-                                            <Border x:Name="bd" Background="Transparent" CornerRadius="3" Padding="4,2">
+                                            <Border x:Name="bd" Background="Transparent" CornerRadius="6" Padding="4,2">
                                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                             </Border>
                                             <ControlTemplate.Triggers>
@@ -2452,8 +2812,8 @@
                             <TextBlock Text="Maloja Scrobbling" FontSize="14" FontWeight="SemiBold"
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,20,0,8"/>
-                            <TextBlock Text="Submit listens to your self-hosted Maloja server via its ListenBrainz-compatible endpoint. Enter your server URL (e.g. https://maloja.example.com) and API key."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                            <TextBlock Text="Submit listens to your self-hosted Maloja server via its ListenBrainz-compatible endpoint. Enter your server URL (e.g. https://maloja.example.com) and API key. An http:// address only works on your home network."
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,8" TextWrapping="Wrap"/>
 
                             <Grid Margin="0,0,0,6">
@@ -2509,7 +2869,7 @@
                                         Padding="4,2">
                                     <Button.Template>
                                         <ControlTemplate TargetType="Button">
-                                            <Border x:Name="bd" Background="Transparent" CornerRadius="3" Padding="4,2">
+                                            <Border x:Name="bd" Background="Transparent" CornerRadius="6" Padding="4,2">
                                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                             </Border>
                                             <ControlTemplate.Triggers>
@@ -2546,7 +2906,7 @@
                             <TextBlock Text="Scrobble Thresholds" FontSize="14" FontWeight="SemiBold"
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
                                        Margin="0,20,0,8"/>
-                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextDim}"
+                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}"
                                        FontSize="11" FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,8"
                                        Text="Whichever rule is met first triggers a scrobble. Set a value to 0 to disable that rule. Last.fm spec defaults: 50% OR 240s, minimum track length 30s."/>
 
@@ -2575,7 +2935,7 @@
                                          TextChanged="ScrobbleThreshold_Changed"/>
                                 <TextBlock Grid.Row="0" Grid.Column="2" Text="% (0 disables)"
                                            FontSize="11" FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextDim}" Margin="6,0,0,0"/>
+                                           Foreground="{DynamicResource TextMuted}" Margin="6,0,0,0"/>
 
                                 <TextBlock Grid.Row="2" Grid.Column="0" Text="Scrobble at seconds played:"
                                            FontSize="12" FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center"
@@ -2588,7 +2948,7 @@
                                          TextChanged="ScrobbleThreshold_Changed"/>
                                 <TextBlock Grid.Row="2" Grid.Column="2" Text="seconds (0 disables)"
                                            FontSize="11" FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextDim}" Margin="6,0,0,0"/>
+                                           Foreground="{DynamicResource TextMuted}" Margin="6,0,0,0"/>
 
                                 <TextBlock Grid.Row="4" Grid.Column="0" Text="Minimum track length:"
                                            FontSize="12" FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center"
@@ -2601,7 +2961,7 @@
                                          TextChanged="ScrobbleThreshold_Changed"/>
                                 <TextBlock Grid.Row="4" Grid.Column="2" Text="seconds (tracks shorter than this are never scrobbled)"
                                            FontSize="11" FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextDim}" Margin="6,0,0,0"/>
+                                           Foreground="{DynamicResource TextMuted}" Margin="6,0,0,0"/>
                             </Grid>
 
                             <CheckBox x:Name="ChkPauseScrobbling" Content="Pause all scrobbling"
@@ -2648,7 +3008,7 @@
                                 <TextBox Grid.Column="1" x:Name="AcoustIdKeyBox"
                                          FontSize="12" FontFamily="Consolas"
                                          Background="{DynamicResource InputBg}" Foreground="{DynamicResource TextPrimary}"
-                                         BorderBrush="{DynamicResource Border}" Padding="6,4"
+                                         BorderBrush="{DynamicResource BorderColor}" Padding="6,4"
                                          TextChanged="AcoustIdKey_Changed"/>
                                 <Button Grid.Column="2" x:Name="BtnToggleAcoustIdVisibility"
                                         Click="ToggleAcoustIdVisibility_Click"
@@ -2658,7 +3018,7 @@
                                         Padding="4,2">
                                     <Button.Template>
                                         <ControlTemplate TargetType="Button">
-                                            <Border x:Name="bd" Background="Transparent" CornerRadius="3" Padding="4,2">
+                                            <Border x:Name="bd" Background="Transparent" CornerRadius="6" Padding="4,2">
                                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                             </Border>
                                             <ControlTemplate.Triggers>
@@ -2731,8 +3091,12 @@
                                       FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,0,4"
                                       Checked="PlayOption_Changed" Unchecked="PlayOption_Changed"/>
                             <TextBlock Text="Silently checks GitHub for a new version each time AudioAuditor starts."
-                                       Foreground="{DynamicResource TextDim}" FontSize="11"
+                                       Foreground="{DynamicResource TextMuted}" FontSize="11"
                                        FontFamily="{DynamicResource AppFontFamily}" Margin="22,2,0,0" TextWrapping="Wrap"/>
+
+                            <Button Content="Copy Diagnostic Information" Click="CopyDiagnostics_Click"
+                                    Style="{StaticResource SmallButton}" HorizontalAlignment="Left" Margin="0,16,0,0"
+                                    ToolTip="Copy version, rendering, decoder, and local detector status. No credentials or file paths are included."/>
 
                             <!-- Supporters -->
                             <TextBlock Text="Supporters" FontSize="14" FontWeight="SemiBold"
@@ -2751,12 +3115,14 @@
                                            Foreground="{DynamicResource TextSecondary}"/>
                             </StackPanel>
                             <TextBlock TextWrapping="Wrap" FontSize="11" FontFamily="{DynamicResource AppFontFamily}"
-                                       Foreground="{DynamicResource TextDim}" Margin="0,0,0,10">
+                                       Foreground="{DynamicResource TextMuted}" Margin="0,0,0,10">
                                 <Run>Want to see your name here? </Run>
                                 <Hyperlink NavigateUri="https://ko-fi.com/angelsoftware" RequestNavigate="Hyperlink_RequestNavigate" Foreground="{DynamicResource AccentColor}" TextDecorations="None">Donate on Ko-fi</Hyperlink>
                                 <Run> and send a message with your preferred username (keep it reasonable). I'll add you to the list!</Run>
                             </TextBlock>
 
+                            <TextBlock Text="Logo by ParsecFirefly." FontSize="12" Margin="0,8,0,4"
+                                       FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextSecondary}"/>
                             <!-- Open Source -->
                             <TextBlock Text="Open Source" FontSize="14" FontWeight="SemiBold"
                                        FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
@@ -2807,7 +3173,7 @@
                             <ControlTemplate TargetType="Button">
                                 <Border x:Name="authorBd" Background="{DynamicResource ButtonBg}"
                                         BorderBrush="{DynamicResource ButtonBorder}"
-                                        BorderThickness="1" CornerRadius="3" Padding="12,6">
+                                        BorderThickness="1" CornerRadius="6" Padding="12,6">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock Text="Angel" FontSize="13"
                                                    FontFamily="{DynamicResource AppFontFamily}"
@@ -2834,7 +3200,7 @@
                             <ControlTemplate TargetType="Button">
                                 <Border x:Name="supportBd" Background="{DynamicResource ButtonBg}"
                                         BorderBrush="{DynamicResource ButtonBorder}"
-                                        BorderThickness="1" CornerRadius="3" Padding="14,6">
+                                        BorderThickness="1" CornerRadius="6" Padding="14,6">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                         <TextBlock Text="Support AudioAuditor" FontSize="13" FontWeight="SemiBold"
                                                    FontFamily="{DynamicResource AppFontFamily}" Foreground="{DynamicResource TextPrimary}"
@@ -2866,7 +3232,7 @@
                                 <Border x:Name="bd"
                                         Background="{TemplateBinding Background}"
                                         BorderBrush="{TemplateBinding BorderBrush}"
-                                        BorderThickness="1" CornerRadius="3"
+                                        BorderThickness="1" CornerRadius="6"
                                         Padding="{TemplateBinding Padding}">
                                     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                 </Border>

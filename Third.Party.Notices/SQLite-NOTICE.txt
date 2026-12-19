@@ -1,0 +1,7 @@
+SQLite
+
+The SQLite library bundled with AudioAuditor (through SQLitePCLRaw's e_sqlite3 build) is in
+the public domain. Its authors have dedicated the code to the public domain, so no license
+is required to use, copy, modify or distribute it.
+
+Details: https://sqlite.org/copyright.html

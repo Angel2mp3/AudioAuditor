@@ -62,6 +62,9 @@ public static class LrcWriter
     public static string? Save(LyricsResult lyrics, string audioFilePath)
     {
         if (lyrics is null || !lyrics.HasLyrics) return null;
+        // Every track of a sheet would otherwise overwrite the same album.lrc.
+        if (CueVirtualTracks.TryGetRange(audioFilePath, out _, out _, out _))
+            throw new InvalidOperationException("Lyrics can't be saved for a track of a cue sheet.");
 
         string lrcPath = SidecarPath(audioFilePath);
         File.WriteAllLines(lrcPath, FormatLines(lyrics));

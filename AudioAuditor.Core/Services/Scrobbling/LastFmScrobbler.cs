@@ -16,6 +16,7 @@ namespace AudioQualityChecker.Services.Scrobbling
     public class LastFmScrobbler : IScrobbler
     {
         protected virtual string ApiUrl => "https://ws.audioscrobbler.com/2.0/";
+        protected virtual string AuthorizationUrl => "https://www.last.fm/api/auth/";
         public virtual string ServiceName => "Last.fm";
         public virtual string ProfileUrl =>
             string.IsNullOrEmpty(_username) ? "https://www.last.fm" : $"https://www.last.fm/user/{Uri.EscapeDataString(_username)}";
@@ -23,7 +24,10 @@ namespace AudioQualityChecker.Services.Scrobbling
         // A bare HttpClient defaults to a 100s timeout, which lets one unreachable endpoint stall a
         // submission (and the queue behind it) for over a minute. Every other network service here
         // sets an explicit budget; scrobbles are small POSTs, so 10s is generous.
-        private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
+        private readonly HttpClient _http;
+
+        public LastFmScrobbler() : this(new HttpClient { Timeout = TimeSpan.FromSeconds(10) }) { }
+        internal LastFmScrobbler(HttpClient http) => _http = http;
         private string _apiKey = "";
         private string _apiSecret = "";
         private string _sessionKey = "";
@@ -81,7 +85,7 @@ namespace AudioQualityChecker.Services.Scrobbling
 
                 string token = tokenEl.GetString()!;
                 _lastError = null;
-                string authUrl = $"https://www.last.fm/api/auth/?api_key={_apiKey}&token={token}";
+                string authUrl = $"{AuthorizationUrl}?api_key={Uri.EscapeDataString(_apiKey)}&token={Uri.EscapeDataString(token)}";
                 return (token, authUrl);
             }
             catch (Exception ex) { _lastError = $"{ServiceName}: {ex.Message}"; return null; }

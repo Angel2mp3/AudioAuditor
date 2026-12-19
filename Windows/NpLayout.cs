@@ -178,15 +178,24 @@ namespace AudioQualityChecker
             ThemeManager.NpVizPlacement = _npVizPlacement;
         }
 
-        private void NpSeedLayoutSliders(bool fullscreen)
+        /// <summary>Width of the column holding the cover and title: half the window, or all of it in art mode.</summary>
+        private double NpCoverColumnWidth() =>
+            Math.Max(300, _npLyricsHidden ? ActualWidth - 96 : (ActualWidth - 96) / 2); // 96 = margins 32+32+16+16
+
+        private NpAutoSizes NpCurrentAutoSizes() => NpAutoLayout.Compute(ActualHeight, NpCoverColumnWidth());
+
+        private void NpSeedLayoutSliders()
         {
             _npLayoutPopupInit = true;
-            NpLayoutCoverSlider.Value = _npCoverSize > 0 ? _npCoverSize : (fullscreen ? 420 : 300);
-            NpLayoutTitleSlider.Value = _npTitleSize > 0 ? _npTitleSize : (fullscreen ? 32 : 24);
-            NpLayoutSubSlider.Value = _npSubTextSize > 0 ? _npSubTextSize : (fullscreen ? 12 : 10);
-            NpLayoutLyricsSlider.Value = _npLyricsSize > 0 ? _npLyricsSize : (fullscreen ? 22 : 18);
+            var auto = NpCurrentAutoSizes();
+            NpLayoutCoverSlider.Value = _npCoverSize > 0 ? _npCoverSize : auto.Cover;
+            NpLayoutTitleSlider.Value = _npTitleSize > 0 ? _npTitleSize : auto.Title;
+            NpLayoutSubSlider.Value = _npSubTextSize > 0 ? _npSubTextSize : auto.SubText;
+            NpLayoutLyricsSlider.Value = _npLyricsSize > 0 ? _npLyricsSize : auto.Lyrics;
             NpLayoutLyricsPosSlider.Value = _npLyricsOffsetX;
-            NpLayoutVizSlider.Value = _npVizSize > 0 ? _npVizSize : (int)_npVizBarHeight;
+            NpLayoutVizSlider.Value = _npVizSize > 0 ? _npVizSize : (int)NpDefaultVizBarHeight;
+            _npSliderShown = ((int)NpLayoutCoverSlider.Value, (int)NpLayoutTitleSlider.Value, (int)NpLayoutSubSlider.Value,
+                (int)NpLayoutLyricsSlider.Value, (int)NpLayoutVizSlider.Value);
             NpLayoutCoverGlowSlider.Value = Math.Clamp(_npCoverGlowSize, 0, 2.0);
             if (NpFocusedLyricsBlurSlider != null)
                 NpFocusedLyricsBlurSlider.Value = Math.Clamp(_npFocusedLyricsBlurRadius, 0, 16.0);
@@ -246,41 +255,60 @@ namespace AudioQualityChecker
             _npLayoutProfileVisualizerEnabled = visualizerEnabled;
             NpLoadActiveLayoutProfile(fullscreen, visualizerEnabled);
             NpApplyVizPlacement();
-            if (NpLayoutPopup?.IsOpen == true)
-                NpSeedLayoutSliders(fullscreen);
+            if (NpMenuOpen)
+                NpSeedLayoutSliders();
             ThemeManager.SavePlayOptions();
             return true;
         }
 
-        private void NpLayoutCustomize_Click(object sender, RoutedEventArgs e)
+        private void NowPlayingPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (!_npVisible || WindowState == WindowState.Minimized) return;
+            NpApplyLayoutSizes();
+            if (NpMenuOpen)
+                NpSeedLayoutSliders();
+        }
+
+        private void NpLayoutCustomize_Click(object sender, RoutedEventArgs e) => NpRevealControl("layout");
+
+        private void NpPrepareLayoutEditor()
         {
             NpEnsureLayoutProfileForCurrentWindowState();
-            bool fs = WindowState == WindowState.Maximized;
-            NpSeedLayoutSliders(fs);
+            NpSeedLayoutSliders();
             NpRefreshLayoutProfilesList();
             NpRefreshButtonCustomizeList();
             NpRefreshSongInfoCustomizeList();
-            NpLayoutPopup.IsOpen = true;
-            NpLayoutPopup.Closed -= NpLayoutPopup_Closed;
-            NpLayoutPopup.Closed += NpLayoutPopup_Closed;
-        }
-
-        private void NpLayoutPopup_Closed(object? sender, EventArgs e)
-        {
-            NpSavePreferences();
         }
 
         private void NpLayoutSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
             if (_npLayoutPopupInit || !IsLoaded) return;
+            NpVisualPreviews.Request("layout", NpPreviewLayoutSliders);
+        }
+
+        /// <summary>
+        /// A slider that hasn't moved leaves its size alone. This handler runs for any slider in the
+        /// editor, and copying them all would turn every automatic size into a fixed one the moment
+        /// the user touched something unrelated, such as the glow.
+        /// </summary>
+        private static int NpSizeIfMoved(Slider slider, int current, ref int shown)
+        {
+            int value = (int)slider.Value;
+            if (value == shown) return current;
+            shown = value;
+            return value;
+        }
+
+        private void NpPreviewLayoutSliders()
+        {
             NpEnsureLayoutProfileForCurrentWindowState();
 
-            _npCoverSize = (int)NpLayoutCoverSlider.Value;
-            _npTitleSize = (int)NpLayoutTitleSlider.Value;
-            _npSubTextSize = (int)NpLayoutSubSlider.Value;
-            _npLyricsSize = (int)NpLayoutLyricsSlider.Value;
+            _npCoverSize = NpSizeIfMoved(NpLayoutCoverSlider, _npCoverSize, ref _npSliderShown.Cover);
+            _npTitleSize = NpSizeIfMoved(NpLayoutTitleSlider, _npTitleSize, ref _npSliderShown.Title);
+            _npSubTextSize = NpSizeIfMoved(NpLayoutSubSlider, _npSubTextSize, ref _npSliderShown.SubText);
+            _npLyricsSize = NpSizeIfMoved(NpLayoutLyricsSlider, _npLyricsSize, ref _npSliderShown.Lyrics);
             _npLyricsOffsetX = (int)NpLayoutLyricsPosSlider.Value;
-            _npVizSize = (int)NpLayoutVizSlider.Value;
+            _npVizSize = NpSizeIfMoved(NpLayoutVizSlider, _npVizSize, ref _npSliderShown.Viz);
             _npCoverGlowSize = NpLayoutCoverGlowSlider.Value;
             double blurRadius = Math.Clamp(NpFocusedLyricsBlurSlider.Value, 0, 16.0);
             if (Math.Abs(_npFocusedLyricsBlurRadius - blurRadius) > 0.001)
@@ -300,7 +328,7 @@ namespace AudioQualityChecker
             NpApplyBackdropSettingsFromLayout();
 
             // Live preview
-            NpApplyFullscreenScaling(WindowState == WindowState.Maximized);
+            NpApplyLayoutSizes();
         }
 
         private void NpApplyBackdropSettingsFromLayout()
@@ -312,16 +340,23 @@ namespace AudioQualityChecker
                 return;
             }
 
+            bool changed = ThemeManager.NpBackgroundHorizontalPosition != NpBackdropFocusXSlider.Value
+                || ThemeManager.NpBackgroundVerticalPosition != NpBackdropFocusYSlider.Value
+                || ThemeManager.NpBackgroundZoom != NpBackdropZoomSlider.Value
+                || ThemeManager.NpBackgroundBlur != NpBackdropBlurSlider.Value
+                || ThemeManager.NpBackgroundBrightness != NpBackdropBrightnessSlider.Value;
             ThemeManager.NpBackgroundHorizontalPosition = Math.Clamp(NpBackdropFocusXSlider.Value, 0, 1);
             ThemeManager.NpBackgroundVerticalPosition = Math.Clamp(NpBackdropFocusYSlider.Value, 0, 1);
             ThemeManager.NpBackgroundZoom = Math.Clamp(NpBackdropZoomSlider.Value, 1, 2.5);
             ThemeManager.NpBackgroundBlur = Math.Clamp(NpBackdropBlurSlider.Value, 0, 48);
             ThemeManager.NpBackgroundBrightness = Math.Clamp(NpBackdropBrightnessSlider.Value, 0.35, 1.6);
             NpSyncBackdropVerticalPreset();
+            if (!changed) return;
             NpRefreshBackdropFromSettings();
             // Brightness also drives the colormatch/drift background overlay — refresh it live.
-            if (_npColorMatchEnabled)
-                NpApplyColorMatchMode();
+            if (_npColorMatchEnabled && ThemeManager.NpColorMatchTargets.HasFlag(ColorMatchTarget.Backgrounds))
+                NpDarkOverlay.Background = new SolidColorBrush(
+                    System.Windows.Media.Color.FromArgb(NpColorMatchOverlayAlpha(), 0, 0, 0));
         }
 
         private void NpSyncBackdropVerticalPreset()
@@ -378,7 +413,7 @@ namespace AudioQualityChecker
             if (_npLayoutPopupInit || !IsLoaded) return;
             ThemeManager.NpTitleWrapEnabled = NpTitleWrapCheck.IsChecked == true;
             // Re-apply the title layout immediately. The envelope is unchanged, so nothing shifts.
-            NpApplyFullscreenScaling(WindowState == WindowState.Maximized);
+            NpApplyLayoutSizes();
             NpSavePreferences();
         }
 
@@ -398,7 +433,6 @@ namespace AudioQualityChecker
         private void NpResetLayoutControl(string key)
         {
             NpEnsureLayoutProfileForCurrentWindowState();
-            bool fs = WindowState == WindowState.Maximized;
 
             _npLayoutPopupInit = true;
             switch (key)
@@ -458,19 +492,15 @@ namespace AudioQualityChecker
                     break;
                 case "CoverSize":
                     _npCoverSize = 0;
-                    NpLayoutCoverSlider.Value = fs ? 420 : 300;
                     break;
                 case "TitleSize":
                     _npTitleSize = 0;
-                    NpLayoutTitleSlider.Value = fs ? 32 : 24;
                     break;
                 case "SubTextSize":
                     _npSubTextSize = 0;
-                    NpLayoutSubSlider.Value = fs ? 12 : 10;
                     break;
                 case "LyricsSize":
                     _npLyricsSize = 0;
-                    NpLayoutLyricsSlider.Value = fs ? 22 : 18;
                     break;
                 case "LyricsOffsetX":
                     _npLyricsOffsetX = 0;
@@ -478,7 +508,6 @@ namespace AudioQualityChecker
                     break;
                 case "VizSize":
                     _npVizSize = 0;
-                    NpLayoutVizSlider.Value = (int)_npVizBarHeight;
                     break;
                 case "CoverOffsetX":
                     _npCoverOffsetX = 0;
@@ -510,9 +539,10 @@ namespace AudioQualityChecker
                     break;
             }
             _npLayoutPopupInit = false;
+            NpSeedLayoutSliders();
 
             NpApplyCoverGlowScale();
-            NpApplyFullscreenScaling(fs);
+            NpApplyLayoutSizes();
             NpApplyFocusedLyricsEffects();
             NpRefreshBackdropFromSettings();
             NpSavePreferences();
@@ -547,45 +577,9 @@ namespace AudioQualityChecker
             _npArtistOffsetY = 0;
             _npVizOffsetY = 0;
 
-            bool fs = WindowState == WindowState.Maximized;
-            _npLayoutPopupInit = true;
-            NpLayoutCoverSlider.Value = fs ? 420 : 300;
-            NpLayoutTitleSlider.Value = fs ? 32 : 24;
-            NpLayoutSubSlider.Value = fs ? 12 : 10;
-            NpLayoutLyricsSlider.Value = fs ? 22 : 18;
-            NpLayoutLyricsPosSlider.Value = 0;
-            NpLayoutVizSlider.Value = (int)_npVizBarHeight;
-            NpLayoutCoverGlowSlider.Value = 1.0;
-            if (NpFocusedLyricsBlurSlider != null)
-                NpFocusedLyricsBlurSlider.Value = 6.5;
-            if (NpGlowMotionCheck != null)
-                NpGlowMotionCheck.IsChecked = true;
-            if (NpGlowMotionModeCombo != null)
-                NpGlowMotionModeCombo.SelectedIndex = (int)_npGlowMotionMode;
-            if (NpBackdropFocusXSlider != null)
-                NpBackdropFocusXSlider.Value = 0.5;
-            if (NpBackdropFocusYSlider != null)
-                NpBackdropFocusYSlider.Value = 0.5;
-            if (NpBackdropVerticalPresetCombo != null)
-                NpBackdropVerticalPresetCombo.SelectedIndex = 1;
-            if (NpBackdropZoomSlider != null)
-                NpBackdropZoomSlider.Value = 1.0;
-            if (NpBackdropBlurSlider != null)
-                NpBackdropBlurSlider.Value = 24.0;
-            if (NpBackdropBrightnessSlider != null)
-                NpBackdropBrightnessSlider.Value = 1.0;
-            if (NpCoverShapeCombo != null)
-                NpCoverShapeCombo.SelectedIndex = 0;
-            NpLayoutCoverXSlider.Value = 0;
-            NpLayoutCoverYSlider.Value = 0;
-            NpLayoutTitleXSlider.Value = 0;
-            NpLayoutTitleYSlider.Value = 0;
-            NpLayoutArtistXSlider.Value = 0;
-            NpLayoutArtistYSlider.Value = 0;
-            NpLayoutVizYSlider.Value = 0;
-            _npLayoutPopupInit = false;
+            NpSeedLayoutSliders();
 
-            NpApplyFullscreenScaling(fs);
+            NpApplyLayoutSizes();
             NpApplyFocusedLyricsEffects();
             NpApplyCoverShape();
             NpRefreshBackdropFromSettings();
@@ -628,12 +622,42 @@ namespace AudioQualityChecker
         private void NpSettings_Click(object sender, RoutedEventArgs e)
         {
             var settingsWindow = new SettingsWindow { Owner = this };
+            settingsWindow.SelectCategory("now-playing");
             // Opened from the NP screen — if ColorMatch is on, tint Settings to match it.
             if (NpTryGetSettingsColorMatchBrushes(out var cmBrushes))
                 settingsWindow.ApplyColorMatchTint(cmBrushes);
+            bool normalizationBefore = ThemeManager.AudioNormalization;
             settingsWindow.ShowDialog();
 
-            // Full theme + NP refresh after settings change
+            // Playback, Discord and scrobbling follow the new settings straight away.
+            try
+            {
+                ChkEqEnabled.IsChecked = ThemeManager.EqualizerEnabled;
+
+                // Sync Discord RPC state
+                if (ThemeManager.DiscordRpcEnabled && !string.IsNullOrWhiteSpace(ThemeManager.DiscordRpcClientId))
+                {
+                    _discord.Enable();
+                }
+                else if (_discord.IsEnabled) _discord.Disable();
+
+                // Sync spatial / normalization / Last.fm
+                ApplySpatialAudioSettings();
+                ApplySettingsNormalizationChange(normalizationBefore);
+                ApplyScrobbleSettings();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[NpSettings_Click refresh] {ex}");
+            }
+
+            // Full theme + NP redraw; it takes several frames, so it waits for the close fade.
+            UiMotion.AfterCloseFade(NpRefreshAfterSettings);
+        }
+
+        private void NpRefreshAfterSettings()
+        {
+            if (_mainWindowClosed) return;
             try
             {
                 UpdateServiceButtonLabels();
@@ -642,21 +666,6 @@ namespace AudioQualityChecker
                 UpdateLoopUI();
                 _eqSliderTemplateCache = null;
                 InitializeEqualizerSliders();
-                ChkEqEnabled.IsChecked = ThemeManager.EqualizerEnabled;
-
-                // Sync Discord RPC state
-                if (ThemeManager.DiscordRpcEnabled && !string.IsNullOrWhiteSpace(ThemeManager.DiscordRpcClientId))
-                {
-                    if (!_discord.IsEnabled) _discord.Enable(); else _discord.Disable();
-                }
-                else if (_discord.IsEnabled) _discord.Disable();
-
-                // Sync spatial / normalization / Last.fm
-                var spatial = _player.CurrentSpatialAudio;
-                if (spatial != null) spatial.Enabled = ThemeManager.SpatialAudioEnabled;
-                if (_player.IsPlaying || _player.IsPaused)
-                    _player.SetNormalization(ThemeManager.AudioNormalization);
-                ApplyScrobbleSettings();
                 UpdateScrobbleWidgetVisual();
                 ApplyColumnVisibility();
 
@@ -694,7 +703,7 @@ namespace AudioQualityChecker
             }
 
             // Different placements use different scale factors — re-apply
-            NpApplyFullscreenScaling(WindowState == WindowState.Maximized);
+            NpApplyLayoutSizes();
 
             NpSavePreferences();
         }
@@ -743,22 +752,21 @@ namespace AudioQualityChecker
                     ? new Thickness(0, 36, 0, 2)   // DOWN: 36px gap after cover (clears glow)
                     : new Thickness(0, 4, 0, 2);   // UP: small gap under cover
             }
-            NpApplyFullscreenScaling(fullscreen);
+            NpApplyLayoutSizes();
         }
 
-        private void NpApplyFullscreenScaling(bool fullscreen)
+        /// <summary>
+        /// Applies the current sizes to the live elements: saved slider values, or the automatic size
+        /// for the current window. Runs on every window resize, so setting an unchanged value must
+        /// stay free. Dependency properties already ignore those; the lyric lines need their own check.
+        /// </summary>
+        private void NpApplyLayoutSizes()
         {
-            // Defaults per window state (used when custom size is 0)
-            int defCover = fullscreen ? 420 : 300;
-            int defTitle = fullscreen ? 32 : 24;
-            int defSub = fullscreen ? 12 : 10;
-            int defLyrics = fullscreen ? 22 : 18;
-            int defViz = (int)_npVizBarHeight; // user-draggable bar height
-
-            int coverSz = _npCoverSize > 0 ? _npCoverSize : defCover;
-            int titleSz = _npTitleSize > 0 ? _npTitleSize : defTitle;
-            int subSz = _npSubTextSize > 0 ? _npSubTextSize : defSub;
-            int lyricsSz = _npLyricsSize > 0 ? _npLyricsSize : defLyrics;
+            var auto = NpCurrentAutoSizes();
+            int coverSz = _npCoverSize > 0 ? _npCoverSize : auto.Cover;
+            int titleSz = _npTitleSize > 0 ? _npTitleSize : auto.Title;
+            int subSz = _npSubTextSize > 0 ? _npSubTextSize : auto.SubText;
+            int lyricsSz = _npLyricsSize > 0 ? _npLyricsSize : auto.Lyrics;
 
             // Auto-scale cover when visualizer is on so a single slider value looks proportional in both modes
             // (without this, viz-OFF lets the cover stretch to fill freed grid space, viz-ON caps it smaller)
@@ -778,7 +786,7 @@ namespace AudioQualityChecker
             NpCoverImage.MaxHeight = renderedCover;
 
             // Title/artist widths based on available column width (decoupled from cover size)
-            double colWidth = Math.Max(300, (ActualWidth - 96) / 2); // 96 = margins 32+32+16+16
+            double colWidth = NpCoverColumnWidth();
             int titleMaxW = (int)(colWidth * 0.92);
             int titleBorderH = Math.Max(36, titleSz + 16);
             int titleViewboxH = Math.Max(30, titleSz + 10);
@@ -800,9 +808,11 @@ namespace AudioQualityChecker
             NpNextTrackText.FontSize = subSz;
             NpNextTrackText.MaxWidth = (int)(colWidth * 0.65);
 
-            // Lyrics — clear any running animation first so direct set takes effect
+            // Lyrics — clear any running animation first so direct set takes effect. Lines already at
+            // this size are skipped, or every resize step would cut the highlight animation short.
             foreach (var tb in _npLyricTextBlocks)
             {
+                if (tb.FontSize == lyricsSz) continue;
                 tb.BeginAnimation(TextBlock.FontSizeProperty, null);
                 tb.FontSize = lyricsSz;
             }
@@ -818,10 +828,11 @@ namespace AudioQualityChecker
             NpVizBar.RenderTransform = new TranslateTransform(0, _npVizOffsetY);
             NpUnderCoverVizBorder.RenderTransform = new TranslateTransform(0, _npVizOffsetY);
 
-            // Visualizer height (only if custom)
-            if (_npVizSize > 0)
+            // Visualizer height. An unset size means the default, not whatever height the previous
+            // layout left behind. A drag in progress owns the height until it is released.
+            if (!_npVizResizing)
             {
-                _npVizBarHeight = _npVizSize;
+                _npVizBarHeight = _npVizSize > 0 ? _npVizSize : NpDefaultVizBarHeight;
                 NpApplyVizBarHeight();
             }
         }
@@ -859,6 +870,7 @@ namespace AudioQualityChecker
                     ObserveUiTask(NpLoadLyricsAsync(currentFile.FilePath, currentFile.Artist, currentFile.Title, currentFile.Album, currentFile.DurationSeconds), nameof(NpLoadLyricsAsync));
             }
             NpApplyLyricsOffMode();
+            NpApplyLayoutSizes(); // the cover column just changed width
             NpUpdateLyricsOffIcon();
 
             // Auto-switch visualizer placement to match context

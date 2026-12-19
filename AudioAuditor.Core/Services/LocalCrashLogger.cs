@@ -14,13 +14,14 @@ namespace AudioQualityChecker.Services
     /// Only active when the user explicitly opts in via Settings.
     /// All data stays on the user's PC — nothing is transmitted.
     /// </summary>
-    public static class LocalCrashLogger
+    public static partial class LocalCrashLogger
     {
         private static readonly string CrashLogDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "AudioAuditor", "crash-logs");
 
         private const int MaxLogFiles = 20;
+        private static readonly RecoverableLogWriter RecoverableLogs = new(CrashLogDir);
 
         /// <summary>
         /// Optional hook a UI component can set to contribute live, non-private app state
@@ -48,10 +49,11 @@ namespace AudioQualityChecker.Services
             try
             {
                 EnsureDirectory();
-                PurgeOldLogs();
 
-                string timestamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-                string fileName = $"crash-{timestamp}.txt";
+                // Milliseconds + a random suffix: two channels can report within the same second,
+                // and a seconds-only name made the second report overwrite the first.
+                string timestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff");
+                string fileName = $"crash-{timestamp}-{Guid.NewGuid().ToString("N")[..8]}.txt";
                 string filePath = Path.Combine(CrashLogDir, fileName);
 
                 var sb = new StringBuilder();
@@ -93,6 +95,7 @@ namespace AudioQualityChecker.Services
                 sb.AppendLine("══════════════════════════════════════════");
 
                 File.WriteAllText(filePath, sb.ToString(), Encoding.UTF8);
+                PurgeOldLogs();
             }
             catch
             {
@@ -160,35 +163,35 @@ namespace AudioQualityChecker.Services
         {
             if (string.IsNullOrEmpty(input)) return input ?? "";
 
-            // Replace Windows absolute paths (C:\..., D:\..., etc.)
-            string result = Regex.Replace(input, "[A-Za-z]:\\\\[^\\s\\n\\r\"<>|]*", "[REDACTED]");
-
-            // Replace UNC paths (\\server\share\...)
-            result = Regex.Replace(result, "\\\\\\\\[^\\s\\n\\r\"<>|]*", "[REDACTED]");
-
-            // Replace %USERPROFILE% and other env-var style paths
-            result = Regex.Replace(result, "%[A-Za-z_]+%[^\\s\\n\\r\"<>|]*", "[REDACTED]");
-
-            // Replace Unix-style home paths (/home/..., ~/...)
-            result = Regex.Replace(result, "(/home/[^\\s\\n\\r\"<>|]*|~/[^\\s\\n\\r\"<>|]*)", "[REDACTED]");
-
-            return result;
+            // Redact through the end of the line. Stopping at whitespace leaves the rest of a
+            // person's folder name visible, and guessing where an unquoted path ends is unsafe.
+            // The drive letter must not follow another letter, or "https://" would match at
+            // "s:/" and every URL in a report would be wiped.
+            return Regex.Replace(input,
+                @"(?m)(?:(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|/(?:Users|home|tmp|var|opt|mnt|media)/|~/|%[A-Za-z_]+%[\\/])[^\n\r]*",
+                "[REDACTED]");
         }
 
-        public static void PurgeOldLogs()
+        public static void PurgeOldLogs() => PurgeOldLogs(CrashLogDir);
+
+        private const string RecoverablePrefix = "crash-recoverable-";
+
+        /// <summary>
+        /// Keeps the newest <see cref="MaxLogFiles"/> crash reports and, separately, the newest
+        /// <see cref="MaxLogFiles"/> recoverable-failure records. One shared pool let a run of
+        /// recoverable records push out the crash report that explains a real failure.
+        /// </summary>
+        internal static void PurgeOldLogs(string directory)
         {
             try
             {
-                if (!Directory.Exists(CrashLogDir)) return;
-                var files = Directory.GetFiles(CrashLogDir, "crash-*.txt")
-                    .Select(f => new FileInfo(f))
-                    .OrderByDescending(f => f.CreationTime)
-                    .Skip(MaxLogFiles)
-                    .ToList();
-                foreach (var f in files)
-                {
-                    try { f.Delete(); } catch { }
-                }
+                if (!Directory.Exists(directory)) return;
+                var files = Directory.GetFiles(directory, "crash-*.txt").Select(f => new FileInfo(f)).ToList();
+                foreach (var pool in files.GroupBy(f => f.Name.StartsWith(RecoverablePrefix, StringComparison.OrdinalIgnoreCase)))
+                    foreach (var f in pool.OrderByDescending(f => f.LastWriteTimeUtc).Skip(MaxLogFiles))
+                    {
+                        try { f.Delete(); } catch { }
+                    }
             }
             catch { }
         }

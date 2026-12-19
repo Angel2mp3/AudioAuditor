@@ -4,6 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
+using AudioQualityChecker.Models;
 
 namespace AudioQualityChecker.Services
 {
@@ -28,8 +31,11 @@ namespace AudioQualityChecker.Services
             AppPaths.AppDataPath("recovery_pending.json");
 
         private const int CurrentSchema = 1;
+        private static long _saveRevision;
+        private static readonly object SaveLock = new();
+        private static readonly SemaphoreSlim SaveGate = new(1, 1);
 
-        private static readonly JsonSerializerOptions JsonOpts = new()
+        private static readonly JsonSerializerOptions JsonOpts = new(ReportSnapshotStore.JsonOptions)
         {
             WriteIndented = false,
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -53,6 +59,9 @@ namespace AudioQualityChecker.Services
             /// user-chosen file list isn't easily expressible by roots.
             /// </summary>
             public List<string> Files { get; set; } = new();
+
+            // Saved reports may refer to unavailable audio, so paths alone cannot restore these rows.
+            public AudioFileInfo[] ImportedRows { get; set; } = Array.Empty<AudioFileInfo>();
 
             public bool WasCleanExit { get; set; }
             public bool WasCrashSnapshot { get; set; }
@@ -90,47 +99,153 @@ namespace AudioQualityChecker.Services
         /// </summary>
         public static void Save(IEnumerable<string> roots, IEnumerable<string> files,
                                 bool cleanExit = false, bool crashSnapshot = false)
+            => SaveCore(roots, files, cleanExit, crashSnapshot, Interlocked.Increment(ref _saveRevision));
+
+        public static void Save(IEnumerable<string> roots, IEnumerable<string> files, AudioFileInfo[] importedRows,
+                                bool cleanExit = false, bool crashSnapshot = false)
+            => SaveCore(roots, files, cleanExit, crashSnapshot, Interlocked.Increment(ref _saveRevision), importedRows);
+
+        /// <summary>Saves owned path snapshots off-thread. Newer requests supersede older writes.</summary>
+        public static async Task SaveAsync(string[] roots, string[] files)
+            => await SaveAsync(roots, files, Array.Empty<AudioFileInfo>()).ConfigureAwait(false);
+
+        public static async Task SaveAsync(string[] roots, string[] files, AudioFileInfo[] importedRows)
         {
+            long revision = Interlocked.Increment(ref _saveRevision);
+            await SaveGate.WaitAsync().ConfigureAwait(false);
             try
             {
+                if (revision != Volatile.Read(ref _saveRevision)) return;
+                await Task.Run(() => SaveCore(roots, files, false, false, revision, importedRows)).ConfigureAwait(false);
+            }
+            finally { SaveGate.Release(); }
+        }
+
+        private static void SaveCore(IEnumerable<string> roots, IEnumerable<string> files,
+            bool cleanExit, bool crashSnapshot, long revision, AudioFileInfo[]? importedRows = null)
+        {
+            string? tmp = null;
+            try
+            {
+                if (revision != Volatile.Read(ref _saveRevision)) return;
                 Directory.CreateDirectory(Path.GetDirectoryName(SessionFile)!);
 
                 string ver = System.Reflection.Assembly.GetExecutingAssembly()
                                  .GetName().Version?.ToString() ?? "0.0.0";
+                var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
                 var state = new SessionState
                 {
                     Schema = CurrentSchema,
                     AppVersion = ver,
                     SavedUtc = DateTime.UtcNow,
+                    ImportedRows = importedRows ?? Array.Empty<AudioFileInfo>(),
                     Roots = roots?.Where(p => !string.IsNullOrWhiteSpace(p))
-                                  .Distinct(StringComparer.OrdinalIgnoreCase)
+                                  .Distinct(pathComparer)
                                   .ToList() ?? new(),
                     Files = files?.Where(p => !string.IsNullOrWhiteSpace(p))
-                                  .Distinct(StringComparer.OrdinalIgnoreCase)
+                                  .Distinct(pathComparer)
                                   .ToList() ?? new(),
                     WasCleanExit = cleanExit,
                     WasCrashSnapshot = crashSnapshot,
                 };
 
                 string json = JsonSerializer.Serialize(state, JsonOpts);
-                string tmp = SessionFile + ".tmp";
+                tmp = SessionFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 File.WriteAllText(tmp, json);
-                File.Move(tmp, SessionFile, overwrite: true);
+                lock (SaveLock)
+                {
+                    if (revision == Volatile.Read(ref _saveRevision))
+                        File.Move(tmp, SessionFile, overwrite: true);
+                }
             }
+            catch (Exception ex)
+            {
+                if (AudioAuditorSettings.CrashLoggingEnabled) LocalCrashLogger.Write(ex);
+            }
+            finally
+            {
+                try { if (tmp != null) File.Delete(tmp); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        public static void Clear()
+        {
+            Interlocked.Increment(ref _saveRevision);
+            try { lock (SaveLock) { if (File.Exists(SessionFile)) File.Delete(SessionFile); } }
             catch (Exception ex)
             {
                 if (AudioAuditorSettings.CrashLoggingEnabled) LocalCrashLogger.Write(ex);
             }
         }
 
-        public static void Clear()
+        // ── Interrupted-scan record ──────────────────────────────────────
+        // Written while a scan runs, independent of the restore-session preference, so a scan
+        // that ends in a crash or a killed process can be offered for resumption once. Removed
+        // when the scan completes, is cancelled, or the app exits cleanly.
+
+        private static readonly string InterruptedScanFile =
+            AppPaths.AppDataPath("interrupted_scan.json");
+        private static readonly object InterruptedScanLock = new();
+
+        public static string InterruptedScanPath => InterruptedScanFile;
+
+        public static void SaveInterruptedScan(IEnumerable<string> roots)
         {
-            try { if (File.Exists(SessionFile)) File.Delete(SessionFile); }
+            string? tmp = null;
+            try
+            {
+                var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+                string[] list = roots.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(pathComparer).ToArray();
+                if (list.Length == 0) return;
+                Directory.CreateDirectory(Path.GetDirectoryName(InterruptedScanFile)!);
+                tmp = InterruptedScanFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(new { Schema = CurrentSchema, SavedUtc = DateTime.UtcNow, Roots = list }, JsonOpts));
+                lock (InterruptedScanLock) File.Move(tmp, InterruptedScanFile, overwrite: true);
+            }
             catch (Exception ex)
             {
                 if (AudioAuditorSettings.CrashLoggingEnabled) LocalCrashLogger.Write(ex);
             }
+            finally
+            {
+                try { if (tmp != null) File.Delete(tmp); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        public static void ClearInterruptedScan()
+        {
+            try { lock (InterruptedScanLock) if (File.Exists(InterruptedScanFile)) File.Delete(InterruptedScanFile); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        /// <summary>Reads and deletes the record. Offered once: a second launch never asks again.</summary>
+        public static bool TryTakeInterruptedScan(out string[] roots)
+        {
+            roots = Array.Empty<string>();
+            try
+            {
+                lock (InterruptedScanLock)
+                {
+                    if (!File.Exists(InterruptedScanFile)) return false;
+                    string json = File.ReadAllText(InterruptedScanFile);
+                    File.Delete(InterruptedScanFile);
+                    using var doc = JsonDocument.Parse(json);
+                    if (doc.RootElement.TryGetProperty("Roots", out var list) && list.ValueKind == JsonValueKind.Array)
+                        roots = list.EnumerateArray()
+                            .Where(e => e.ValueKind == JsonValueKind.String)
+                            .Select(e => e.GetString()!)
+                            .Where(p => !string.IsNullOrWhiteSpace(p))
+                            .ToArray();
+                }
+                return roots.Length > 0;
+            }
+            catch { return false; }
         }
 
         // ── Crash-relaunch breadcrumb ────────────────────────────────────

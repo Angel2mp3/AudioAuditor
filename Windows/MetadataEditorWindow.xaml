@@ -133,7 +133,7 @@
             <!-- Scrollable content area -->
             <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled">
-                <StackPanel>
+                <StackPanel x:Name="MetadataFields">
                     <!-- File name display -->
                     <TextBlock x:Name="FileNameLabel" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
                                Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis"
@@ -305,7 +305,7 @@
                 </StackPanel>
                 <Button Grid.Column="1" Content="Cancel" Style="{StaticResource SmallButton}"
                         Click="Close_Click" Padding="16,6"/>
-                <Button Grid.Column="3" Content="Save" Style="{StaticResource AccentButton}"
+                <Button x:Name="SaveButton" Grid.Column="3" Content="Save" Style="{StaticResource AccentButton}"
                         Click="Save_Click" Padding="16,6"/>
             </Grid>
         </Grid>

@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -29,6 +31,7 @@ namespace AudioQualityChecker
 
             if (_visualizerMode)
             {
+                InvalidateSpectrogramRequest();
                 SpectrogramImage.Visibility = Visibility.Collapsed;
                 VisualizerCanvas.Visibility = Visibility.Visible;
                 FreqLabelGrid.Visibility = Visibility.Collapsed;
@@ -42,6 +45,8 @@ namespace AudioQualityChecker
                 FreqLabelGrid.Visibility = Visibility.Visible;
                 BtnVisualizerStyle.Visibility = Visibility.Collapsed;
                 StopVisualizer();
+                ObserveUiTask(RenderSelectedSpectrogramAsync(FileGrid.SelectedItem as AudioFileInfo ?? _currentSpectrogramFile, debounce: false),
+                    nameof(RenderSelectedSpectrogramAsync));
             }
 
             // Update title prefix
@@ -96,7 +101,7 @@ namespace AudioQualityChecker
                 tb.MouseLeave += (s, _) => ((TextBlock)s!).Background = System.Windows.Media.Brushes.Transparent;
                 tb.MouseLeftButtonUp += (s, _) =>
                 {
-                    StopVisualizerCycle();
+                    StopVisualizerCycle(persist: false);
                     ApplyVisualizerStyle(styleIdx);
                     VisualizerStylePopup.IsOpen = false;
                 };
@@ -136,11 +141,11 @@ namespace AudioQualityChecker
             VisualizerStylePopup.IsOpen = true;
         }
 
-        private void ApplyVisualizerStyle(int style)
+        private void ApplyVisualizerStyle(int style, bool persist = true)
         {
             _visualizerStyle = style;
             ThemeManager.VisualizerStyle = _visualizerStyle;
-            ThemeManager.SavePlayOptions();
+            if (persist) ThemeManager.SavePlayOptions();
             UpdateVisualizerStyleText();
 
             // Force recreation of visual elements on style change
@@ -191,17 +196,19 @@ namespace AudioQualityChecker
             UpdateVisualizerStyleText();
         }
 
-        private void StopVisualizerCycle()
+        private void StopVisualizerCycle(bool persist = true)
         {
+            bool wasActive = _vizCycleActive;
             _vizCycleActive = false;
             _vizCycleTimer?.Stop();
+            if (persist && wasActive) ThemeManager.SavePlayOptions();
         }
 
         private void VizCycleTimer_Tick(object? sender, EventArgs e)
         {
             if (_vizCycleList == null || _vizCycleList.Count == 0) return;
             _vizCycleIndex = (_vizCycleIndex + 1) % _vizCycleList.Count;
-            ApplyVisualizerStyle(_vizCycleList[_vizCycleIndex]);
+            ApplyVisualizerStyle(_vizCycleList[_vizCycleIndex], persist: false);
         }
 
         private void UpdateVisualizerStyleText()
@@ -225,11 +232,81 @@ namespace AudioQualityChecker
         //  Spectrogram Scale / Channel / End-Zoom
         // ═══════════════════════════════════════════
 
+        /// <summary>
+        /// The command bar takes what the title leaves free, so a long title is not squeezed into a fixed
+        /// fraction of the width. Capping the bar's own width (not just its column) keeps its overflow menu working.
+        /// </summary>
+        private void SpectrogramHeader_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            double width = e.NewSize.Width;
+            SpectrogramCommands.MaxWidth = Math.Max(120, width - Math.Max(200, width * 0.35));
+        }
+
+        // ── Spectrogram Look (colors + analysis window) ──
+
+        private void SpectrogramLook_Click(object sender, RoutedEventArgs e)
+        {
+            SpectrogramLookMenu.Children.Clear();
+            var textBrush = (System.Windows.Media.Brush)FindResource("TextPrimary");
+            var mutedBrush = (System.Windows.Media.Brush)FindResource("TextMuted");
+            var accentBrush = (System.Windows.Media.Brush)FindResource("AccentColor");
+            var hoverBg = (System.Windows.Media.Brush)FindResource("ButtonBg");
+
+            void AddHeader(string text, bool first) => SpectrogramLookMenu.Children.Add(new TextBlock
+            {
+                Text = text, Foreground = mutedBrush, FontSize = 10,
+                FontFamily = new System.Windows.Media.FontFamily("Segoe UI"),
+                Padding = new Thickness(6, first ? 2 : 6, 6, 2),
+            });
+
+            void AddChoice(string name, bool active, Action pick)
+            {
+                var tb = new TextBlock
+                {
+                    Text = name,
+                    Foreground = active ? accentBrush : textBrush,
+                    FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                    FontSize = 11,
+                    FontFamily = new System.Windows.Media.FontFamily("Segoe UI"),
+                    Padding = new Thickness(6, 3, 6, 3),
+                    Cursor = System.Windows.Input.Cursors.Hand,
+                    Background = System.Windows.Media.Brushes.Transparent,
+                };
+                tb.MouseEnter += (s, _) => ((TextBlock)s!).Background = hoverBg;
+                tb.MouseLeave += (s, _) => ((TextBlock)s!).Background = System.Windows.Media.Brushes.Transparent;
+                tb.MouseLeftButtonUp += (_, _) =>
+                {
+                    SpectrogramLookPopup.IsOpen = false;
+                    pick();
+                    ThemeManager.SavePlayOptionsDebounced();
+                    RefreshSpectrogram();
+                    SpectrogramViewWindow.RefreshOpenViewers();
+                };
+                SpectrogramLookMenu.Children.Add(tb);
+            }
+
+            AddHeader("Colors", first: true);
+            foreach (var (value, name) in SpectrogramLookOptions.ColormapChoices)
+            {
+                var color = value;
+                AddChoice(name, color == ThemeManager.SpectrogramColormap, () => ThemeManager.SpectrogramColormap = color);
+            }
+
+            AddHeader("Window", first: false);
+            foreach (var (value, name) in SpectrogramLookOptions.WindowChoices)
+            {
+                var window = value;
+                AddChoice(name, window == ThemeManager.SpectrogramWindowFunction, () => ThemeManager.SpectrogramWindowFunction = window);
+            }
+
+            SpectrogramLookPopup.IsOpen = true;
+        }
+
         private void SpectrogramScale_Click(object sender, RoutedEventArgs e)
         {
             _spectrogramLinearScale = !_spectrogramLinearScale;
             ThemeManager.SpectrogramLinearScale = _spectrogramLinearScale;
-            ThemeManager.SavePlayOptions();
+            ThemeManager.SavePlayOptionsDebounced();
             UpdateSpectrogramScaleText();
             RefreshSpectrogram();
         }
@@ -240,7 +317,7 @@ namespace AudioQualityChecker
                 ? SpectrogramChannel.Difference
                 : SpectrogramChannel.Mono;
             ThemeManager.SpectrogramDifferenceChannel = _spectrogramChannel == SpectrogramChannel.Difference;
-            ThemeManager.SavePlayOptions();
+            ThemeManager.SavePlayOptionsDebounced();
             UpdateSpectrogramChannelText();
             RefreshSpectrogram();
         }
@@ -304,12 +381,91 @@ namespace AudioQualityChecker
         {
             _spectrogramZoomLevel = 1.0;
             UpdateZoomButton();
+            ClearStripDetail();
             if (SpectrogramScrollViewer != null && SpectrogramImage.Source != null)
             {
                 SpectrogramImage.Width = SpectrogramScrollViewer.ActualWidth;
                 SpectrogramImage.Height = SpectrogramScrollViewer.ActualHeight;
                 SpectrogramScrollViewer.ScrollToHorizontalOffset(0);
             }
+        }
+
+        private void SpectrogramScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            if (e.ViewportHeightChange != 0) StripFrequencyAxis.InvalidateVisual();
+            if (e.HorizontalChange == 0 && e.ExtentWidthChange == 0 && e.ViewportWidthChange == 0) return;
+            PositionStripDetail();
+            if (_spectrogramZoomLevel <= 1.01 || SpectrogramImage.Source == null) { _stripDetailTimer?.Stop(); return; }
+            if (_stripDetailTimer == null)
+            {
+                _stripDetailTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+                _stripDetailTimer.Tick += (_, _) =>
+                {
+                    _stripDetailTimer.Stop();
+                    RenderStripDetailAsync().Observe(nameof(RenderStripDetailAsync));
+                };
+            }
+            _stripDetailTimer.Stop();
+            _stripDetailTimer.Start();
+        }
+
+        /// <summary>Keeps the sharp section over the part of the stretched strip it shows.</summary>
+        private void PositionStripDetail()
+        {
+            double content = SpectrogramImage.ActualWidth;
+            if (SpectrogramDetailImage.Source == null || content <= 0) return;
+            SpectrogramDetailImage.Margin = new Thickness(_stripDetailStart * content, 0, 0, 0);
+            SpectrogramDetailImage.Width = (_stripDetailEnd - _stripDetailStart) * content;
+        }
+
+        private void ClearStripDetail()
+        {
+            _stripDetailTimer?.Stop();
+            _stripDetailCts?.Cancel();
+            _stripDetailCts = null;
+            SpectrogramDetailImage.Source = null;
+        }
+
+        /// <summary>
+        /// A zoomed strip stretches 1200 columns, so once the view settles the part on screen is rendered
+        /// again at screen resolution. Half a screen either side keeps short pans sharp straight away.
+        /// </summary>
+        private async Task RenderStripDetailAsync()
+        {
+            if (_mainWindowClosed || _visualizerMode || _spectrogramZoomLevel <= 1.01 || _currentSpectrogramFile is not { } file
+                || SpectrogramImage.Source is not BitmapSource strip || SpectrogramGenerator.GetMetadata(strip) is not { } metadata) return;
+            double content = SpectrogramImage.ActualWidth, viewport = SpectrogramScrollViewer.ViewportWidth;
+            if (content <= 0 || viewport <= 0) return;
+            double visibleStart = SpectrogramScrollViewer.HorizontalOffset / content, visibleEnd = Math.Min(1, visibleStart + viewport / content);
+            bool sharpEnough = SpectrogramDetailImage.Source is BitmapSource shown
+                && shown.PixelWidth >= (_stripDetailEnd - _stripDetailStart) * content * VisualTreeHelper.GetDpi(this).DpiScaleX - 1;
+            if (sharpEnough && _stripDetailStart <= visibleStart && _stripDetailEnd >= visibleEnd) return;
+
+            double margin = (visibleEnd - visibleStart) / 2;
+            double start = Math.Max(0, visibleStart - margin), end = Math.Min(1, visibleEnd + margin);
+            int columns = Math.Clamp((int)Math.Ceiling((end - start) * content * VisualTreeHelper.GetDpi(this).DpiScaleX), 1, 16000);
+            double Seconds(double fraction) => (metadata.FirstCenterFrame + fraction * (metadata.LastCenterFrame + 1 - metadata.FirstCenterFrame)) / metadata.SampleRate;
+            var options = new SpectrogramOptions(metadata.Window, metadata.Colormap, metadata.FloorDb, metadata.CeilingDb,
+                StartSeconds: Seconds(start), EndSeconds: Seconds(end), Parallelism: ThemeManager.MaxConcurrency);
+
+            _stripDetailCts?.Cancel();
+            var source = new CancellationTokenSource();
+            _stripDetailCts = source;
+            var token = source.Token;
+            string audioPath = CueVirtualTracks.AudioPath(file);
+            await _spectrogramSemaphore.WaitAsync(token);
+            BitmapSource detail;
+            try
+            {
+                detail = await Task.Run(() => SpectrogramGenerator.GenerateChecked(audioPath, options, columns, strip.PixelHeight,
+                    metadata.LinearScale, metadata.Channel, 0, metadata.HighFidelity, token), token);
+            }
+            finally { _spectrogramSemaphore.Release(); }
+            if (!ReferenceEquals(_stripDetailCts, source) || !ReferenceEquals(SpectrogramImage.Source, strip)) return;
+            _stripDetailStart = start;
+            _stripDetailEnd = end;
+            SpectrogramDetailImage.Source = detail;
+            PositionStripDetail();
         }
 
         private void UpdateZoomButton()
@@ -350,102 +506,9 @@ namespace AudioQualityChecker
         /// </summary>
         private async void RefreshSpectrogram()
         {
-            try
-            {
-            if (_currentSpectrogramFile is not AudioFileInfo file) return;
-            if (file.Status == AudioStatus.Corrupt) return;
-
-            _spectrogramCts?.Cancel();
-            _spectrogramCts = new CancellationTokenSource();
-            var token = _spectrogramCts.Token;
-
-            try
-            {
-                string spectRefreshKey = $"{file.FilePath}|{_spectrogramLinearScale}|{_spectrogramChannel}|{ThemeManager.SpectrogramMagmaColormap}|{ThemeManager.SpectrogramHiFiMode}|{_spectrogramEndZoom}";
-                BitmapSource? bitmap;
-                if (_spectrogramCache.TryGetValue(spectRefreshKey, out var cachedRefresh))
-                {
-                    bitmap = cachedRefresh;
-                    _spectrogramCacheLru.Remove(spectRefreshKey);
-                    _spectrogramCacheLru.AddLast(spectRefreshKey);
-                }
-                else
-                {
-                    await _spectrogramSemaphore.WaitAsync(token);
-                    try
-                    {
-                        bitmap = await Task.Run(() =>
-                            SpectrogramGenerator.Generate(file.FilePath, 1200, 400,
-                                _spectrogramLinearScale, _spectrogramChannel,
-                                _spectrogramEndZoom ? 10 : 0,
-                                ThemeManager.SpectrogramHiFiMode,
-                                ThemeManager.SpectrogramMagmaColormap,
-                                token), token);
-                    }
-                    finally
-                    {
-                        _spectrogramSemaphore.Release();
-                    }
-                    if (bitmap != null)
-                    {
-                        if (_spectrogramCacheLru.Count >= SpectrogramCacheMaxEntries)
-                        {
-                            string? oldest = _spectrogramCacheLru.First?.Value;
-                            if (oldest != null) { _spectrogramCache.Remove(oldest); _spectrogramCacheLru.RemoveFirst(); }
-                        }
-                        _spectrogramCache[spectRefreshKey] = bitmap;
-                        _spectrogramCacheLru.AddLast(spectRefreshKey);
-                    }
-                }
-
-                if (token.IsCancellationRequested) return;
-
-                if (bitmap != null)
-                {
-                    SpectrogramImage.Source = bitmap;
-
-                    // Apply current zoom to refreshed image
-                    if (SpectrogramScrollViewer != null)
-                    {
-                        double vw = SpectrogramScrollViewer.ActualWidth;
-                        double vh = SpectrogramScrollViewer.ActualHeight;
-                        if (vw > 0 && vh > 0)
-                        {
-                            SpectrogramImage.Width = vw * _spectrogramZoomLevel;
-                            SpectrogramImage.Height = vh;
-                            SpectrogramScrollViewer.ScrollToHorizontalOffset(0);
-                        }
-                    }
-
-                    int nyquist = file.SampleRate / 2;
-                    if (_spectrogramLinearScale)
-                    {
-                        FreqLabelTop.Text = $"{nyquist:N0} Hz";
-                        FreqLabelUpperMid.Text = $"{(int)(nyquist * 0.75):N0} Hz";
-                        FreqLabelMid.Text = $"{(int)(nyquist * 0.50):N0} Hz";
-                        FreqLabelLowerMid.Text = $"{(int)(nyquist * 0.25):N0} Hz";
-                        FreqLabelBot.Text = "0 Hz";
-                    }
-                    else
-                    {
-                        double logMin = Math.Log10(20.0);
-                        double logMax = Math.Log10(nyquist);
-                        double logRange = logMax - logMin;
-
-                        FreqLabelTop.Text = $"{nyquist:N0} Hz";
-                        FreqLabelUpperMid.Text = $"{(int)Math.Pow(10, logMin + 0.75 * logRange):N0} Hz";
-                        FreqLabelMid.Text = $"{(int)Math.Pow(10, logMin + 0.5 * logRange):N0} Hz";
-                        FreqLabelLowerMid.Text = $"{(int)Math.Pow(10, logMin + 0.25 * logRange):N0} Hz";
-                        FreqLabelBot.Text = "20 Hz";
-                    }
-
-                    SpectrogramTitle.Text = BuildSpectrogramTitle(file);
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch { }
-            }
-            catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[RefreshSpectrogram] {ex}"); }
+            // Spectrogram options must affect the visible view even when the visualizer was active.
+            if (_visualizerMode) ToggleVisualizer_Click(BtnToggleVisualizer, new RoutedEventArgs());
+            await RenderSelectedSpectrogramAsync(FileGrid.SelectedItem as AudioFileInfo ?? _currentSpectrogramFile, debounce: false);
         }
 
         private void StartVisualizer()
@@ -468,11 +531,39 @@ namespace AudioQualityChecker
             {
                 _visualizerActive = true;
                 CompositionTarget.Rendering += Visualizer_Tick;
+                if (_vizCycleActive && !_player.IsPaused) _vizCycleTimer?.Start();
             }
+        }
+
+        private void SuspendVisualizer()
+        {
+            if (_visualizerActive)
+            {
+                _visualizerActive = false;
+                CompositionTarget.Rendering -= Visualizer_Tick;
+            }
+            _vizCycleTimer?.Stop();
+        }
+
+        /// <summary>
+        /// Detaches the per-frame hook while nothing is playing, keeping the frame on screen. An
+        /// attached Rendering handler makes WPF compose every vsync even if it returns at once.
+        /// </summary>
+        private void ParkVisualizer()
+        {
+            SuspendVisualizer();
+            _renderLoopsParked = true;
         }
 
         private void StopVisualizer()
         {
+            // Suspension preserves the frame, but a real stop must clear it even while suspended.
+            if (!_visualizerActive && VizTarget.Children.Count > 0)
+            {
+                VizTarget.Children.Clear();
+                ClearVisualizerCaches();
+                StopVisualizerCycle();
+            }
             if (_visualizerActive)
             {
                 _visualizerActive = false;
@@ -516,11 +607,13 @@ namespace AudioQualityChecker
 
         // Pre-allocated buffers to avoid per-frame GC pressure
         private const int VizFftSize = 2048;
+        private readonly VisualizerSpectrumTables _vizTables = new(VizFftSize);
         private const int VizNumBars = 64;
         private readonly double[] _vizReal = new double[VizFftSize];
         private readonly double[] _vizImag = new double[VizFftSize];
         // Reused across frames — see Visualizer_Tick (60 Hz).
         private readonly float[] _vizSamples = new float[4096];
+        private readonly float[] _vizScopeSamples = new float[VizFftSize];
         private readonly double[] _vizMags = new double[VizFftSize / 2];
         private readonly double[] _vizBarValues = new double[VizNumBars];
 
@@ -578,8 +671,16 @@ namespace AudioQualityChecker
                 _scopeLine = null;
                
                 _vuBlocks = null;
+                ParkVisualizer();
                 return;
             }
+
+            if (_player.IsPaused && VizTarget.Children.Count > 0)
+            {
+                ParkVisualizer();
+                return;
+            }
+            if (_vizCycleActive && _vizCycleTimer is { IsEnabled: false }) _vizCycleTimer.Start();
 
             // Use precise rendering time for frame limiting (~60fps normally, ~30fps while scanning)
             if (e is RenderingEventArgs re)
@@ -593,6 +694,19 @@ namespace AudioQualityChecker
             double height = VizTarget.ActualHeight;
             if (width < 10 || height < 10) return;
 
+            if (_visualizerStyle == 4)
+                RenderOscilloscope(width, height);
+            else
+                RenderSpectrumVisualizer(width, height);
+
+            RenderPlaybarAnim();
+            var startupMeasurement = _visualizerStartupMeasurement;
+            _visualizerStartupMeasurement = null;
+            startupMeasurement?.Mark("visualizer-frame");
+        }
+
+        private void RenderSpectrumVisualizer(double width, double height)
+        {
             int numBars = VizNumBars;
 
             // Get recent samples and run FFT. Reuses _vizSamples across frames — this runs at 60 Hz
@@ -607,11 +721,9 @@ namespace AudioQualityChecker
 
             // Use the most recent fftSize samples from the captured buffer
             int offset = Math.Max(0, sampleCount - fftSize);
+            var window = _vizTables.Window;
             for (int i = 0; i < fftSize && (offset + i) < sampleCount; i++)
-            {
-                double w = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * i / (fftSize - 1)));
-                _vizReal[i] = samples[offset + i] * w;
-            }
+                _vizReal[i] = samples[offset + i] * window[i];
 
             // Compensate for volume when VisualizerFullVolume is enabled
             if (ThemeManager.VisualizerFullVolume && capturedVolume > 0.01f && capturedVolume < 1f)
@@ -621,7 +733,7 @@ namespace AudioQualityChecker
                     _vizReal[i] *= gain;
             }
 
-            VisualizerFFT(_vizReal, _vizImag);
+            VisualizerSpectrum.Fft(_vizReal, _vizImag, _vizTables);
 
             int specLen = fftSize / 2;
             double halfN = fftSize / 2.0;
@@ -633,15 +745,11 @@ namespace AudioQualityChecker
 
             // Group into logarithmic frequency bands
             int sr = _player.VisualizerSampleRate > 0 ? _player.VisualizerSampleRate : 44100;
-            double logMin = Math.Log10(20);
-            double logMax = Math.Log10(sr / 2.0);
+            var bands = _vizTables.Bands(sr, numBars);
 
             for (int b = 0; b < numBars; b++)
             {
-                double freqLow = Math.Pow(10, logMin + (logMax - logMin) * b / numBars);
-                double freqHigh = Math.Pow(10, logMin + (logMax - logMin) * (b + 1) / numBars);
-                int binLow = Math.Clamp((int)(freqLow / (sr / 2.0) * specLen), 0, specLen - 1);
-                int binHigh = Math.Clamp((int)(freqHigh / (sr / 2.0) * specLen), binLow, specLen - 1);
+                var (binLow, binHigh) = bands[b];
 
                 double sum = 0;
                 int count = 0;
@@ -677,9 +785,6 @@ namespace AudioQualityChecker
                 case 3:
                     RenderCircleRings(width, height, numBars);
                     break;
-                case 4:
-                    RenderOscilloscope(width, height);
-                    break;
                 case 5:
                     RenderVuMeter(width, height, numBars);
                     break;
@@ -688,7 +793,6 @@ namespace AudioQualityChecker
                     break;
             }
 
-            RenderPlaybarAnim();
         }
 
         // ── Classic Bars renderer ──
@@ -806,7 +910,8 @@ namespace AudioQualityChecker
                     Canvas.SetTop(_vizBars[b], centerY - 1);
                     VizTarget.Children.Add(_vizBars[b]);
 
-                    // Bottom bar (grows downward from center, slightly dimmer)
+                    // Bottom bar (grows downward from center, slightly dimmer). The dimming is in the
+                    // brush's alpha: element Opacity looks the same but costs each bar its own layer.
                     _vizMirrorBars[b] = new System.Windows.Shapes.Rectangle
                     {
                         Width = barWidth,
@@ -814,7 +919,6 @@ namespace AudioQualityChecker
                         Fill = _vizMirrorBrushes[b],
                         RadiusX = 2,
                         RadiusY = 2,
-                        Opacity = 0.6,
                         IsHitTestVisible = false
                     };
                     Canvas.SetLeft(_vizMirrorBars[b], b * (barWidth + gap) + gap / 2);
@@ -845,7 +949,7 @@ namespace AudioQualityChecker
 
                 var color = GetBarColor(b, numBars, _vizSmoothed[b], gradient, rainbow, time);
                 _vizBrushes![b].Color = color;
-                _vizMirrorBrushes![b].Color = color;
+                _vizMirrorBrushes![b].Color = Color.FromArgb((byte)(color.A * 0.6), color.R, color.G, color.B);
             }
         }
 
@@ -1150,14 +1254,12 @@ namespace AudioQualityChecker
             }
 
             // Get raw time-domain samples (plus the captured player volume for Full Volume scaling).
-            var scopeSnapshot = _player.GetVisualizerSnapshot(VizFftSize);
-            float[] vizData = scopeSnapshot.Samples;
-            if (vizData.Length == 0) return;
+            int sampleCount = _player.GetVisualizerSnapshot(_vizScopeSamples, out float scopeVolume);
+            if (sampleCount == 0) return;
 
             // Full Volume: scale the trace by the inverse of the player volume so the scope stays
             // lively when the volume is turned down — same compensation the bars/circles use.
             double scopeGain = 1.0;
-            float scopeVolume = scopeSnapshot.UserVolume;
             if (ThemeManager.VisualizerFullVolume && scopeVolume > 0.01f && scopeVolume < 1f)
                 scopeGain = 1.0 / scopeVolume;
 
@@ -1200,7 +1302,7 @@ namespace AudioQualityChecker
             ((SolidColorBrush)_scopeLine.Stroke).Color = lineColor;
 
             // Number of points to draw across the width
-            int pointCount = Math.Min((int)width, vizData.Length);
+            int pointCount = Math.Min((int)width, sampleCount);
             if (pointCount < 2) return;
 
             double centerY = height / 2.0;
@@ -1217,11 +1319,11 @@ namespace AudioQualityChecker
                 _scopeLine.Points = _scopePoints;
             }
 
-            double step = (double)vizData.Length / pointCount;
+            double step = (double)sampleCount / pointCount;
             for (int i = 0; i < pointCount; i++)
             {
-                int sampleIdx = Math.Min((int)(i * step), vizData.Length - 1);
-                double sample = Math.Clamp(vizData[sampleIdx] * scopeGain, -1.0, 1.0);
+                int sampleIdx = Math.Min((int)(i * step), sampleCount - 1);
+                double sample = Math.Clamp(_vizScopeSamples[sampleIdx] * scopeGain, -1.0, 1.0);
                 double x = (double)i / pointCount * width;
                 double y = centerY - sample * amplitude;
                 _scopePoints[i] = new System.Windows.Point(x, y);

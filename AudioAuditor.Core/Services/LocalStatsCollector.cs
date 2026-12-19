@@ -15,30 +15,29 @@ namespace AudioQualityChecker.Services
     /// </summary>
     public static class LocalStatsCollector
     {
-        private static readonly string StatsFile = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "AudioAuditor", "stats.json.gz");
+        private static readonly string StatsFile = AppPaths.AppDataPath("stats.json.gz");
+        internal static string StatsFilePath => StatsFile;
 
         // Pre-compression filename. Read once on upgrade, then deliberately LEFT IN PLACE and never
         // written to again: unlike the scan cache, listening history cannot be regenerated, so this
         // frozen copy is what a user who rolls back to an older build falls back on. Do not "clean
         // it up" — it stops a downgrade from silently zeroing someone's Wrapped stats.
-        private static readonly string LegacyStatsFile = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "AudioAuditor", "stats.json");
+        private static readonly string LegacyStatsFile = AppPaths.AppDataPath("stats.json");
 
         private static StatsData? _data;
+        private static StatsData? _pending;
         private static readonly object _lock = new();
+        private static readonly object WriteLock = new();
 
         // Every recorded event used to rewrite the whole file synchronously, and
         // RecordAnalysisResult runs once per analysed file on the UI thread — so a 10,000-file scan
         // meant 10,000 full serialise-and-write passes. Events now just mark the data dirty and
         // Flush() persists at the points that matter (scan end, app exit, periodic tick).
-        private static bool _dirty;
+        private static bool _automaticFlushQueued;
 
         /// <summary>Minimum gap between automatic flushes triggered by recorded events.</summary>
         private static readonly TimeSpan AutoFlushInterval = TimeSpan.FromMinutes(2);
-        private static DateTime _lastFlushUtc = DateTime.UtcNow;
+        private static DateTime _lastFlushAttemptUtc = DateTime.UtcNow;
 
         private static readonly JsonSerializerOptions SaveOptions = new()
         {
@@ -66,18 +65,26 @@ namespace AudioQualityChecker.Services
             if (!IsEnabled) return;
             lock (_lock)
             {
-                Data.TotalFilesScanned += fileCount;
-                Data.TotalLibraryBytes += totalBytes;
-                Data.ScanSessionCount++;
-                Data.LastActivityDate = DateTime.Now;
-                AppendEvent(Data.ScanEvents, new ScanEvent
-                {
-                    Time = DateTime.Now,
-                    FileCount = fileCount,
-                    Bytes = totalBytes
-                });
+                var scan = new ScanEvent { Time = DateTime.Now, FileCount = fileCount, Bytes = totalBytes };
+                ApplyScan(Data, scan);
+                ApplyScan(Pending(scan.Time), scan);
                 MarkDirty();
             }
+        }
+
+        private static StatsData Pending(DateTime time) => _pending ??= new StatsData
+        {
+            FirstActivityDate = time,
+            LastActivityDate = time
+        };
+
+        private static void ApplyScan(StatsData data, ScanEvent scan)
+        {
+            data.TotalFilesScanned += scan.FileCount;
+            data.TotalLibraryBytes += scan.Bytes;
+            data.ScanSessionCount++;
+            data.LastActivityDate = scan.Time;
+            AppendEvent(data.ScanEvents, scan);
         }
 
         public static void RecordTrackPlayed(AudioFileInfo? track, double secondsListened)
@@ -85,52 +92,37 @@ namespace AudioQualityChecker.Services
             if (!IsEnabled || track == null) return;
             lock (_lock)
             {
-                Data.TotalListeningSeconds += secondsListened;
-                Data.LastActivityDate = DateTime.Now;
-
-                string key = $"{track.Artist ?? "Unknown"}|{track.Title ?? track.FileName ?? "Unknown"}";
-                if (!Data.TrackPlayCounts.ContainsKey(key))
-                    Data.TrackPlayCounts[key] = new TrackStats
-                    {
-                        Artist = track.Artist ?? "Unknown",
-                        Title = track.Title ?? track.FileName ?? "Unknown",
-                        Album = track.Album ?? "",
-                        Format = Path.GetExtension(track.FilePath)?.TrimStart('.').ToUpperInvariant() ?? "UNKNOWN"
-                    };
-                Data.TrackPlayCounts[key].PlayCount++;
-                Data.TrackPlayCounts[key].SecondsListened += secondsListened;
-
-                if (!string.IsNullOrEmpty(track.Artist))
-                {
-                    if (!Data.ArtistPlayCounts.ContainsKey(track.Artist))
-                        Data.ArtistPlayCounts[track.Artist] = 0;
-                    Data.ArtistPlayCounts[track.Artist]++;
-                }
-
-                if (!string.IsNullOrEmpty(track.Album))
-                {
-                    if (!Data.AlbumPlayCounts.ContainsKey(track.Album))
-                        Data.AlbumPlayCounts[track.Album] = 0;
-                    Data.AlbumPlayCounts[track.Album]++;
-                }
-
-                string ext = Path.GetExtension(track.FilePath)?.TrimStart('.').ToUpperInvariant() ?? "UNKNOWN";
-                if (!Data.FormatCounts.ContainsKey(ext))
-                    Data.FormatCounts[ext] = 0;
-                Data.FormatCounts[ext]++;
-
-                AppendEvent(Data.PlayEvents, new PlayEvent
+                var play = new PlayEvent
                 {
                     Time = DateTime.Now,
                     Artist = track.Artist ?? "Unknown",
-                    Title = track.Title ?? track.FileName ?? "Unknown",
+                    Title = track.DisplayTitle,
                     Album = track.Album ?? "",
-                    Format = ext,
+                    Format = Path.GetExtension(track.FilePath)?.TrimStart('.').ToUpperInvariant() ?? "UNKNOWN",
                     Seconds = secondsListened
-                });
+                };
+                string key = $"{play.Artist}|{play.Title}";
+                bool countArtist = !string.IsNullOrEmpty(track.Artist);
+                ApplyPlay(Data, play, key, countArtist);
+                ApplyPlay(Pending(play.Time), play, key, countArtist);
 
                 MarkDirty();
             }
+        }
+
+        private static void ApplyPlay(StatsData data, PlayEvent play, string key, bool countArtist)
+        {
+            data.TotalListeningSeconds += play.Seconds;
+            data.LastActivityDate = play.Time;
+            if (!data.TrackPlayCounts.TryGetValue(key, out var track))
+                data.TrackPlayCounts[key] = track = new TrackStats
+                { Artist = play.Artist, Title = play.Title, Album = play.Album, Format = play.Format };
+            track.PlayCount++;
+            track.SecondsListened += play.Seconds;
+            if (countArtist) Increment(data.ArtistPlayCounts, play.Artist);
+            if (play.Album.Length > 0) Increment(data.AlbumPlayCounts, play.Album);
+            Increment(data.FormatCounts, play.Format);
+            AppendEvent(data.PlayEvents, play);
         }
 
         public static void RecordAnalysisResult(AudioFileInfo track)
@@ -138,56 +130,10 @@ namespace AudioQualityChecker.Services
             if (!IsEnabled) return;
             lock (_lock)
             {
-                Data.LastActivityDate = DateTime.Now;
-
-                string ext = Path.GetExtension(track.FilePath)?.TrimStart('.').ToUpperInvariant() ?? "UNKNOWN";
-                if (!Data.FormatCounts.ContainsKey(ext))
-                    Data.FormatCounts[ext] = 0;
-                Data.FormatCounts[ext]++;
-
-                if (track.ActualBitrate > 0)
-                {
-                    Data.BitrateSum += track.ActualBitrate;
-                    Data.BitrateCount++;
-                }
-                if (track.HasLufs)
-                {
-                    Data.LufsSum += track.IntegratedLufs;
-                    Data.LufsCount++;
-                }
-                if (track.HasDynamicRange)
-                {
-                    Data.DrSum += track.DynamicRange;
-                    Data.DrCount++;
-                }
-                if (track.HasClipping)
-                    Data.ClippingDetectedCount++;
-
-                Data.AnalyzedFileCount++;
-
-                if (track.SampleRate > 0)
-                {
-                    string srKey = FormatSampleRate(track.SampleRate);
-                    Data.SampleRateCounts[srKey] = Data.SampleRateCounts.GetValueOrDefault(srKey) + 1;
-                }
-                if (track.BitsPerSample > 0)
-                {
-                    string bdKey = $"{track.BitsPerSample}-bit";
-                    Data.BitDepthCounts[bdKey] = Data.BitDepthCounts.GetValueOrDefault(bdKey) + 1;
-                }
-                if (track.IsMqa)
-                    Data.MqaCount++;
-
-                if (track.Channels > 0)
-                {
-                    string chKey = FormatChannels(track.Channels);
-                    Data.ChannelCounts[chKey] = Data.ChannelCounts.GetValueOrDefault(chKey) + 1;
-                }
-
-                AppendEvent(Data.AnalysisEvents, new AnalysisEvent
+                var analysis = new AnalysisEvent
                 {
                     Time = DateTime.Now,
-                    Format = ext,
+                    Format = Path.GetExtension(track.FilePath)?.TrimStart('.').ToUpperInvariant() ?? "UNKNOWN",
                     Bitrate = track.ActualBitrate > 0 ? track.ActualBitrate : 0,
                     Lufs = track.HasLufs ? track.IntegratedLufs : null,
                     Dr = track.HasDynamicRange ? track.DynamicRange : null,
@@ -196,11 +142,35 @@ namespace AudioQualityChecker.Services
                     BitsPerSample = track.BitsPerSample,
                     Mqa = track.IsMqa,
                     Channels = track.Channels
-                });
+                };
+                string? sampleRate = analysis.SampleRate > 0 ? FormatSampleRate(analysis.SampleRate) : null;
+                string? bitDepth = analysis.BitsPerSample > 0 ? $"{analysis.BitsPerSample}-bit" : null;
+                string? channels = analysis.Channels > 0 ? FormatChannels(analysis.Channels) : null;
+                ApplyAnalysis(Data, analysis, sampleRate, bitDepth, channels);
+                ApplyAnalysis(Pending(analysis.Time), analysis, sampleRate, bitDepth, channels);
 
                 MarkDirty();
             }
         }
+
+        private static void ApplyAnalysis(StatsData data, AnalysisEvent analysis, string? sampleRate, string? bitDepth, string? channels)
+        {
+            data.LastActivityDate = analysis.Time;
+            Increment(data.FormatCounts, analysis.Format);
+            if (analysis.Bitrate > 0) { data.BitrateSum += analysis.Bitrate; data.BitrateCount++; }
+            if (analysis.Lufs is double lufs) { data.LufsSum += lufs; data.LufsCount++; }
+            if (analysis.Dr is double dr) { data.DrSum += dr; data.DrCount++; }
+            if (analysis.Clipping) data.ClippingDetectedCount++;
+            if (analysis.Mqa) data.MqaCount++;
+            data.AnalyzedFileCount++;
+            if (sampleRate != null) Increment(data.SampleRateCounts, sampleRate);
+            if (bitDepth != null) Increment(data.BitDepthCounts, bitDepth);
+            if (channels != null) Increment(data.ChannelCounts, channels);
+            AppendEvent(data.AnalysisEvents, analysis);
+        }
+
+        private static void Increment(Dictionary<string, int> counts, string key, int amount = 1)
+            => counts[key] = counts.GetValueOrDefault(key) + amount;
 
         // Append an event, trimming the oldest if the list exceeds its cap. Keeps stats.json bounded
         // for heavy users (events are only used for date-range Wrapped views; the running aggregates
@@ -208,11 +178,12 @@ namespace AudioQualityChecker.Services
         private static void AppendEvent<T>(List<T> list, T ev)
         {
             list.Add(ev);
-            if (list.Count > MaxEventsPerKind)
+            if (list.Count >= MaxEventsPerKind + EventPruneBatch)
                 list.RemoveRange(0, list.Count - MaxEventsPerKind);
         }
 
         private const int MaxEventsPerKind = 100_000;
+        private const int EventPruneBatch = 1024;
 
         /// <summary>Labels a channel count for display (1 → "Mono", 2 → "Stereo", else "Nch").</summary>
         private static string FormatChannels(int channels) => channels switch
@@ -234,28 +205,15 @@ namespace AudioQualityChecker.Services
 
         public static void Reset()
         {
-            lock (_lock)
-            {
-                _data = new StatsData();
-                // Written straight through rather than left to the debounce: "clear my stats" is
-                // destructive and must survive a crash or a kill immediately after.
-                _dirty = true;
-                Save();
-
-                // The frozen pre-compression copy has to go too, otherwise a reset user who ever
-                // runs an older build gets the stats they just deleted handed back to them.
-                try { if (File.Exists(LegacyStatsFile)) File.Delete(LegacyStatsFile); } catch { }
-            }
+            lock (WriteLock) Save(reset: true);
         }
 
         public static StatsData GetSnapshot()
         {
-            lock (_lock)
-            {
-                // Return a copy so callers can't mutate our internal state
-                string json = JsonSerializer.Serialize(Data);
-                return JsonSerializer.Deserialize<StatsData>(json)!;
-            }
+            StatsData snapshot;
+            lock (_lock) snapshot = Data.CopyForPersistence(MaxEventsPerKind);
+            // Events never change after publication, but outside callers get their own copies.
+            return JsonSerializer.Deserialize<StatsData>(JsonSerializer.Serialize(snapshot))!;
         }
 
         /// <summary>
@@ -281,7 +239,7 @@ namespace AudioQualityChecker.Services
                     if (t > last) last = t;
                 }
 
-                foreach (var s in Data.ScanEvents)
+                foreach (var s in Data.ScanEvents.TakeLast(MaxEventsPerKind))
                 {
                     if (!InRange(s.Time)) continue;
                     Mark(s.Time);
@@ -290,7 +248,7 @@ namespace AudioQualityChecker.Services
                     d.ScanSessionCount++;
                 }
 
-                foreach (var p in Data.PlayEvents)
+                foreach (var p in Data.PlayEvents.TakeLast(MaxEventsPerKind))
                 {
                     if (!InRange(p.Time)) continue;
                     Mark(p.Time);
@@ -316,7 +274,7 @@ namespace AudioQualityChecker.Services
                         d.FormatCounts[p.Format] = d.FormatCounts.GetValueOrDefault(p.Format) + 1;
                 }
 
-                foreach (var a in Data.AnalysisEvents)
+                foreach (var a in Data.AnalysisEvents.TakeLast(MaxEventsPerKind))
                 {
                     if (!InRange(a.Time)) continue;
                     Mark(a.Time);
@@ -413,7 +371,7 @@ namespace AudioQualityChecker.Services
                 var plays = new int[buckets.Count];
                 var minutes = new double[buckets.Count];
 
-                foreach (var p in Data.PlayEvents)
+                foreach (var p in Data.PlayEvents.TakeLast(MaxEventsPerKind))
                 {
                     if (p.Time < from || p.Time >= to) continue;
                     if (index.TryGetValue(BucketKey(p.Time, bucket), out int i))
@@ -443,7 +401,7 @@ namespace AudioQualityChecker.Services
                 var drSum = new double[buckets.Count];
                 var drN = new int[buckets.Count];
 
-                foreach (var a in Data.AnalysisEvents)
+                foreach (var a in Data.AnalysisEvents.TakeLast(MaxEventsPerKind))
                 {
                     if (a.Time < from || a.Time >= to) continue;
                     if (!index.TryGetValue(BucketKey(a.Time, bucket), out int i)) continue;
@@ -469,9 +427,9 @@ namespace AudioQualityChecker.Services
             {
                 DateTime? min = null;
                 void Consider(DateTime t) { if (min == null || t < min) min = t; }
-                foreach (var p in Data.PlayEvents) Consider(p.Time);
-                foreach (var a in Data.AnalysisEvents) Consider(a.Time);
-                foreach (var s in Data.ScanEvents) Consider(s.Time);
+                foreach (var p in Data.PlayEvents.TakeLast(MaxEventsPerKind)) Consider(p.Time);
+                foreach (var a in Data.AnalysisEvents.TakeLast(MaxEventsPerKind)) Consider(a.Time);
+                foreach (var s in Data.ScanEvents.TakeLast(MaxEventsPerKind)) Consider(s.Time);
                 return min;
             }
         }
@@ -491,10 +449,16 @@ namespace AudioQualityChecker.Services
         /// </summary>
         private static void MarkDirty()
         {
-            _dirty = true;
-
-            if (DateTime.UtcNow - _lastFlushUtc >= AutoFlushInterval)
-                Save();
+            if (_automaticFlushQueued || DateTime.UtcNow - _lastFlushAttemptUtc < AutoFlushInterval) return;
+            _automaticFlushQueued = true;
+            _ = Task.Run(() =>
+            {
+                try { Flush(); }
+                finally
+                {
+                    lock (_lock) _automaticFlushQueued = false;
+                }
+            });
         }
 
         /// <summary>
@@ -503,30 +467,157 @@ namespace AudioQualityChecker.Services
         /// </summary>
         public static void Flush()
         {
-            lock (_lock)
+            lock (WriteLock)
             {
                 Save();
             }
         }
 
-        private static void Save()
+        // WriteLock orders snapshots, writes, and reset. Recording only takes _lock.
+        private static void Save(bool reset = false)
         {
-            if (!_dirty || _data == null) return;
+            StatsData? pending;
+            Guid generation;
+            lock (_lock)
+            {
+                if (!reset && _pending == null) return;
+                _lastFlushAttemptUtc = DateTime.UtcNow;
+                generation = Data.StoreGeneration;
+                pending = _pending;
+                _pending = null;
+            }
 
-            // Compact (not indented): the event log can grow to tens of thousands of entries, and
-            // indentation would multiply the file size for no benefit (it isn't hand-edited).
-            // Gzipped on top of that — this file is ~85% smaller than the plain JSON it replaces.
-            if (!CompressedJsonStore.Save(StatsFile, _data, SaveOptions)) return;
+            bool committed = false;
+            try
+            {
+                using var transaction = SharedFileWriteLock.Acquire(StatsFile);
+                var disk = reset ? new StatsData { StoreGeneration = Guid.NewGuid() } : ReadForMerge(pending!, generation);
+                if (!reset && generation != disk.StoreGeneration)
+                {
+                    lock (_lock)
+                    {
+                        _pending = null;
+                        _data = disk;
+                    }
+                    committed = true;
+                    return;
+                }
 
-            _dirty = false;
-            _lastFlushUtc = DateTime.UtcNow;
+                if (!reset) MergeInto(disk, pending);
+                if (!CompressedJsonStore.Save(StatsFile, disk, SaveOptions)) return;
+                committed = true;
+                if (reset)
+                    try { File.Delete(LegacyStatsFile); } catch { }
+                lock (_lock)
+                {
+                    MergeInto(disk, _pending);
+                    _data = disk;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            finally
+            {
+                if (!committed && pending != null)
+                {
+                    lock (_lock)
+                    {
+                        MergeInto(pending, _pending);
+                        _pending = pending;
+                    }
+                }
+            }
+        }
 
-            // The legacy stats.json is intentionally NOT deleted — see LegacyStatsFile.
+        // Consecutive flushes that found the statistics file openable but unparseable.
+        private static int _unparseableFlushes;
+
+        private static StatsData ReadForMerge(StatsData pending, Guid generation)
+        {
+            string? path = File.Exists(StatsFile) ? StatsFile : File.Exists(LegacyStatsFile) ? LegacyStatsFile : null;
+            if (path == null)
+                return new StatsData { FirstActivityDate = pending.FirstActivityDate, LastActivityDate = pending.LastActivityDate };
+            if (CompressedJsonStore.Load<StatsData>(path) is { } loaded)
+            {
+                _unparseableFlushes = 0;
+                return loaded;
+            }
+
+            // Refusing to merge into an unreadable file protects the history from one bad read.
+            // But a file that opens fine and still does not parse on a second flush is damaged,
+            // and refusing forever meant statistics silently stopped saving for good. Set it
+            // aside (it stays on disk) and start a new file from what this session recorded.
+            if (!CanOpen(path) || ++_unparseableFlushes < 2)
+                throw new IOException("The existing statistics file could not be read.");
+            _unparseableFlushes = 0;
+            JsonStoreFile.SetAside(path, new InvalidDataException("The statistics file could not be parsed and was set aside."));
+            return new StatsData { StoreGeneration = generation, FirstActivityDate = pending.FirstActivityDate, LastActivityDate = pending.LastActivityDate };
+        }
+
+        private static bool CanOpen(string path)
+        {
+            try { using var stream = File.OpenRead(path); return true; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        private static void MergeInto(StatsData target, StatsData? delta)
+        {
+            if (delta == null) return;
+            target.FirstActivityDate = target.FirstActivityDate <= delta.FirstActivityDate ? target.FirstActivityDate : delta.FirstActivityDate;
+            target.LastActivityDate = target.LastActivityDate >= delta.LastActivityDate ? target.LastActivityDate : delta.LastActivityDate;
+            target.TotalFilesScanned += delta.TotalFilesScanned;
+            target.TotalLibraryBytes += delta.TotalLibraryBytes;
+            target.TotalListeningSeconds += delta.TotalListeningSeconds;
+            target.ScanSessionCount += delta.ScanSessionCount;
+            target.BitrateSum += delta.BitrateSum;
+            target.BitrateCount += delta.BitrateCount;
+            target.LufsSum += delta.LufsSum;
+            target.LufsCount += delta.LufsCount;
+            target.DrSum += delta.DrSum;
+            target.DrCount += delta.DrCount;
+            target.ClippingDetectedCount += delta.ClippingDetectedCount;
+            target.AnalyzedFileCount += delta.AnalyzedFileCount;
+            target.MqaCount += delta.MqaCount;
+            MergeCounts(target.SampleRateCounts, delta.SampleRateCounts);
+            MergeCounts(target.BitDepthCounts, delta.BitDepthCounts);
+            MergeCounts(target.ChannelCounts, delta.ChannelCounts);
+            MergeCounts(target.ArtistPlayCounts, delta.ArtistPlayCounts);
+            MergeCounts(target.AlbumPlayCounts, delta.AlbumPlayCounts);
+            MergeCounts(target.FormatCounts, delta.FormatCounts);
+            foreach (var (key, value) in delta.TrackPlayCounts)
+            {
+                if (!target.TrackPlayCounts.TryGetValue(key, out var track))
+                    target.TrackPlayCounts[key] = value.Copy();
+                else
+                {
+                    track.PlayCount += value.PlayCount;
+                    track.SecondsListened += value.SecondsListened;
+                }
+            }
+            target.ScanEvents = MergeEvents(target.ScanEvents, delta.ScanEvents, item => item.Time);
+            target.PlayEvents = MergeEvents(target.PlayEvents, delta.PlayEvents, item => item.Time);
+            target.AnalysisEvents = MergeEvents(target.AnalysisEvents, delta.AnalysisEvents, item => item.Time);
+        }
+
+        private static void MergeCounts(Dictionary<string, int> target, Dictionary<string, int> counts)
+        {
+            foreach (var (key, count) in counts) Increment(target, key, count);
+        }
+
+        private static List<T> MergeEvents<T>(List<T> existing, List<T> additions, Func<T, DateTime> time)
+        {
+            if (additions.Count == 0 && existing.Count <= MaxEventsPerKind) return existing;
+            return existing.TakeLast(MaxEventsPerKind).Concat(additions.TakeLast(MaxEventsPerKind))
+                .OrderBy(item => time(item).ToUniversalTime()).TakeLast(MaxEventsPerKind).ToList();
         }
     }
 
     public class StatsData
     {
+        [JsonPropertyName("storeGeneration")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public Guid StoreGeneration { get; set; }
         [JsonPropertyName("version")] public int Version { get; set; } = 1;
         [JsonPropertyName("firstActivity")] public DateTime FirstActivityDate { get; set; } = DateTime.Now;
         [JsonPropertyName("lastActivity")] public DateTime LastActivityDate { get; set; } = DateTime.Now;
@@ -557,6 +648,22 @@ namespace AudioQualityChecker.Services
         [JsonPropertyName("playEvents")] public List<PlayEvent> PlayEvents { get; set; } = new();
         [JsonPropertyName("analysisEvents")] public List<AnalysisEvent> AnalysisEvents { get; set; } = new();
         [JsonPropertyName("scanEvents")] public List<ScanEvent> ScanEvents { get; set; } = new();
+
+        internal StatsData CopyForPersistence(int eventLimit)
+        {
+            var copy = (StatsData)MemberwiseClone();
+            copy.SampleRateCounts = new(SampleRateCounts, SampleRateCounts.Comparer);
+            copy.BitDepthCounts = new(BitDepthCounts, BitDepthCounts.Comparer);
+            copy.ChannelCounts = new(ChannelCounts, ChannelCounts.Comparer);
+            copy.ArtistPlayCounts = new(ArtistPlayCounts, ArtistPlayCounts.Comparer);
+            copy.AlbumPlayCounts = new(AlbumPlayCounts, AlbumPlayCounts.Comparer);
+            copy.FormatCounts = new(FormatCounts, FormatCounts.Comparer);
+            copy.TrackPlayCounts = TrackPlayCounts.ToDictionary(pair => pair.Key, pair => pair.Value.Copy(), TrackPlayCounts.Comparer);
+            copy.PlayEvents = PlayEvents.TakeLast(eventLimit).ToList();
+            copy.AnalysisEvents = AnalysisEvents.TakeLast(eventLimit).ToList();
+            copy.ScanEvents = ScanEvents.TakeLast(eventLimit).ToList();
+            return copy;
+        }
     }
 
     public class PlayEvent
@@ -598,5 +705,6 @@ namespace AudioQualityChecker.Services
         [JsonPropertyName("format")] public string Format { get; set; } = "";
         [JsonPropertyName("plays")] public int PlayCount { get; set; }
         [JsonPropertyName("seconds")] public double SecondsListened { get; set; }
+        internal TrackStats Copy() => (TrackStats)MemberwiseClone();
     }
 }

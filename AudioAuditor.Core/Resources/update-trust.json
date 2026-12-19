@@ -1,0 +1,10 @@
+{
+    "schemaVersion":  1,
+    "keys":  [
+                 {
+                     "id":  "key-0927a75f1073a993bda5bed8182e1dc8e26334bf",
+                     "modulus":  "rpkL8lKNdYQJciqnp4//dTrDx8a6oYUV/GlsOJCJT7aOWB73jTCRKQnkhGwLhMF2iZgUikoGHlAZpmkeyHjj1YWPcdL7nuc4rLHxXZcT9hJV95/8wiiYSWfqIh7dnvaoGkiTl3UCT/xVGqxRsHevWSXBCMjjcGec/rBanxT6jaB1zbz3WLLdOzRzb7ZJK4M9cyYSBBTfEhsCwDtrjaCZEBz2uy0NR0MrHCaBisa3m7da4qZGzMSBTAquT9hoOANEumXh74lm6aBa3z/pvyXAKXCIfrN+LMDGvJPdpE+/r1i/uiSnz3E2/o4IuKcA+CqB6QBf5CpprDTgz8bcZBMn8X9jWNssD1hT41PgR13IXrzDIGt2tL4KLucbRWWE7FxTx8BcHvp4o3CI2SJP2jc3R9tJjgez9s7a5dcctvQPSZVO68oSfdrkJbznSf8Qv9b0jav+U0jWQB0LbPcuV4SVaD31+GqHTLyFzXAOHWTlir8uAjqtQ9nTjxxAb4Xvp3j1",
+                     "exponent":  "AQAB"
+                 }
+             ]
+}

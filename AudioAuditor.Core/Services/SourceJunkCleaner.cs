@@ -56,8 +56,8 @@ public static class SourceJunkCleaner
     // Explicit URLs.
     private static readonly Regex UrlRegex = new(@"\b(?:https?://|www\.)\S+", Opt);
 
-    // Bare domains, but only with a recognizable TLD so "Mr.Brightside" / "feat.Drake" survive.
-    // Two guards keep dot-separated scene titles ("Back.To.Black", "Artist.Title.Live") intact:
+    // Bare domains, but only with a recognizable TLD so "Mr.Sample" / "feat.Guest" survive.
+    // Two guards keep dot-separated scene titles ("Song.To.Sample", "Artist.Title.Live") intact:
     //   1. TLDs that are also ordinary words are excluded — to, co, me, de, info, live, music,
     //      media, pro, store, club, online, download.
     //   2. The match must end the dot-run: a following ".word" means this is a dotted title, not a
@@ -80,6 +80,21 @@ public static class SourceJunkCleaner
         @"\b(?:free\s+download|free\s+dl|visit|follow\s+us|subscribe|check\s+(?:us\s+)?out|join\s+us|like\s+and\s+share|for\s+more\s+(?:music|songs|tracks))\b[^\r\n.,;:|•\-–—]*",
         Opt);
 
+    // Titles use these words too ("The Visit", "Join Us"), so there a call to action only counts when it
+    // points somewhere: an address, a handle, a platform, or "our channel".
+    private static readonly Regex TitleCallToActionRegex = new(
+        @"\b(?:please\s+)?(?:visit|follow\s+us|subscribe|check\s+(?:us\s+)?out|join\s+us)\s+(?:(?:us|me|at|on|to|via)\s+)*"
+        + @"(?:https?://|www\.|@\w|for\s+more\b"
+        + @"|[a-z0-9][a-z0-9\-]*(?:\.[a-z0-9\-]+)*\.(?:com|net|org|io|tv|fm|biz|ru|uk|fr|nl|pl|cc|xyz|app|link|site)\b"
+        + @"|(?:our|my)\s+(?:[\w']+\s+){0,2}(?:channel|website|site|page|newsletter|discord|youtube|soundcloud|instagram|bandcamp|patreon)\b"
+        + @"|(?:youtube|soundcloud|instagram|telegram|discord|facebook|spotify|bandcamp|patreon)\b)"
+        + @"(?:(?!\s[-–—|•]\s)[^\r\n()\[\]{}])*",
+        Opt);
+
+    private static readonly Regex TitlePromoRegex = new(
+        @"\b(?:free\s+download|free\s+dl|like\s+and\s+share|for\s+more\s+(?:music|songs|tracks))\b[^\r\n.,;:|•\-–—()\[\]{}]*",
+        Opt);
+
     /// <summary>
     /// Returns true and the cleaned text when junk was removed. <paramref name="isTitle"/> guards
     /// against emptying a title. Whitespace-only differences do not count as a change.
@@ -91,11 +106,13 @@ public static class SourceJunkCleaner
 
         string s = value;
         bool matched = false;
+        // Before the address passes, which would otherwise remove what the call to action points at.
+        if (isTitle) s = StripIfMatch(TitleCallToActionRegex, s, ref matched);
         s = StripIfMatch(UrlRegex, s, ref matched);
         s = StripIfMatch(DomainRegex, s, ref matched);
         // Promo before the source-phrase pass: "Free download at …" must match as a whole promo,
         // otherwise the phrase pass eats "download at" and leaves a stray "Free".
-        s = StripIfMatch(PromoRegex, s, ref matched);
+        s = StripIfMatch(isTitle ? TitlePromoRegex : PromoRegex, s, ref matched);
         s = StripIfMatch(SourcePhraseRegex, s, ref matched);
 
         // No junk pattern hit, so there is nothing to clean. Bailing out here matters: Tidy() strips
@@ -213,44 +230,42 @@ public static class SourceJunkCleaner
 
             try
             {
+                string? committedTitle = null;
+                string? newComment = null, newTitle = null;
                 await Task.Run(() =>
                 {
-                    using var tagFile = TagLib.File.Create(file.FilePath);
-                    var tag = tagFile.Tag;
-                    int fieldsBefore = summary.FieldsChanged;
-
-                    string comment = tag.Comment ?? "";
-                    string title = tag.Title ?? "";
-
-                    string? newComment = null;
+                    using var original = TagLib.File.Create(file.FilePath);
+                    string comment = original.Tag.Comment ?? "", title = original.Tag.Title ?? "";
                     if (options.RemoveAllComments)
                         newComment = string.IsNullOrEmpty(comment) ? null : "";
                     else if (options.CleanComment && TryClean(comment, isTitle: false, out var cc))
                         newComment = cc;
-
-                    string? newTitle = null;
                     if (options.CleanTitle && TryClean(title, isTitle: true, out var tc))
                         newTitle = tc;
+                }, ct);
+                if (newComment == null && newTitle == null) continue;
 
-                    if (newComment == null && newTitle == null) return;
-
-                    if (createBackups) FileRenamer.CreateBackup(file.FilePath);
-
+                int changed = 0;
+                await Task.Run(() => MetadataWriteTransaction.RunAsync(file.FilePath, createBackups, stage =>
+                {
+                    using var edited = TagLib.File.Create(stage);
                     if (newComment != null)
                     {
-                        tag.Comment = string.IsNullOrEmpty(newComment) ? null : newComment;
-                        summary.FieldsChanged++;
+                        edited.Tag.Comment = string.IsNullOrEmpty(newComment) ? null : newComment;
+                        changed++;
                     }
                     if (newTitle != null)
                     {
-                        tag.Title = newTitle;
-                        summary.FieldsChanged++;
-                        file.Title = newTitle;
+                        edited.Tag.Title = newTitle;
+                        changed++;
                     }
-
-                    tagFile.Save();
-                    if (summary.FieldsChanged > fieldsBefore) summary.FilesChanged++;
-                }, ct);
+                    edited.Save();
+                    committedTitle = newTitle;
+                    return Task.FromResult(true);
+                }, ct), ct);
+                summary.FieldsChanged += changed;
+                summary.FilesChanged++;
+                if (committedTitle != null) file.Title = committedTitle;
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
@@ -274,10 +289,10 @@ public static class SourceJunkCleaner
 
         // Dot-separated titles survive: the TLD list excludes ordinary words, and a dot-run that
         // continues past the "TLD" is not a host.
-        Assert(!TryClean("Back.To.Black", true, out var t1), "Back.To.Black must survive");
-        Assert(t1 == "Back.To.Black", "Back.To.Black must be returned unmodified");
+        Assert(!TryClean("Song.To.Sample", true, out var t1), "Song.To.Sample must survive");
+        Assert(t1 == "Song.To.Sample", "Song.To.Sample must be returned unmodified");
         Assert(!TryClean("Artist.Title.Live", true, out _), "a .Live suffix is not a domain");
-        Assert(!TryClean("Mr.Brightside", true, out _), "Mr.Brightside must survive");
+        Assert(!TryClean("Mr.Sample", true, out _), "Mr.Sample must survive");
 
         // Real junk still goes.
         Assert(TryClean("Downloaded from example.com — enjoy", false, out var c1), "URL junk detected");
@@ -286,6 +301,10 @@ public static class SourceJunkCleaner
         Assert(c2 == "My Song", $"expected 'My Song', got '{c2}'");
         Assert(TryClean("Free download at somesite.net", false, out var c3), "promo detected");
         Assert(c3.Length == 0, $"expected empty, got '{c3}'");
+
+        // Words that only look like promotion are part of a title.
+        Assert(!TryClean("A Visit to the Lake", true, out _), "an ordinary title word is not promotion");
+        Assert(TryClean("My Song - Visit example.com", true, out var t3) && t3 == "My Song", "title promotion detected");
 
         // A title is never emptied, even when the whole value is junk.
         Assert(!TryClean("somesite.net", true, out var t2), "a title made only of junk stays put");

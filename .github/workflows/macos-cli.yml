@@ -1,0 +1,76 @@
+name: macOS CLI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/macos-cli.yml'
+      - 'AudioAuditorCLI/**'
+      - 'AudioAuditor.Core/**'
+      - 'AudioAuditor.TrueHd*/**'
+      - 'Directory.Build.*'
+  pull_request:
+    paths:
+      - '.github/workflows/macos-cli.yml'
+      - 'AudioAuditorCLI/**'
+      - 'AudioAuditor.Core/**'
+      - 'AudioAuditor.TrueHd*/**'
+      - 'Directory.Build.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-publish:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: osx-x64
+            runner: macos-15-intel
+          - rid: osx-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Run portable regression tests
+        run: dotnet test AudioAuditor.Core/RegressionTests/AudioAuditor.RegressionTests.csproj -c Release --nologo
+      - name: Publish self-contained CLI
+        run: >-
+          dotnet publish AudioAuditorCLI/AudioAuditorCLI.csproj -c Release
+          -r ${{ matrix.rid }} --self-contained true
+          -o "$RUNNER_TEMP/cli"
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:IncludeAllContentForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -p:DebugType=none -p:DebugSymbols=false --nologo
+      - name: Check CLI startup and built-in assertions
+        run: |
+          chmod +x "$RUNNER_TEMP/cli/AudioAuditorCLI"
+          "$RUNNER_TEMP/cli/AudioAuditorCLI" --help
+          "$RUNNER_TEMP/cli/AudioAuditorCLI" selfcheck
+      - name: Analyze generated audio through the published executable
+        run: |
+          python3 - <<'PY'
+          import math, struct, wave, os
+          path = os.path.join(os.environ['RUNNER_TEMP'], 'cli-smoke.wav')
+          with wave.open(path, 'wb') as output:
+              output.setnchannels(2)
+              output.setsampwidth(2)
+              output.setframerate(44100)
+              for frame in range(44100 * 2):
+                  sample = round(math.sin(2 * math.pi * 440 * frame / 44100) * 12000)
+                  output.writeframesraw(struct.pack('<hh', sample, sample))
+          PY
+          "$RUNNER_TEMP/cli/AudioAuditorCLI" analyze "$RUNNER_TEMP/cli-smoke.wav" --json > "$RUNNER_TEMP/cli-smoke.json"
+          python3 -c 'import json, os; data = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "cli-smoke.json"))); assert data'
+      - name: Record package checksum
+        run: |
+          cd "$RUNNER_TEMP/cli"
+          shasum -a 256 AudioAuditorCLI > AudioAuditorCLI.sha256
+          test "$(wc -l < AudioAuditorCLI.sha256)" -eq 1

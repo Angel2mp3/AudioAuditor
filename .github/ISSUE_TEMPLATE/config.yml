@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Angel2mp3/AudioAuditor/security/advisories/new
+    about: Report security problems privately. Please do not open a public issue.
+  - name: Ask a question or send feedback
+    url: https://audioauditor.org/#contact
+    about: For general questions and feedback, use the contact form on the website.

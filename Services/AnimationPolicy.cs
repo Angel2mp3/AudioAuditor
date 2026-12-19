@@ -7,7 +7,8 @@ namespace AudioQualityChecker.Services
         Visualizer,
         CoverGlow,
         Lyrics,
-        Playbar
+        Playbar,
+        UiTransitions
     }
 
     /// <summary>

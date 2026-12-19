@@ -37,6 +37,7 @@ namespace AudioQualityChecker
             ChangesGrid.ItemsSource = _changes;
             CmbMaster.ItemsSource = _files;
             if (_files.Count > 0) CmbMaster.SelectedIndex = 0;
+            InitializeReviewedTransfer();
         }
 
         /// <summary>Opens the dialog straight into "Copy from a folder" mode (the set→set transfer).
@@ -214,8 +215,8 @@ namespace AudioQualityChecker
             }
 
             string coverNote = copyCover ? " and copy the cover art"
-                : copyFolderCovers ? $" and copy cover art to {_folderCoverPairs.Count} file(s)" : "";
-            string renameNote = renameChanges.Count > 0 ? $" and rename {renameChanges.Count} file(s)" : "";
+                : copyFolderCovers ? $" and copy cover art to {DisplayText.Count(_folderCoverPairs.Count, "file")}" : "";
+            string renameNote = renameChanges.Count > 0 ? $" and rename {DisplayText.Count(renameChanges.Count, "file")}" : "";
             if (!ErrorDialog.Confirm("Apply Pasted Metadata",
                 $"Apply {tagChanges.Count} field change{(tagChanges.Count == 1 ? "" : "s")}{coverNote}{renameNote}?",
                 this)) return;

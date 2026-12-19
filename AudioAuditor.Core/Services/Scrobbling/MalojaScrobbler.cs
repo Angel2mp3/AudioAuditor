@@ -1,6 +1,8 @@
 using System;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -40,6 +42,24 @@ namespace AudioQualityChecker.Services.Scrobbling
             _enabled = enabled;
         }
 
+        /// <summary>
+        /// True when listens can be sent to this address. The API key travels with every request, so plain
+        /// http is only accepted on this computer or the home network.
+        /// </summary>
+        public static bool IsUsableServer(string? url) => NormalizeServer(url).Length > 0;
+
+        private static bool IsHomeNetwork(Uri uri)
+        {
+            if (uri.IsLoopback || uri.IdnHost.EndsWith(".local", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!IPAddress.TryParse(uri.IdnHost, out var address)) return false;
+            if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+            if (address.IsIPv6LinkLocal || address.IsIPv6UniqueLocal) return true;
+            if (address.AddressFamily != AddressFamily.InterNetwork) return false;
+            byte[] b = address.GetAddressBytes();
+            return b[0] == 10 || b[0] == 172 && b[1] is >= 16 and <= 31
+                || b[0] == 192 && b[1] == 168 || b[0] == 169 && b[1] == 254;
+        }
+
         /// <summary>Trims whitespace and any trailing slashes so the endpoint can be appended cleanly.</summary>
         private static string NormalizeServer(string? url)
         {
@@ -47,7 +67,7 @@ namespace AudioQualityChecker.Services.Scrobbling
             while (s.EndsWith("/", StringComparison.Ordinal)) s = s[..^1];
             return Uri.TryCreate(s, UriKind.Absolute, out var uri)
                 && (uri.Scheme == Uri.UriSchemeHttps ||
-                    (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback))
+                    (uri.Scheme == Uri.UriSchemeHttp && IsHomeNetwork(uri)))
                 ? uri.AbsoluteUri.TrimEnd('/')
                 : "";
         }

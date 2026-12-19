@@ -77,6 +77,7 @@ public sealed class BatchFieldEditOptions
 
 public sealed class BatchFieldEditSummary
 {
+    public bool Cancelled { get; set; }
     public int FilesChanged { get; set; }
     public int FailedFiles { get; set; }
     public List<string> Errors { get; } = new();
@@ -86,6 +87,7 @@ public sealed class BatchFieldEditSummary
     /// in-memory rows instead of the whole selection.
     /// </summary>
     public HashSet<string> WrittenPaths { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> ExactWrittenPaths { get; } = new();
 }
 
 /// <summary>
@@ -105,7 +107,12 @@ public sealed class BatchFieldEditService
         _enrichment = enrichment ?? new MetadataEnrichmentService(_http);
     }
 
-    public async Task<BatchFieldEditSummary> ApplyAsync(
+    public Task<BatchFieldEditSummary> ApplyAsync(
+        IReadOnlyList<AudioFileInfo> files, BatchFieldEditOptions options, bool createBackups,
+        IProgress<(int done, int total, string fileName)>? progress = null, CancellationToken ct = default) =>
+        Task.Run(() => ApplyCoreAsync(files, options, createBackups, progress, ct));
+
+    private async Task<BatchFieldEditSummary> ApplyCoreAsync(
         IReadOnlyList<AudioFileInfo> files,
         BatchFieldEditOptions options,
         bool createBackups,
@@ -126,11 +133,15 @@ public sealed class BatchFieldEditService
         // Pre-resolve one cover per album group so we only hit the network once per album.
         Dictionary<string, (byte[] bytes, string mime)>? coversByAlbum = null;
         if (options.CoverAction == BatchCoverAction.FetchOnlinePerAlbum)
-            coversByAlbum = await FetchCoversPerAlbumAsync(files, ct);
+        {
+            try { coversByAlbum = await FetchCoversPerAlbumAsync(files, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            { summary.Cancelled = true; return summary; }
+        }
 
         for (int i = 0; i < files.Count; i++)
         {
-            ct.ThrowIfCancellationRequested();
+            if (ct.IsCancellationRequested) { summary.Cancelled = true; break; }
             var file = files[i];
             progress?.Report((i, files.Count, file.FileName));
 
@@ -143,40 +154,38 @@ public sealed class BatchFieldEditService
 
             try
             {
-                if (createBackups)
-                    FileRenamer.CreateBackup(file.FilePath);
+                MetadataWriteTransaction.Edit(file.FilePath, createBackups, tagFile =>
+                {
+                var metadata = tagFile.Tag;
 
-                using var tagFile = TagLib.File.Create(file.FilePath);
-                var tag = tagFile.Tag;
-
-                if (options.SetTitle) tag.Title = EmptyToNull(options.Title);
-                if (options.SetArtist) tag.Performers = Values(options.Artist);
-                if (options.SetAlbum) tag.Album = EmptyToNull(options.Album);
-                if (options.SetAlbumArtist) tag.AlbumArtists = Values(options.AlbumArtist);
-                if (options.SetGenre) tag.Genres = Values(options.Genre);
-                if (options.SetComposer) tag.Composers = Values(options.Composer);
-                if (options.SetComment) tag.Comment = EmptyToNull(options.Comment);
-                if (options.SetYear) tag.Year = ParseUint(options.Year);
-                if (options.SetDisc) tag.Disc = ParseUint(options.Disc);
+                if (options.SetTitle) metadata.Title = EmptyToNull(options.Title);
+                if (options.SetArtist) metadata.Performers = Values(options.Artist);
+                if (options.SetAlbum) metadata.Album = EmptyToNull(options.Album);
+                if (options.SetAlbumArtist) metadata.AlbumArtists = Values(options.AlbumArtist);
+                if (options.SetGenre) metadata.Genres = Values(options.Genre);
+                if (options.SetComposer) metadata.Composers = Values(options.Composer);
+                if (options.SetComment) metadata.Comment = EmptyToNull(options.Comment);
+                if (options.SetYear) metadata.Year = ParseUint(options.Year);
+                if (options.SetDisc) metadata.Disc = ParseUint(options.Disc);
 
                 switch (options.TrackMode)
                 {
                     case BatchTrackMode.Fixed:
-                        tag.Track = ParseUint(options.TrackFixed);
+                        metadata.Track = ParseUint(options.TrackFixed);
                         break;
                     case BatchTrackMode.AutoIncrement:
                         // Numbered by position in the selection, not by how many writes succeeded —
                         // otherwise one unwritable file silently shifted every later track number
                         // down by one, off by one from what the user was shown.
-                        tag.Track = (uint)(options.TrackStart + i);
+                        metadata.Track = (uint)(options.TrackStart + i);
                         break;
                 }
 
-                ApplyCover(tag, file, options, coversByAlbum);
-
-                tagFile.Save();
+                ApplyCover(metadata, file, options, coversByAlbum);
+                });
                 summary.FilesChanged++;
                 summary.WrittenPaths.Add(file.FilePath);
+                summary.ExactWrittenPaths.Add(file.FilePath);
             }
             catch (Exception ex)
             {
@@ -364,8 +373,8 @@ public sealed class BatchFieldEditService
             "an empty year box means clear, not error");
 
         // The album grouping key must not run the artist and album together.
-        var a = new AudioFileInfo { Artist = "Ab", Album = "bagold", FilePath = @"C:\a\1.flac" };
-        var b = new AudioFileInfo { Artist = "Abba", Album = "Gold", FilePath = @"C:\b\1.flac" };
+        var a = new AudioFileInfo { Artist = "Band", Album = "Xalbum", FilePath = @"C:\a\1.flac" };
+        var b = new AudioFileInfo { Artist = "BandX", Album = "album", FilePath = @"C:\b\1.flac" };
         Assert(AlbumKey(a) != AlbumKey(b), "artist/album must not concatenate into the same key");
 
         static void Assert(bool ok, string what)

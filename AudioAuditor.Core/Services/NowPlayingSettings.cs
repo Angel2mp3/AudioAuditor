@@ -38,6 +38,7 @@ namespace AudioQualityChecker.Services
         // ─── Now Playing panel preferences ───
 
         public static bool NpVisualizerEnabled { get; set; }
+        public static string NpPlaybarAnimationStyle { get; set; } = "Regular";
         public static bool NpColorMatchEnabled { get; set; }
         public static ColorMatchTarget NpColorMatchTargets { get; set; } = ColorMatchTarget.All;
         public static bool NpRememberManualColorPicks { get; set; } = true;
@@ -115,10 +116,15 @@ namespace AudioQualityChecker.Services
 
         // ─── Main toolbar button visibility ───
         public static bool ShowWrappedButton { get; set; } = true;
-        public static bool ShowMiniPlayerButton { get; set; } = true;
+        public static bool ShowMiniPlayerButton { get; set; } = false;
         public static bool ShowMusicServiceButtons { get; set; } = true;
         public static bool NpLyricsHidden { get; set; }
         public static bool NpTranslateEnabled { get; set; }
+        // Language codes; "auto" lets the translation service detect the original language.
+        public static string NpTranslateFrom { get; set; } = "auto";
+        public static string NpTranslateTo { get; set; } = "en";
+        // Name of the lyrics provider (LyricService.LyricProvider) to read from.
+        public static string NpLyricSource { get; set; } = "Auto";
         public static bool NpAutoSaveLyricsEnabled { get; set; }
         public static bool NpKaraokeEnabled { get; set; }
         public static NpLyricDisplayMode NpLyricMode { get; set; } = NpLyricDisplayMode.Standard;
@@ -165,6 +171,7 @@ namespace AudioQualityChecker.Services
         // display order; Hidden = comma-joined IDs the user chose to hide. Empty = use defaults.
         // Only the optional buttons participate; transport/volume/back are always shown and fixed.
         public static string NpButtonOrder { get; set; } = "";
+        public static string NpToolbarPreset { get; set; } = "Balanced";
         public static string NpButtonHidden { get; set; } = "";
         // Transport (shuffle/loop/prev/play/next) display order — reorderable but never removable.
         public static string NpTransportOrder { get; set; } = "";
@@ -370,10 +377,13 @@ namespace AudioQualityChecker.Services
             $"MiniPlayerWidth={Inv(MiniPlayerWidth)}",
             $"MiniPlayerBaseHeight={Inv(MiniPlayerBaseHeight)}",
             $"ShowWrappedButton={ShowWrappedButton}",
-            $"ShowMiniPlayerButton={ShowMiniPlayerButton}",
+            $"ShowMiniPlayerButton={OptionsBool.Format(ShowMiniPlayerButton)}",
             $"ShowMusicServiceButtons={ShowMusicServiceButtons}",
             $"NpLyricsHidden={NpLyricsHidden}",
             $"NpTranslateEnabled={NpTranslateEnabled}",
+            $"NpTranslateFrom={NpTranslateFrom}",
+            $"NpTranslateTo={NpTranslateTo}",
+            $"NpLyricSource={NpLyricSource}",
             $"NpAutoSaveLyricsEnabled={NpAutoSaveLyricsEnabled}",
             $"NpKaraokeEnabled={NpKaraokeEnabled}",
             $"NpLyricMode={NpLyricMode}",
@@ -384,6 +394,7 @@ namespace AudioQualityChecker.Services
             $"NpVizPlacement={NpVizPlacement}",
             $"NpSubCoverShowArtist={NpSubCoverShowArtist}",
             $"NpButtonOrder={NpButtonOrder}",
+            $"NpToolbarPreset={NpToolbarPreset}",
             $"NpButtonHidden={NpButtonHidden}",
             $"NpTransportOrder={NpTransportOrder}",
             $"NpSongInfoOrder={NpSongInfoOrder}",
@@ -456,6 +467,17 @@ namespace AudioQualityChecker.Services
                 int eq = line.IndexOf('=');
                 yield return new KeyValuePair<string, string?>(line[..eq], line[(eq + 1)..]);
             }
+            // Windows writes its existing typed playbar setting before calling SaveLines.
+            yield return new("NpPlaybarAnimationStyle", NpPlaybarAnimationStyle);
+            yield return new("NpSearchServicesConfigured", OptionsBool.Format(NpSearchServicesConfigured));
+            for (int index = 0; index < 6; index++)
+            {
+                string suffix = (index + 1).ToString(CultureInfo.InvariantCulture);
+                yield return new("NpSearchService" + suffix, NpSearchServiceSlots[index]);
+                yield return new("NpSearchServiceVisible" + suffix, OptionsBool.Format(NpSearchServiceSlotVisible[index]));
+                yield return new("NpSearchCustomUrl" + suffix, NpSearchCustomServiceUrls[index]);
+                yield return new("NpSearchCustomIcon" + suffix, NpSearchCustomServiceIcons[index]);
+            }
         }
 
         private static bool Int(string? val, int min, int max, out int result) =>
@@ -471,6 +493,16 @@ namespace AudioQualityChecker.Services
         /// </summary>
         public static bool TryLoad(string key, string val, ref LayoutSeen seen)
         {
+            if (key == "NpPlaybarAnimationStyle") { NpPlaybarAnimationStyle = string.IsNullOrWhiteSpace(val) ? "Regular" : val; return true; }
+            if (key == "NpSearchServicesConfigured") { NpSearchServicesConfigured = OptionsBool.Parse(val, false); return true; }
+            for (int index = 0; index < 6; index++)
+            {
+                string suffix = (index + 1).ToString(CultureInfo.InvariantCulture);
+                if (key == "NpSearchService" + suffix) { NpSearchServiceSlots[index] = val; return true; }
+                if (key == "NpSearchServiceVisible" + suffix) { NpSearchServiceSlotVisible[index] = OptionsBool.Parse(val, true); return true; }
+                if (key == "NpSearchCustomUrl" + suffix) { NpSearchCustomServiceUrls[index] = val; return true; }
+                if (key == "NpSearchCustomIcon" + suffix) { NpSearchCustomServiceIcons[index] = val; return true; }
+            }
             switch (key)
             {
                 case "NpVisualizerEnabled": NpVisualizerEnabled = bool.TryParse(val, out var bNpViz) && bNpViz; return true;
@@ -524,10 +556,13 @@ namespace AudioQualityChecker.Services
                 case "MiniPlayerWidth": if (Dbl(val, out var mpw)) MiniPlayerWidth = mpw; return true;
                 case "MiniPlayerBaseHeight": if (Dbl(val, out var mpbh)) MiniPlayerBaseHeight = mpbh; return true;
                 case "ShowWrappedButton": ShowWrappedButton = !bool.TryParse(val, out var bSwb) || bSwb; return true;       // default true
-                case "ShowMiniPlayerButton": ShowMiniPlayerButton = !bool.TryParse(val, out var bSmpb) || bSmpb; return true; // default true
+                case "ShowMiniPlayerButton": ShowMiniPlayerButton = OptionsBool.Parse(val, false); return true;
                 case "ShowMusicServiceButtons": ShowMusicServiceButtons = !bool.TryParse(val, out var bSmsb) || bSmsb; return true; // default true
                 case "NpLyricsHidden": NpLyricsHidden = bool.TryParse(val, out var bNpLh) && bNpLh; return true;
                 case "NpTranslateEnabled": NpTranslateEnabled = bool.TryParse(val, out var bNpTr) && bNpTr; return true;
+                case "NpTranslateFrom": if (!string.IsNullOrWhiteSpace(val)) NpTranslateFrom = val; return true;
+                case "NpTranslateTo": if (!string.IsNullOrWhiteSpace(val)) NpTranslateTo = val; return true;
+                case "NpLyricSource": if (!string.IsNullOrWhiteSpace(val)) NpLyricSource = val; return true;
                 case "NpAutoSaveLyricsEnabled": NpAutoSaveLyricsEnabled = bool.TryParse(val, out var bNpAs) && bNpAs; return true;
                 case "NpKaraokeEnabled": NpKaraokeEnabled = bool.TryParse(val, out var bNpKa) && bNpKa; return true;
                 // "Uniform" was removed as an option — migrate any saved Uniform to Standard.
@@ -540,11 +575,11 @@ namespace AudioQualityChecker.Services
                 case "NpFocusedLyricsBlurRadius": if (Dbl(val, out var nflb) && nflb >= 0 && nflb <= 16.0) NpFocusedLyricsBlurRadius = nflb; return true;
                 case "NpCoverGlowMotionEnabled": NpCoverGlowMotionEnabled = !bool.TryParse(val, out var bNpGm) || bNpGm; return true;
                 case "NpGlowMotionMode": if (Enum.TryParse<GlowMotionMode>(val, true, out var bNpGmm)) NpGlowMotionMode = bNpGmm; return true;
-                // Migrate old Abstract style (index 5 was removed; 5 is now VU Meter)
-                case "NpVisualizerStyle": if (Int(val, 0, 5, out var nvs)) NpVisualizerStyle = nvs == 5 ? 0 : nvs; return true;
+                case "NpVisualizerStyle": if (Int(val, 0, 5, out var nvs)) NpVisualizerStyle = nvs; return true;
                 case "NpVizPlacement": if (Int(val, 0, 1, out var nvp)) NpVizPlacement = nvp; return true;
                 case "NpSubCoverShowArtist": NpSubCoverShowArtist = !bool.TryParse(val, out var bNpSca) || bNpSca; return true; // default true
                 case "NpButtonOrder": NpButtonOrder = val ?? ""; return true;
+                case "NpToolbarPreset": NpToolbarPreset = val ?? ""; return true;
                 case "NpButtonHidden": NpButtonHidden = val ?? ""; return true;
                 case "NpTransportOrder": NpTransportOrder = val ?? ""; return true;
                 case "NpSongInfoOrder": NpSongInfoOrder = val ?? ""; return true;
@@ -612,6 +647,46 @@ namespace AudioQualityChecker.Services
 
                 default: return false;
             }
+        }
+
+        /// <summary>
+        /// Sets the toolbar once for people updating from a version without toolbar presets, and the
+        /// starting look for people opening the app for the first time. An update keeps what the
+        /// user had: a saved preset, then a hand-made arrangement, then every button showing.
+        /// </summary>
+        public static void ApplyStartingChoices(string optionsFile)
+        {
+            const string marker = "NpToolbarBalanced25Migrated";
+            var saved = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (System.IO.File.Exists(optionsFile))
+                foreach (string line in System.IO.File.ReadAllLines(optionsFile))
+                {
+                    var pair = line.Split('=', 2);
+                    if (pair.Length == 2) saved[pair[0]] = pair[1];
+                }
+            if (saved.TryGetValue(marker, out var migrated) && OptionsBool.Parse(migrated, false)) return;
+
+            string Saved(string key) => saved.GetValueOrDefault(key, "").Trim();
+            // Every desktop version has saved AutoPlayNext. Checking for the file alone is not
+            // enough, because the command-line tool can create it first.
+            bool newUser = !saved.ContainsKey("AutoPlayNext");
+            bool arranged = Saved(nameof(NpButtonOrder)).Length > 0 || Saved(nameof(NpButtonHidden)).Length > 0
+                || Saved(nameof(NpTransportOrder)).Length > 0;
+            string next = Saved(nameof(NpToolbarPreset)) is "Compact" or "Balanced" or "Classic" or "Custom"
+                ? Saved(nameof(NpToolbarPreset))
+                : arranged ? "Custom" : newUser ? "Balanced" : "Classic";
+
+            // Commit the choices and marker atomically; layout profiles never carry this marker.
+            var updates = new Dictionary<string, string?>
+            {
+                [nameof(NpToolbarPreset)] = next,
+                [marker] = OptionsBool.Format(true)
+            };
+            if (newUser)
+                updates[nameof(NpColorMatchEnabled)] = updates[nameof(NpVisualizerEnabled)] = OptionsBool.Format(true);
+            OptionsFileStore.Merge(optionsFile, updates);
+            NpToolbarPreset = next;
+            if (newUser) NpColorMatchEnabled = NpVisualizerEnabled = true;
         }
 
         /// <summary>

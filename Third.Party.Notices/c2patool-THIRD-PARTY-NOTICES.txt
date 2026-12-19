@@ -1,0 +1,694 @@
+c2patool 0.27.15 - complete SPDX component inventory
+======================================================
+
+Official project: https://github.com/contentauth/c2pa-rs
+Official Windows SBOM SHA-256: 01B3600FF6B24EE4E884D34A1DE0904AB94DDD4141597DC141B9A6EE6DD300C4
+
+c2patool/c2pa-rs is MIT OR Apache-2.0. Both complete license texts
+are bundled separately. This table lists all components incorporated
+into the audited Windows executable and their declared licenses.
+
+Component	Version	Declared license	Homepage
+abnf	0.13.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+abnf-core	0.5.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+adler2	2.0.1	0BSD OR MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+aes	0.9.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+aho-corasick	1.1.5	Unlicense OR MIT	https://github.com/BurntSushi/aho-corasick
+alloc-no-stdlib	2.0.4	BSD-3-Clause	https://github.com/dropbox/rust-alloc-no-stdlib
+alloc-stdlib	0.2.4	BSD-3-Clause	https://github.com/dropbox/rust-alloc-no-stdlib
+android_system_properties	0.1.6	MIT OR Apache-2.0	https://github.com/nical/android_system_properties
+anstream	1.0.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+anstyle	1.0.14	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+anstyle-parse	1.0.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+anstyle-query	1.1.5	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+anstyle-wincon	3.0.11	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+anyhow	1.0.104	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+asn1-rs	0.7.2	MIT OR Apache-2.0	https://github.com/rusticata/asn1-rs
+asn1-rs-derive	0.6.0	MIT OR Apache-2.0	https://github.com/rusticata/asn1-rs
+asn1-rs-impl	0.2.0	MIT/Apache-2.0	https://github.com/rusticata/asn1-rs
+async-generic	1.1.2	MIT OR Apache-2.0	https://github.com/scouten/async-generic
+async-task	4.7.1	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+async-trait	0.1.92	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+atomic-waker	1.1.2	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+atree	0.5.4	MIT	https://github.com/macthecadillac/atree
+base16ct	0.2.0	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+base64	0.22.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+base64	0.23.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+base64ct	1.8.3	Apache-2.0 OR MIT	https://github.com/RustCrypto/formats/tree/master/base64ct
+bcder	0.7.7	BSD-3-Clause	registry+https://github.com/rust-lang/crates.io-index
+bitflags	1.3.2	MIT/Apache-2.0	https://github.com/bitflags/bitflags
+bitflags	2.13.1	MIT OR Apache-2.0	https://github.com/bitflags/bitflags
+bitvec	1.1.1	MIT	https://bitvecto-rs.github.io/bitvec
+bitvec-nom2	0.2.1	MIT	registry+https://github.com/rust-lang/crates.io-index
+block-buffer	0.10.4	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+block-buffer	0.12.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+block-padding	0.4.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+brotli	7.0.0	BSD-3-Clause AND MIT	https://github.com/dropbox/rust-brotli
+brotli-decompressor	4.0.3	BSD-3-Clause/MIT	https://github.com/dropbox/rust-brotli-decompressor
+bs58	0.5.1	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+btree-range-map	0.7.2	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+btree-slab	0.6.1	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+bumpalo	3.20.3	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+bytemuck	1.25.2	Zlib OR Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+byteorder	1.5.0	Unlicense OR MIT	https://github.com/BurntSushi/byteorder
+byteordered	0.6.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+byteorder-lite	0.1.0	Unlicense OR MIT	https://github.com/image-rs/byteorder-lite
+bytes	1.12.1	MIT	registry+https://github.com/rust-lang/crates.io-index
+c2pa	0.90.15	MIT OR Apache-2.0	https://contentauthenticity.org
+c2pa_cbor	0.77.2	MIT OR Apache-2.0	https://contentauthenticity.org
+c2pa_macros	0.90.15	MIT OR Apache-2.0	NONE
+c2pa-c-ffi	0.90.15	MIT OR Apache-2.0	https://contentauthenticity.org
+c2patool	0.27.15	MIT OR Apache-2.0	https://contentauthenticity.org
+cbc	0.2.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+cc-traits	2.0.0	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+cfg-if	1.0.4	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+chacha20	0.10.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+chrono	0.4.45	MIT OR Apache-2.0	https://github.com/chronotope/chrono
+ciborium	0.2.2	Apache-2.0	https://github.com/enarx/ciborium
+ciborium-io	0.2.2	Apache-2.0	https://github.com/enarx/ciborium
+ciborium-ll	0.2.2	Apache-2.0	https://github.com/enarx/ciborium
+cipher	0.5.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+clap	4.6.6	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+clap_builder	4.6.6	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+clap_derive	4.6.4	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+clap_lex	1.1.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+color_quant	1.1.0	MIT	registry+https://github.com/rust-lang/crates.io-index
+colorchoice	1.0.5	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+console_log	1.1.0	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+const-hex	1.19.1	MIT OR Apache-2.0	https://github.com/danipopes/const-hex
+const-oid	0.10.2	Apache-2.0 OR MIT	https://github.com/RustCrypto/formats/tree/master/const-oid
+const-oid	0.9.6	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+core-foundation	0.10.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+core-foundation	0.9.4	MIT OR Apache-2.0	https://github.com/servo/core-foundation-rs
+core-foundation-sys	0.8.7	MIT OR Apache-2.0	https://github.com/servo/core-foundation-rs
+coset	0.4.2	Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+cpubits	0.1.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+cpufeatures	0.2.17	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+cpufeatures	0.3.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+crc32fast	1.5.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+crossbeam-deque	0.8.7	MIT OR Apache-2.0	https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-deque
+crossbeam-epoch	0.9.20	MIT OR Apache-2.0	https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-epoch
+crossbeam-utils	0.8.22	MIT OR Apache-2.0	https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-utils
+crunchy	0.2.4	MIT	https://github.com/eira-fransham/crunchy
+crypto-bigint	0.5.5	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+crypto-common	0.1.6	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+crypto-common	0.2.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+curve25519-dalek	4.1.3	BSD-3-Clause	https://github.com/dalek-cryptography/curve25519-dalek
+curve25519-dalek-derive	0.1.1	MIT/Apache-2.0	https://github.com/dalek-cryptography/curve25519-dalek
+darling	0.23.0	MIT	registry+https://github.com/rust-lang/crates.io-index
+darling_core	0.23.0	MIT	registry+https://github.com/rust-lang/crates.io-index
+darling_macro	0.23.0	MIT	registry+https://github.com/rust-lang/crates.io-index
+data-encoding	2.11.1	MIT	registry+https://github.com/rust-lang/crates.io-index
+defmt	1.1.1	MIT OR Apache-2.0	https://knurling.ferrous-systems.com/
+defmt-macros	1.1.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+defmt-parser	1.0.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+delegate	0.8.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+der	0.7.10	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+deranged	0.5.8	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+der-parser	10.0.0	MIT OR Apache-2.0	https://github.com/rusticata/der-parser
+digest	0.10.7	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+digest	0.11.3	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+displaydoc	0.2.7	MIT OR Apache-2.0	https://github.com/yaahc/displaydoc
+dyn-clone	1.0.20	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+ecb	0.2.0	MIT	registry+https://github.com/rust-lang/crates.io-index
+ecdsa	0.16.9	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+ed25519	2.2.3	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+ed25519-dalek	2.2.0	BSD-3-Clause	https://github.com/dalek-cryptography/curve25519-dalek
+either	1.17.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+elliptic-curve	0.13.8	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+encoding_rs	0.8.35	(Apache-2.0 OR MIT) AND BSD-3-Clause	https://docs.rs/encoding_rs/
+env_filter	2.0.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+env_logger	0.11.11	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+equivalent	1.0.2	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+errno	0.3.14	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+etcetera	0.11.0	MIT OR Apache-2.0	https://github.com/lunacookies/etcetera
+export_schema	0.90.15	MIT OR Apache-2.0	NONE
+extfmt	0.2.0	Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+fastrand	2.5.0	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+fax	0.2.7	MIT	registry+https://github.com/rust-lang/crates.io-index
+fdeflate	0.3.7	MIT OR Apache-2.0	https://github.com/image-rs/fdeflate
+ff	0.13.1	MIT/Apache-2.0	https://github.com/zkcrypto/ff
+fiat-crypto	0.2.9	MIT OR Apache-2.0 OR BSD-1-Clause	https://github.com/mit-plv/fiat-crypto
+flate2	1.1.9	MIT OR Apache-2.0	https://github.com/rust-lang/flate2-rs
+fnv	1.0.7	Apache-2.0 / MIT	registry+https://github.com/rust-lang/crates.io-index
+foreign-types	0.3.2	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+foreign-types-shared	0.1.1	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+form_urlencoded	1.2.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+funty	2.0.0	MIT	registry+https://github.com/rust-lang/crates.io-index
+futures-channel	0.3.34	MIT OR Apache-2.0	https://rust-lang.github.io/futures-rs
+futures-core	0.3.34	MIT OR Apache-2.0	https://rust-lang.github.io/futures-rs
+futures-io	0.3.34	MIT OR Apache-2.0	https://rust-lang.github.io/futures-rs
+futures-macro	0.3.34	MIT OR Apache-2.0	https://rust-lang.github.io/futures-rs
+futures-sink	0.3.34	MIT OR Apache-2.0	https://rust-lang.github.io/futures-rs
+futures-task	0.3.34	MIT OR Apache-2.0	https://rust-lang.github.io/futures-rs
+futures-util	0.3.34	MIT OR Apache-2.0	https://rust-lang.github.io/futures-rs
+generic-array	0.14.9	MIT	registry+https://github.com/rust-lang/crates.io-index
+getrandom	0.2.17	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+getrandom	0.3.4	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+getrandom	0.4.3	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+gif	0.14.2	MIT OR Apache-2.0	https://github.com/image-rs/image-gif
+glob	0.3.4	MIT OR Apache-2.0	https://github.com/rust-lang/glob
+group	0.13.0	MIT/Apache-2.0	https://github.com/zkcrypto/group
+h2	0.4.15	MIT	registry+https://github.com/rust-lang/crates.io-index
+half	2.7.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+hashbrown	0.12.3	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+hashbrown	0.17.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+heck	0.5.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+hex	0.4.3	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+hex_fmt	0.3.0	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+hkdf	0.12.4	MIT OR Apache-2.0	https://github.com/RustCrypto/KDFs/
+hmac	0.12.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+http	1.5.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+httparse	1.10.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+http-body	1.1.0	MIT	registry+https://github.com/rust-lang/crates.io-index
+http-body-util	0.1.5	MIT	registry+https://github.com/rust-lang/crates.io-index
+httpdate	1.0.3	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+hybrid-array	0.4.14	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+hyper	1.11.0	MIT	https://hyper.rs
+hyper-rustls	0.27.9	Apache-2.0 OR ISC OR MIT	https://github.com/rustls/hyper-rustls
+hyper-tls	0.6.0	MIT/Apache-2.0	https://hyper.rs
+hyper-util	0.1.20	MIT	https://hyper.rs
+iana-time-zone	0.1.65	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+iana-time-zone-haiku	0.1.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+icu_collections	2.2.0	Unicode-3.0	https://icu4x.unicode.org
+icu_locale_core	2.2.0	Unicode-3.0	https://icu4x.unicode.org
+icu_normalizer	2.2.0	Unicode-3.0	https://icu4x.unicode.org
+icu_normalizer_data	2.2.0	Unicode-3.0	https://icu4x.unicode.org
+icu_properties	2.2.0	Unicode-3.0	https://icu4x.unicode.org
+icu_properties_data	2.2.0	Unicode-3.0	https://icu4x.unicode.org
+icu_provider	2.2.0	Unicode-3.0	https://icu4x.unicode.org
+id3	1.17.1	MIT	registry+https://github.com/rust-lang/crates.io-index
+ident_case	1.0.1	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+idna	1.1.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+idna_adapter	1.2.2	Apache-2.0 OR MIT	https://docs.rs/crate/idna_adapter/latest
+image	0.25.10	MIT OR Apache-2.0	https://github.com/image-rs/image
+image-webp	0.2.4	MIT OR Apache-2.0	https://github.com/image-rs/image-webp
+img-parts	0.4.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+indexmap	1.9.3	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+indexmap	2.14.0	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+indoc	2.0.7	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+inout	0.2.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+ipnet	2.12.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+iref	3.2.2	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+iref-core	3.2.2	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+is_terminal_polyfill	1.70.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+itertools	0.13.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+itoa	1.0.18	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+jfifdump	0.6.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+jiff	0.2.35	Unlicense OR MIT	registry+https://github.com/rust-lang/crates.io-index
+jiff-core	0.1.0	Unlicense OR MIT	https://github.com/BurntSushi/jiff/tree/master/crates/jiff-core
+jiff-static	0.2.35	Unlicense OR MIT	https://github.com/BurntSushi/jiff/tree/master/crates/jiff-static
+jiff-tzdb	0.1.8	Unlicense OR MIT	https://github.com/BurntSushi/jiff/tree/master/crates/jiff-tzdb
+jiff-tzdb-platform	0.1.3	Unlicense OR MIT	https://github.com/BurntSushi/jiff/tree/master/crates/jiff-tzdb-platform
+js-sys	0.3.104	MIT OR Apache-2.0	https://wasm-bindgen.github.io/wasm-bindgen/
+lazy_static	1.5.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+libc	0.2.189	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+libm	0.2.16	MIT	registry+https://github.com/rust-lang/crates.io-index
+linux-raw-sys	0.12.1	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+litemap	0.8.2	Unicode-3.0	registry+https://github.com/rust-lang/crates.io-index
+lock_api	0.4.14	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+log	0.4.33	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+lopdf	0.44.0	MIT	https://github.com/J-F-Liu/lopdf
+lru-slab	0.1.2	MIT OR Apache-2.0 OR Zlib	registry+https://github.com/rust-lang/crates.io-index
+make_test_images	0.90.15	MIT OR Apache-2.0	NONE
+md-5	0.11.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+memchr	2.8.3	Unlicense OR MIT	https://github.com/BurntSushi/memchr
+mime	0.3.17	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+minimal-lexical	0.2.1	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+miniz_oxide	0.8.9	MIT OR Zlib OR Apache-2.0	https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
+miniz_oxide	0.9.1	MIT OR Zlib OR Apache-2.0	https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
+mio	1.2.2	MIT	https://github.com/tokio-rs/mio
+moxcms	0.8.1	BSD-3-Clause OR Apache-2.0	https://github.com/awxkee/moxcms
+native-tls	0.2.18	MIT OR Apache-2.0	https://lib.rs/crates/native-tls
+nom	7.1.3	MIT	registry+https://github.com/rust-lang/crates.io-index
+nom	8.0.0	MIT	registry+https://github.com/rust-lang/crates.io-index
+nonempty-collections	1.4.0	MIT	registry+https://github.com/rust-lang/crates.io-index
+non-empty-string	0.2.6	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+num-bigint	0.4.8	MIT OR Apache-2.0	https://github.com/rust-num/num-bigint
+num-bigint-dig	0.8.6	MIT/Apache-2.0	https://github.com/dignifiedquire/num-bigint
+num-conv	0.2.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+num-integer	0.1.47	MIT OR Apache-2.0	https://github.com/rust-num/num-integer
+num-iter	0.1.46	MIT OR Apache-2.0	https://github.com/rust-num/num-iter
+num-traits	0.2.19	MIT OR Apache-2.0	https://github.com/rust-num/num-traits
+oid-registry	0.8.1	MIT OR Apache-2.0	https://github.com/rusticata/oid-registry
+once_cell	1.21.4	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+once_cell_polyfill	1.70.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+openssl	0.10.81	Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+openssl-macros	0.1.1	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+openssl-probe	0.2.1	MIT OR Apache-2.0	https://github.com/rustls/openssl-probe
+openssl-sys	0.9.117	MIT	registry+https://github.com/rust-lang/crates.io-index
+p256	0.13.2	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+p384	0.13.1	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+p521	0.13.3	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+parking_lot	0.12.5	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+parking_lot_core	0.9.12	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+parsenic	0.2.1	Apache-2.0 OR BSL-1.0 OR MIT	https://github.com/ardaku/parsenic/blob/v0/CHANGELOG.md
+pct-str	2.0.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+pem	3.0.6	MIT	https://github.com/jcreekmore/pem-rs.git
+pem-rfc7468	0.7.0	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+percent-encoding	2.3.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+pin-project-lite	0.2.17	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+pix	0.14.0	MIT OR Apache-2.0	https://github.com/DougLau/pix
+pkcs1	0.7.5	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+pkcs8	0.10.2	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+png	0.18.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+png_pong	0.10.0	Apache-2.0 OR Zlib	https://github.com/AldaronLau/png_pong/releases
+portable-atomic	1.15.0	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+portable-atomic-util	0.2.7	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+potential_utf	0.1.5	Unicode-3.0	https://icu4x.unicode.org
+powerfmt	0.2.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+ppv-lite86	0.2.21	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+primeorder	0.13.6	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+proc-macro2	1.0.107	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+proc-macro-error	1.0.4	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+proc-macro-error-attr	1.0.4	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+proptest	1.11.0	MIT OR Apache-2.0	https://proptest-rs.github.io/proptest/proptest/index.html
+pxfm	0.1.30	BSD-3-Clause OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+quick-error	2.0.1	MIT/Apache-2.0	http://github.com/tailhook/quick-error
+quick-xml	0.41.0	MIT	registry+https://github.com/rust-lang/crates.io-index
+quinn	0.11.11	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+quinn-proto	0.11.16	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+quinn-udp	0.5.15	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+quote	1.0.47	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+radium	0.7.0	MIT	https://github.com/bitvecto-rs/radium
+rand	0.10.2	MIT OR Apache-2.0	https://rust-random.github.io/book
+rand	0.8.7	MIT OR Apache-2.0	https://rust-random.github.io/book
+rand	0.9.5	MIT OR Apache-2.0	https://rust-random.github.io/book
+rand_chacha	0.3.1	MIT OR Apache-2.0	https://rust-random.github.io/book
+rand_chacha	0.9.0	MIT OR Apache-2.0	https://rust-random.github.io/book
+rand_core	0.10.1	MIT OR Apache-2.0	https://rust-random.github.io/book
+rand_core	0.6.4	MIT OR Apache-2.0	https://rust-random.github.io/book
+rand_core	0.9.5	MIT OR Apache-2.0	https://rust-random.github.io/book
+rand_pcg	0.10.2	MIT OR Apache-2.0	https://rust-random.github.io/book
+rand_xorshift	0.4.0	MIT OR Apache-2.0	https://rust-random.github.io/book
+rangemap	1.7.1	MIT/Apache-2.0	https://github.com/jeffparsons/rangemap
+range-set	0.1.1	Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+range-traits	0.3.2	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+rasn	0.28.14	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+rasn-cms	0.28.14	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+rasn-derive	0.28.14	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+rasn-derive-impl	0.28.14	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+rasn-ocsp	0.28.14	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+rasn-pkix	0.28.14	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+rayon	1.12.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+rayon-core	1.13.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+redox_syscall	0.5.18	MIT	registry+https://github.com/rust-lang/crates.io-index
+ref-cast	1.0.26	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+ref-cast-impl	1.0.26	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+r-efi	5.3.0	MIT OR Apache-2.0 OR LGPL-2.1-or-later	https://github.com/r-efi/r-efi/wiki
+r-efi	6.0.0	MIT OR Apache-2.0 OR LGPL-2.1-or-later	https://github.com/r-efi/r-efi/wiki
+regex	1.13.1	MIT OR Apache-2.0	https://github.com/rust-lang/regex
+regex-automata	0.4.18	MIT OR Apache-2.0	https://github.com/rust-lang/regex/tree/master/regex-automata
+regex-syntax	0.8.11	MIT OR Apache-2.0	https://github.com/rust-lang/regex/tree/master/regex-syntax
+reqwest	0.12.28	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+rfc6979	0.4.0	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+riff	2.0.0	MIT	registry+https://github.com/rust-lang/crates.io-index
+ring	0.17.14	Apache-2.0 AND ISC	registry+https://github.com/rust-lang/crates.io-index
+rsa	0.9.10	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+rustc-hash	2.1.3	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+rusticata-macros	4.1.0	MIT/Apache-2.0	https://github.com/rusticata/rusticata-macros
+rustix	1.1.4	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+rustls	0.23.43	Apache-2.0 OR ISC OR MIT	https://github.com/rustls/rustls
+rustls-pki-types	1.15.1	MIT OR Apache-2.0	https://github.com/rustls/pki-types
+rustls-webpki	0.103.14	ISC	registry+https://github.com/rust-lang/crates.io-index
+ryu	1.0.23	Apache-2.0 OR BSL-1.0	registry+https://github.com/rust-lang/crates.io-index
+schannel	0.1.29	MIT	registry+https://github.com/rust-lang/crates.io-index
+schemars	0.9.0	MIT	https://graham.cool/schemars/
+schemars	1.2.2	MIT	https://graham.cool/schemars/
+schemars_derive	1.2.2	MIT	https://graham.cool/schemars/
+scopeguard	1.2.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+sec1	0.7.3	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+security-framework	3.7.0	MIT OR Apache-2.0	https://lib.rs/crates/security_framework
+security-framework-sys	2.17.0	MIT OR Apache-2.0	https://lib.rs/crates/security-framework-sys
+serde	1.0.229	MIT OR Apache-2.0	https://serde.rs
+serde_bytes	0.11.19	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+serde_core	1.0.229	MIT OR Apache-2.0	https://serde.rs
+serde_derive	1.0.229	MIT OR Apache-2.0	https://serde.rs
+serde_derive_internals	0.30.0	MIT OR Apache-2.0	https://serde.rs
+serde_json	1.0.151	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+serde_spanned	1.1.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+serde_urlencoded	0.7.1	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+serde_with	3.22.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+serde_with_macros	3.22.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+serde-transcode	1.1.1	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+serde-wasm-bindgen	0.6.5	MIT	registry+https://github.com/rust-lang/crates.io-index
+sha1	0.11.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+sha2	0.10.9	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+sha2	0.11.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+signal-hook-registry	1.4.8	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+signature	2.2.0	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+simd-adler32	0.3.10	MIT	registry+https://github.com/rust-lang/crates.io-index
+slab	0.4.12	MIT	registry+https://github.com/rust-lang/crates.io-index
+smallvec	1.15.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+snafu	0.8.9	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+snafu-derive	0.8.9	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+socket2	0.6.5	MIT OR Apache-2.0	https://github.com/rust-lang/socket2
+spin	0.9.9	MIT	registry+https://github.com/rust-lang/crates.io-index
+spki	0.7.3	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+stable_deref_trait	1.2.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+static-iref	3.0.0	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+static-regular-grammar	2.0.2	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+stringprep	0.1.5	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+strsim	0.11.1	MIT	https://github.com/rapidfuzz/strsim-rs
+subtle	2.6.1	BSD-3-Clause	https://dalek.rs/
+syn	1.0.109	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+syn	2.0.119	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+syn	3.0.3	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+sync_wrapper	1.0.2	Apache-2.0	https://docs.rs/sync_wrapper
+synstructure	0.13.2	MIT	registry+https://github.com/rust-lang/crates.io-index
+system-configuration	0.7.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+system-configuration-sys	0.6.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+tap	1.0.1	MIT	https://github.com/myrrlyn/tap
+tempfile	3.27.0	MIT OR Apache-2.0	https://stebalien.com/projects/tempfile-rs/
+thiserror	1.0.69	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+thiserror	2.0.20	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+thiserror-impl	1.0.69	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+thiserror-impl	2.0.20	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+tiff	0.11.3	MIT	registry+https://github.com/rust-lang/crates.io-index
+time	0.3.55	MIT OR Apache-2.0	https://time-rs.github.io
+time-core	0.1.9	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+time-macros	0.2.32	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+tinystr	0.8.3	Unicode-3.0	registry+https://github.com/rust-lang/crates.io-index
+tinyvec	1.12.0	Zlib OR Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+tinyvec_macros	0.1.1	MIT OR Apache-2.0 OR Zlib	registry+https://github.com/rust-lang/crates.io-index
+tokio	1.53.1	MIT	https://tokio.rs
+tokio-macros	2.7.2	MIT	https://tokio.rs
+tokio-native-tls	0.3.1	MIT	https://tokio.rs
+tokio-rustls	0.26.4	MIT OR Apache-2.0	https://github.com/rustls/tokio-rustls
+tokio-util	0.7.19	MIT	https://tokio.rs
+toml	1.1.4+spec-1.1.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+toml_datetime	1.1.1+spec-1.1.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+toml_parser	1.1.3+spec-1.1.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+toml_writer	1.1.2+spec-1.1.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+tower	0.5.3	MIT	https://github.com/tower-rs/tower
+tower-http	0.6.11	MIT	https://github.com/tower-rs/tower-http
+tower-layer	0.3.3	MIT	https://github.com/tower-rs/tower
+tower-service	0.3.3	MIT	https://github.com/tower-rs/tower
+tracing	0.1.44	MIT	https://tokio.rs
+tracing-attributes	0.1.31	MIT	https://tokio.rs
+tracing-core	0.1.36	MIT	https://tokio.rs
+traitful	0.3.0	Apache-2.0 OR BSL-1.0 OR MIT	https://github.com/ardaku/traitful/blob/stable/CHANGELOG.md
+treeline	0.1.0	MIT	https://github.com/softprops/treeline
+try-lock	0.2.5	MIT	https://github.com/seanmonstar/try-lock
+typed-path	0.12.3	MIT OR Apache-2.0	https://github.com/chipsenkbeil/typed-path
+typenum	1.20.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+unarray	0.1.4	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+unicode-bidi	0.3.18	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+unicode-ident	1.0.24	(MIT OR Apache-2.0) AND Unicode-3.0	registry+https://github.com/rust-lang/crates.io-index
+unicode-normalization	0.1.25	MIT OR Apache-2.0	https://github.com/unicode-rs/unicode-normalization
+unicode-properties	0.1.4	MIT/Apache-2.0	https://github.com/unicode-rs/unicode-properties
+untrusted	0.9.0	ISC	registry+https://github.com/rust-lang/crates.io-index
+ureq	3.4.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+ureq-proto	0.6.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+url	2.5.8	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+utf8_iter	1.0.4	Apache-2.0 OR MIT	https://docs.rs/utf8_iter/
+utf8-decode	1.0.1	MIT/Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+utf8parse	0.2.2	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+utf8-zero	0.8.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+uuid	1.24.0	Apache-2.0 OR MIT	https://github.com/uuid-rs/uuid
+want	0.3.1	MIT	registry+https://github.com/rust-lang/crates.io-index
+wasi	0.11.1+wasi-snapshot-preview1	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+wasi	0.14.7+wasi-0.2.4	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+wasip2	1.0.4+wasi-0.2.12	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+wasm-bindgen	0.2.127	MIT OR Apache-2.0	https://wasm-bindgen.github.io/wasm-bindgen
+wasm-bindgen-futures	0.4.77	MIT OR Apache-2.0	https://wasm-bindgen.github.io/wasm-bindgen/
+wasm-bindgen-macro	0.2.127	MIT OR Apache-2.0	https://wasm-bindgen.github.io/wasm-bindgen/
+wasm-bindgen-macro-support	0.2.127	MIT OR Apache-2.0	https://wasm-bindgen.github.io/wasm-bindgen/
+wasm-bindgen-shared	0.2.127	MIT OR Apache-2.0	https://wasm-bindgen.github.io/wasm-bindgen/
+webpki-roots	1.0.9	CDLA-Permissive-2.0	https://github.com/rustls/webpki-roots
+web-sys	0.3.104	MIT OR Apache-2.0	https://wasm-bindgen.github.io/wasm-bindgen/web-sys/index.html
+web-time	1.1.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+weezl	0.1.12	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+weezl	0.2.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows_aarch64_gnullvm	0.52.6	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows_aarch64_msvc	0.52.6	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows_i686_gnu	0.52.6	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows_i686_gnullvm	0.52.6	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows_i686_msvc	0.52.6	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows_x86_64_gnu	0.52.6	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows_x86_64_gnullvm	0.52.6	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows_x86_64_msvc	0.52.6	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows-core	0.62.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows-implement	0.60.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows-interface	0.59.3	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows-link	0.2.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows-registry	0.6.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows-result	0.4.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows-strings	0.5.1	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows-sys	0.52.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows-sys	0.59.0	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows-sys	0.61.2	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+windows-targets	0.52.6	MIT OR Apache-2.0	registry+https://github.com/rust-lang/crates.io-index
+winnow	1.0.4	MIT	registry+https://github.com/rust-lang/crates.io-index
+wit-bindgen	0.57.1	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	https://github.com/bytecodealliance/wit-bindgen
+writeable	0.6.3	Unicode-3.0	registry+https://github.com/rust-lang/crates.io-index
+wstd	0.5.6	Apache-2.0 WITH LLVM-exception	registry+https://github.com/rust-lang/crates.io-index
+wstd-macro	0.5.6	Apache-2.0 WITH LLVM-exception	registry+https://github.com/rust-lang/crates.io-index
+wyz	0.5.1	MIT	https://myrrlyn.net/crates/wyz
+x509-parser	0.18.1	MIT OR Apache-2.0	https://github.com/rusticata/x509-parser
+xml-no-std	0.8.26	MIT	https://lib.rs/crates/xml-no-std
+yoke	0.8.3	Unicode-3.0	registry+https://github.com/rust-lang/crates.io-index
+yoke-derive	0.8.2	Unicode-3.0	registry+https://github.com/rust-lang/crates.io-index
+zerocopy	0.8.56	BSD-2-Clause OR Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+zerocopy-derive	0.8.56	BSD-2-Clause OR Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+zerofrom	0.1.8	Unicode-3.0	registry+https://github.com/rust-lang/crates.io-index
+zerofrom-derive	0.1.7	Unicode-3.0	registry+https://github.com/rust-lang/crates.io-index
+zeroize	1.9.0	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+zeroize_derive	1.5.0	Apache-2.0 OR MIT	registry+https://github.com/rust-lang/crates.io-index
+zerotrie	0.2.4	Unicode-3.0	https://icu4x.unicode.org
+zerovec	0.11.6	Unicode-3.0	registry+https://github.com/rust-lang/crates.io-index
+zerovec-derive	0.11.3	Unicode-3.0	registry+https://github.com/rust-lang/crates.io-index
+zip	8.6.0	MIT	registry+https://github.com/rust-lang/crates.io-index
+zmij	1.0.23	MIT	registry+https://github.com/rust-lang/crates.io-index
+zune-core	0.5.3	MIT OR Apache-2.0 OR Zlib	registry+https://github.com/rust-lang/crates.io-index
+zune-jpeg	0.5.15	MIT OR Apache-2.0 OR Zlib	registry+https://github.com/rust-lang/crates.io-index
+
+Upstream declarations and bundled license texts contain the controlling terms.
+
+MIT LICENSE
+===========
+MIT License
+
+© Copyright 2020 Adobe. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+APACHE LICENSE 2.0
+==================
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright 2020 Adobe
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.

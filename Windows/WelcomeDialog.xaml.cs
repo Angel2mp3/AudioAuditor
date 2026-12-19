@@ -21,10 +21,10 @@ public partial class WelcomeDialog : Window
     public bool EnableClippingDetection { get; private set; } = true;
     public bool EnableBpmDetection { get; private set; } = false;
     public bool EnableMqaDetection { get; private set; } = true;
-    public bool EnableDefaultAiDetection { get; private set; } = true;
+    public bool EnableDefaultAiDetection { get; private set; }
     public bool EnableExperimentalAi { get; private set; } = false;
     public bool EnableRipLogCheck { get; private set; } = false;
-    public bool EnableSHLabs { get; private set; } = false;
+    public bool EnableCosmic { get; private set; } = false;
 
     public WelcomeDialog()
     {
@@ -88,7 +88,7 @@ public partial class WelcomeDialog : Window
         EnableDefaultAiDetection = ChkDefaultAi.IsChecked == true;
         EnableExperimentalAi = ChkExperimentalAi.IsChecked == true;
         EnableRipLogCheck = ChkRipLog.IsChecked == true;
-        EnableSHLabs = ChkSHLabs.IsChecked == true;
+        EnableCosmic = ChkCosmic.IsChecked == true;
 
         DialogResult = true;
     }

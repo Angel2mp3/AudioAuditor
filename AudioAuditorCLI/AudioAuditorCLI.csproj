@@ -2,14 +2,14 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>AudioQualityChecker</RootNamespace>
     <AssemblyName>AudioAuditorCLI</AssemblyName>
-    <Version>2.0.0</Version>
-    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <DefineConstants>CROSS_PLATFORM</DefineConstants>
+    <Version>3.0.0</Version>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+    <DefineConstants>CROSS_PLATFORM;CLI_USER_GUIDE</DefineConstants>
     <RuntimeIdentifiers>win-x64;linux-x64;linux-arm64;osx-x64;osx-arm64</RuntimeIdentifiers>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
@@ -23,12 +23,17 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\LICENSE" LogicalName="Notices.GPL-3.0.txt" />
+    <EmbeddedResource Include="..\Third.Party.Notices\*.txt" LogicalName="Notices.%(Filename)%(Extension)" />
     <ProjectReference Include="..\AudioAuditor.Core\AudioAuditor.Core.csproj" />
   </ItemGroup>
 
   <!-- SpectrogramGenerator has WPF-specific code behind #if guards, link separately -->
   <ItemGroup>
     <Compile Include="..\Services\SpectrogramGenerator.cs" Link="Services\SpectrogramGenerator.cs" />
+    <Compile Include="..\Windows\SpectrogramAxes.cs" Link="Services\SpectrogramAxes.cs" />
+    <Compile Include="..\Services\UserGuideCatalog.cs" Link="Services\UserGuideCatalog.cs" />
+    <Compile Include="..\Services\FileActionShortcuts.cs" Link="Services\FileActionShortcuts.cs" />
   </ItemGroup>
 
   <!-- Bundled cambia (MIT) for the `checklog` command, run as a separate process. The binary is
@@ -39,4 +44,13 @@
           Link="third-party\cambia\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <ItemGroup Condition="($([MSBuild]::IsOSPlatform('Windows')) and '$(RuntimeIdentifier)' == '') or $(RuntimeIdentifier.StartsWith('win'))">
+    <None Include="..\third-party\c2pa\**\*" CopyToOutputDirectory="PreserveNewest"
+          Link="third-party\c2pa\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)../AudioAuditor.TrueHd.Worker/AudioAuditor.TrueHd.Worker.csproj" ReferenceOutputAssembly="false" Condition="'$(MSBuildProjectName)' != 'AudioQualityChecker'" />
+    <ProjectReference Include="AudioAuditor.TrueHd.Worker/AudioAuditor.TrueHd.Worker.csproj" ReferenceOutputAssembly="false" Condition="'$(MSBuildProjectName)' == 'AudioQualityChecker'" />
+  </ItemGroup>
 </Project>

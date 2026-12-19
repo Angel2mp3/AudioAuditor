@@ -47,7 +47,7 @@ namespace AudioQualityChecker
             new("search",     "Look up song",    w => w.NpSearchBtn),
             new("sheetmusic", "Find sheet music",w => w.NpSheetMusicBtn),
             new("queue",      "Queue",           w => w.NpQueueBtn),
-            new("settings",   "Settings",        w => w.NpSettingsBtn),
+            new("settings",   "All app settings",w => w.NpSettingsBtn),
             new("layout",     "Customize layout",w => w.NpLayoutBtn),
         };
 
@@ -99,10 +99,17 @@ namespace AudioQualityChecker
         private List<string> NpResolveButtonOrder() => NpResolveOrder(NpOptionButtonDefs, ThemeManager.NpButtonOrder);
         private List<string> NpResolveTransportOrder() => NpResolveOrder(NpTransportButtonDefs, ThemeManager.NpTransportOrder);
 
-        private HashSet<string> NpResolveHiddenButtons() =>
-            new((ThemeManager.NpButtonHidden ?? "")
-                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-                StringComparer.OrdinalIgnoreCase);
+        private string NpCurrentToolbarPreset => NpToolbarPresets.Resolve(ThemeManager.NpToolbarPreset,
+            ThemeManager.NpButtonOrder, ThemeManager.NpButtonHidden, ThemeManager.NpTransportOrder);
+
+        private HashSet<string> NpResolveHiddenButtons() => NpToolbarPresets.Hidden(NpCurrentToolbarPreset,
+            NpOptionButtonDefs.Concat(NpTransportSideDefs).Select(d => d.Id), ThemeManager.NpButtonHidden);
+
+        private void NpUseCustomToolbar()
+        {
+            ThemeManager.NpButtonHidden = string.Join(",", NpResolveHiddenButtons());
+            ThemeManager.NpToolbarPreset = "Custom";
+        }
 
         // ─── Apply order to the live panels ───
 
@@ -229,6 +236,7 @@ namespace AudioQualityChecker
             // Core transport buttons (prev/play/next) are protected; everything else (optional
             // buttons + the side transport shuffle/loop) can be hidden.
             if (NpTransportCoreDefs.Any(d => d.Id.Equals(id, StringComparison.OrdinalIgnoreCase))) return;
+            NpUseCustomToolbar();
             var hidden = NpResolveHiddenButtons();
             if (hide) hidden.Add(id); else hidden.Remove(id);
             ThemeManager.NpButtonHidden = string.Join(",", hidden);
@@ -238,6 +246,7 @@ namespace AudioQualityChecker
         /// <summary>Moves a button left (-1) or right (+1) within whichever group it belongs to.</summary>
         private void NpMoveButton(string id, int direction)
         {
+            NpUseCustomToolbar();
             bool isTransport = NpTransportButtonDefs.Any(d => d.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
             if (isTransport)
             {
@@ -285,6 +294,7 @@ namespace AudioQualityChecker
 
         private void NpResetButtonBar()
         {
+            ThemeManager.NpToolbarPreset = "Balanced";
             ThemeManager.NpButtonOrder = "";
             ThemeManager.NpButtonHidden = "";
             ThemeManager.NpTransportOrder = "";
@@ -296,6 +306,13 @@ namespace AudioQualityChecker
             ThemeManager.SavePlayOptions();
             NpApplyButtonBar();
             NpRefreshButtonCustomizeList();
+            if (NpToolbarPresetCombo != null)
+            {
+                _npControlsSyncing = true;
+                NpToolbarPresetCombo.SelectedItem = NpCurrentToolbarPreset;
+                _npControlsSyncing = false;
+            }
+            NpUpdateControlValues();
         }
 
         // ─── Customize-list UI (rows in the layout popup) ───
@@ -373,7 +390,7 @@ namespace AudioQualityChecker
         {
             ShowThemedConfirm(
                 "Reset buttons?",
-                "Restore the bottom-bar and transport buttons to their default order and show them all again?",
+                "Restore the Balanced toolbar and the default button order?",
                 confirmLabel: "Reset",
                 onConfirm: NpResetButtonBar);
         }

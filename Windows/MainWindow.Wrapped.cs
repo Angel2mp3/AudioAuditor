@@ -38,30 +38,26 @@ namespace AudioQualityChecker
 
         public void ShowWrappedOverlay()
         {
+            ResetWrappedEntrance();
             _wrappedRange = WrappedRange.All;
             WrappedCustomPopup.IsOpen = false;
             RefreshWrappedForRange();
             WrappedResetConfirmOverlay.Visibility = Visibility.Collapsed;
-            WrappedOverlay.Visibility = Visibility.Visible;
-            WrappedOverlay.Focus();
-
             if (ThemeManager.AnimationsEnabled)
             {
-                WrappedOverlay.Opacity = 0;
                 WrappedOverlay.BeginAnimation(OpacityProperty,
-                    new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(280)));
-                AnimateWrappedColumnsIn();
+                    new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)) { FillBehavior = FillBehavior.Stop });
             }
-            else
-            {
-                WrappedOverlay.Opacity = 1;
-            }
+            WrappedOverlay.Visibility = Visibility.Visible;
+            WrappedOverlay.Focus();
         }
 
         private void HideWrappedOverlay()
         {
+            WrappedCustomPopup.IsOpen = false;
             WrappedResetConfirmOverlay.Visibility = Visibility.Collapsed;
             WrappedOverlay.Visibility = Visibility.Collapsed;
+            ResetWrappedEntrance();
         }
 
         private void WrappedClose_Click(object sender, RoutedEventArgs e) => HideWrappedOverlay();
@@ -83,27 +79,17 @@ namespace AudioQualityChecker
             }
         }
 
-        private void AnimateWrappedColumnsIn()
+        private void ResetWrappedEntrance()
         {
+            WrappedOverlay.BeginAnimation(OpacityProperty, null);
+            WrappedOverlay.Opacity = 1;
             var cols = new[] { WrappedCol0, WrappedCol1, WrappedCol2 };
-            for (int i = 0; i < cols.Length; i++)
+            foreach (var col in cols)
             {
-                var col = cols[i];
                 if (col == null) continue;
-                col.Opacity = 0;
-                var tt = new TranslateTransform(0, 18);
-                col.RenderTransform = tt;
-                var begin = TimeSpan.FromMilliseconds(90 * i);
-                col.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(420))
-                {
-                    BeginTime = begin,
-                    EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
-                });
-                tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(18, 0, TimeSpan.FromMilliseconds(420))
-                {
-                    BeginTime = begin,
-                    EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
-                });
+                col.BeginAnimation(OpacityProperty, null);
+                col.Opacity = 1;
+                col.RenderTransform = Transform.Identity;
             }
         }
 
@@ -114,7 +100,7 @@ namespace AudioQualityChecker
             if (sender is Button b && b.ContextMenu != null)
             {
                 b.ContextMenu.PlacementTarget = b;
-                b.ContextMenu.IsOpen = true;
+                b.ContextMenu.IsOpen = !b.ContextMenu.IsOpen;
             }
         }
 

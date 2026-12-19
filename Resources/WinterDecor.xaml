@@ -1,0 +1,7 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- Shows the main window's corner glow. ThemeManager.ApplyTheme sets it per theme;
+         a collapsed element costs nothing. -->
+    <Visibility x:Key="WinterDecorVisibility">Collapsed</Visibility>
+</ResourceDictionary>

@@ -24,6 +24,9 @@ public enum PastedMetadataKind
 /// </summary>
 public sealed class PastedMetadataResult
 {
+    public List<MetadataTransferMatch> Matches { get; } = new();
+    public List<PastedMetadataService.SourceTagSet> Sources { get; } = new();
+    public List<string> Errors { get; } = new();
     public PastedMetadataKind Kind { get; set; }
     public List<MetadataEnrichmentChange> Changes { get; } = new();
     /// <summary>Source→target file pairs whose cover art should be copied (folder-transfer mode only).</summary>
@@ -41,6 +44,9 @@ public sealed class PastedMetadataResult
 /// </summary>
 public static class PastedMetadataService
 {
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     /// <summary>
     /// Minimum fuzzy similarity for a match to be trusted on its own. Below this, a match is only
     /// used when the source and target counts line up and positional order can vouch for it —
@@ -133,8 +139,7 @@ public static class PastedMetadataService
             return result;
         }
 
-        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        bool sameCount = entries.Count == files.Count;
+        var used = new HashSet<string>(PathComparer);
         int matched = 0;
 
         for (int i = 0; i < entries.Count; i++)
@@ -143,25 +148,27 @@ public static class PastedMetadataService
             var file = BestFileFor(entry, files, used, out double score);
             bool weak = file == null || score < MinMatchScore;
 
-            // Fall back to positional matching when fuzzy matching is weak and the counts line up.
-            bool byPosition = false;
-            if (weak && sameCount && !used.Contains(files[i].FilePath))
-            {
-                file = files[i];
-                byPosition = true;
-            }
-
-            // Weak match with no positional fallback → not a match. See ApplyFromFolder for why.
-            if (file == null || (weak && !byPosition)) continue;
+            if (weak || file == null) continue;
             if (used.Contains(file.FilePath)) continue;
 
             used.Add(file.FilePath);
             matched++;
+            int firstChange = result.Changes.Count;
             result.Changes.Add(Change(file, MetadataEnrichmentField.Title, entry.Title, "Pasted tracklist"));
             if (!string.IsNullOrWhiteSpace(entry.Artist))
                 result.Changes.Add(Change(file, MetadataEnrichmentField.Artist, entry.Artist, "Pasted tracklist"));
             if (entry.TrackNumber > 0)
                 result.Changes.Add(Change(file, MetadataEnrichmentField.TrackNumber, entry.TrackNumber.ToString(CultureInfo.InvariantCulture), "Pasted tracklist"));
+            bool ambiguous = files.Where(f => !ReferenceEquals(f, file)).Any(f =>
+                MetadataEnrichmentService.NameSimilarity(entry.Title, string.IsNullOrWhiteSpace(f.Title)
+                    ? FilenameMetadataParser.Parse(f.FileName).Title : f.Title) >= score - 0.05);
+            foreach (var change in result.Changes.Skip(firstChange))
+            {
+                change.Confidence = score;
+                change.RequiresMatchReview = score < MetadataEnrichmentService.HighConfidenceThreshold || ambiguous;
+                change.IsSelected = !change.RequiresMatchReview;
+                change.Reason = change.RequiresMatchReview ? "Check the tracklist match before applying" : "Matched track title";
+            }
         }
 
         result.MatchedFiles = matched;
@@ -247,7 +254,7 @@ public static class PastedMetadataService
             return result;
         }
 
-        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var used = new HashSet<string>(PathComparer);
         int matched = 0;
         for (int i = 1; i < lines.Count; i++)
         {
@@ -279,11 +286,17 @@ public static class PastedMetadataService
         if (string.IsNullOrWhiteSpace(needle)) return null;
         string needleNoExt = Path.GetFileNameWithoutExtension(needle);
 
-        return files.FirstOrDefault(f => !used.Contains(f.FilePath) &&
-                   (string.Equals(f.FileName, needle, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(Path.GetFileNameWithoutExtension(f.FileName), needleNoExt, StringComparison.OrdinalIgnoreCase)))
-               ?? files.FirstOrDefault(f => !used.Contains(f.FilePath) &&
-                   f.FileName.Contains(needleNoExt, StringComparison.OrdinalIgnoreCase));
+        AudioFileInfo? Available(AudioFileInfo[] matches) =>
+            matches.Length == 1 && !used.Contains(matches[0].FilePath) ? matches[0] : null;
+        var matches = files.Where(f => f.FileName.Equals(needle, StringComparison.Ordinal)).Take(2).ToArray();
+        if (matches.Length > 0) return Available(matches);
+
+        matches = files.Where(f => f.FileName.Equals(needle, StringComparison.OrdinalIgnoreCase)
+            || Path.GetFileNameWithoutExtension(f.FileName).Equals(needleNoExt, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if (matches.Length > 0) return Available(matches);
+
+        matches = files.Where(f => f.FileName.Contains(needleNoExt, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        return Available(matches);
     }
 
     // ─────────────────────────── Copy from master ───────────────────────────
@@ -293,11 +306,21 @@ public static class PastedMetadataService
     public static PastedMetadataResult BuildCopyFromMasterChanges(AudioFileInfo master, IReadOnlyList<AudioFileInfo> targets)
     {
         var result = new PastedMetadataResult { Kind = PastedMetadataKind.SingleBlock };
-        var values = ReadMasterValues(master);
+        var source = ReadSourceTagSets(new[] { master.FilePath }).FirstOrDefault();
+        if (source == null || source.ReadError.Length > 0)
+        {
+            string error = source?.ReadError ?? "Source file not found.";
+            result.Errors.Add($"{master.FileName}: {error}");
+            result.Summary = "The source metadata could not be read. No changes were proposed.";
+            return result;
+        }
+        var values = source.Values.Where(kv => kv.Key is MetadataEnrichmentField.Album
+            or MetadataEnrichmentField.AlbumArtist or MetadataEnrichmentField.Genre or MetadataEnrichmentField.Composer
+            or MetadataEnrichmentField.Year or MetadataEnrichmentField.DiscNumber).ToDictionary(kv => kv.Key, kv => kv.Value);
         int count = 0;
         foreach (var file in targets)
         {
-            if (ReferenceEquals(file, master) || string.Equals(file.FilePath, master.FilePath, StringComparison.OrdinalIgnoreCase))
+            if (ReferenceEquals(file, master) || PathComparer.Equals(file.FilePath, master.FilePath))
                 continue;
             count++;
             foreach (var kv in values)
@@ -339,15 +362,14 @@ public static class PastedMetadataService
             foreach (var file in targets)
             {
                 ct.ThrowIfCancellationRequested();
-                if (string.Equals(file.FilePath, master.FilePath, StringComparison.OrdinalIgnoreCase)) continue;
+                if (PathComparer.Equals(file.FilePath, master.FilePath)) continue;
                 if (string.IsNullOrWhiteSpace(file.FilePath) || !File.Exists(file.FilePath)) continue;
                 try
                 {
-                    // Before the open: a backup that cannot be taken must stop this file's write.
-                    if (createBackups) FileRenamer.CreateBackup(file.FilePath);
-                    using var tagFile = TagLib.File.Create(file.FilePath);
-                    tagFile.Tag.Pictures = pictures;
-                    tagFile.Save();
+                    MetadataWriteTransaction.Edit(file.FilePath, createBackups, tagFile =>
+                    {
+                        tagFile.Tag.Pictures = pictures;
+                    });
                     copied++;
                 }
                 catch
@@ -397,8 +419,10 @@ public static class PastedMetadataService
     /// </summary>
     public sealed class SourceTagSet
     {
+        public string ReadError { get; init; } = "";
         public string FilePath { get; init; } = "";
         public string FileName { get; init; } = "";
+        public string DisplayName => FilePath.Length == 0 ? FileName : $"{FileName} — {Path.GetDirectoryName(FilePath)}";
         public string Title { get; init; } = "";       // tag title, else parsed from file name
         public int TrackNumber { get; init; }
         public Dictionary<MetadataEnrichmentField, string> Values { get; } = new();
@@ -417,6 +441,7 @@ public static class PastedMetadataService
             string title = parsed.Title;
             int track = parsed.TrackNumber;
             bool hasCover = false;
+            string readError = "";
             try
             {
                 using var tagFile = TagLib.File.Create(path);
@@ -436,9 +461,10 @@ public static class PastedMetadataService
                 if (!string.IsNullOrWhiteSpace(tag.Title)) title = tag.Title.Trim();
                 hasCover = tag.Pictures is { Length: > 0 };
             }
-            catch
+            catch (Exception ex)
             {
                 // Unreadable source file — keep the name-parsed guesses so it can still match.
+                readError = ex.Message;
             }
 
             var set = new SourceTagSet
@@ -448,6 +474,7 @@ public static class PastedMetadataService
                 Title = title,
                 TrackNumber = track,
                 HasCover = hasCover,
+                ReadError = readError,
             };
             foreach (var kv in values) set.Values[kv.Key] = kv.Value;
             list.Add(set);
@@ -461,80 +488,14 @@ public static class PastedMetadataService
     /// is reported as <see cref="PastedMetadataResult.CoverPairs"/> for a separate copy pass.
     /// </summary>
     public static PastedMetadataResult BuildCopyFromFolderChanges(
-        IReadOnlyList<SourceTagSet> sources,
-        IReadOnlyList<AudioFileInfo> targets,
-        ISet<MetadataEnrichmentField> fields)
-    {
-        var result = new PastedMetadataResult { Kind = PastedMetadataKind.Tracklist };
-        if (sources.Count == 0)
-        {
-            result.Summary = "No readable audio files found in the source folder.";
-            return result;
-        }
-        if (fields.Count == 0)
-        {
-            result.Summary = "Pick at least one field to copy.";
-            return result;
-        }
+        IReadOnlyList<SourceTagSet> sources, IReadOnlyList<AudioFileInfo> targets,
+        ISet<MetadataEnrichmentField> fields) =>
+        MetadataTransferService.MatchFolder(sources, targets, fields, PathComparer);
 
-        bool wantCover = fields.Contains(MetadataEnrichmentField.CoverArt);
-        bool wantRename = fields.Contains(MetadataEnrichmentField.FileName);
-        var usedSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        bool sameCount = sources.Count == targets.Count;
-        int matched = 0;
-
-        for (int i = 0; i < targets.Count; i++)
-        {
-            var target = targets[i];
-            var source = BestSourceFor(target, sources, usedSources, out double score);
-            bool weak = source == null || score < MinMatchScore;
-
-            // Counts line up but fuzzy matching is weak → trust the on-disk order.
-            bool byPosition = false;
-            if (weak && sameCount && i < sources.Count
-                && !usedSources.Contains(sources[i].FilePath))
-            {
-                source = sources[i];
-                byPosition = true;
-            }
-
-            // A weak match with no positional fallback to fall back on is not a match. Applying it
-            // anyway would copy an unrelated file's tags onto this one.
-            if (source == null || (weak && !byPosition)) continue;
-            if (usedSources.Contains(source.FilePath)) continue;
-
-            usedSources.Add(source.FilePath);
-            matched++;
-
-            foreach (var field in fields)
-            {
-                if (field is MetadataEnrichmentField.CoverArt or MetadataEnrichmentField.FileName) continue;
-                if (source.Values.TryGetValue(field, out var val) && !string.IsNullOrWhiteSpace(val))
-                    result.Changes.Add(Change(target, field, val, $"Copied from {source.FileName}"));
-            }
-            if (wantCover && source.HasCover)
-                result.CoverPairs.Add((source.FilePath, target.FilePath));
-            if (wantRename)
-            {
-                // Mirror the source's base name onto the target, keeping the target's own extension
-                // (source and target may be different formats).
-                string newName = Path.GetFileNameWithoutExtension(source.FileName) + Path.GetExtension(target.FileName);
-                if (!string.IsNullOrWhiteSpace(Path.GetFileNameWithoutExtension(source.FileName))
-                    && !string.Equals(newName, target.FileName, StringComparison.OrdinalIgnoreCase))
-                    result.Changes.Add(RenameChange(target, newName, $"Rename to match {source.FileName}"));
-            }
-        }
-
-        result.MatchedFiles = matched;
-        string coverNote = wantCover ? $", {result.CoverPairs.Count} with cover art" : "";
-        int unmatched = targets.Count - matched;
-        string unmatchedNote = unmatched > 0
-            ? $" {unmatched} file(s) had no close enough match and were left untouched."
-            : "";
-        result.Summary =
-            $"Matched {matched} of {targets.Count} file(s) from {sources.Count} source file(s){coverNote}.{unmatchedNote}";
-        return result;
-    }
+    public static PastedMetadataResult BuildCopyFromFolderChanges(
+        IReadOnlyList<SourceTagSet> sources, IReadOnlyList<AudioFileInfo> targets,
+        ISet<MetadataEnrichmentField> fields, StringComparer pathComparer) =>
+        MetadataTransferService.MatchFolder(sources, targets, fields, pathComparer);
 
     private static MetadataEnrichmentChange RenameChange(AudioFileInfo file, string newName, string reason)
         => new()
@@ -554,12 +515,12 @@ public static class PastedMetadataService
     /// Renames each target file to the requested name (in its own folder), preserving uniqueness.
     /// Updates the in-memory <see cref="AudioFileInfo"/> path/name in place. Returns the count renamed.
     /// </summary>
-    public static Task<int> ApplyRenamesAsync(
+    public static async Task<int> ApplyRenamesAsync(
         IReadOnlyList<(AudioFileInfo file, string newName)> renames, CancellationToken ct = default)
     {
-        return Task.Run(() =>
+        var changes = new List<(string Source, string Destination)>();
+        void RenameAll()
         {
-            int renamed = 0;
             foreach (var (file, newName) in renames)
             {
                 ct.ThrowIfCancellationRequested();
@@ -573,21 +534,27 @@ public static class PastedMetadataService
                     string target = Path.Combine(dir, safe);
                     // Ordinal, so a rename that only changes letter case still goes through.
                     if (string.Equals(target, file.FilePath, StringComparison.Ordinal)) continue;
-                    if (!string.Equals(target, file.FilePath, StringComparison.OrdinalIgnoreCase))
+                    if (!PathComparer.Equals(target, file.FilePath))
                         target = EnsureUniquePath(target);
 
-                    if (FileRenamer.Rename(file.FilePath, target) != RenameOutcome.Renamed) continue;
+                    string source = file.FilePath;
+                    if (FileRenamer.Rename(source, target) != RenameOutcome.Renamed) continue;
+                    changes.Add((source, target));
                     file.FilePath = target;
                     file.FileName = Path.GetFileName(target);
-                    renamed++;
                 }
                 catch
                 {
                     // Skip this file; others still proceed.
                 }
             }
-            return renamed;
-        }, ct);
+        }
+        try
+        {
+            await Task.Run(RenameAll, ct);
+            return changes.Count;
+        }
+        finally { FavoritesService.MigratePaths(changes); }
     }
 
     private static string SanitizeFileName(string name)
@@ -637,7 +604,7 @@ public static class PastedMetadataService
         return best;
     }
 
-    /// <summary>Copies the embedded front cover from each matched source file onto its target (direct tag write).</summary>
+    /// <summary>Copies embedded cover art from each matched source file onto its target.</summary>
     public static Task<CoverCopyResult> CopyCoverPairsAsync(
         IReadOnlyList<(string sourcePath, string targetPath)> pairs, bool createBackups, CancellationToken ct = default)
     {
@@ -657,12 +624,10 @@ public static class PastedMetadataService
                         // Nothing to copy is not a failure — the source simply has no art.
                         if (pictures == null || pictures.Length == 0) continue;
                     }
-                    if (createBackups) FileRenamer.CreateBackup(targetPath);
-                    using var dst = TagLib.File.Create(targetPath);
-                    dst.Tag.Pictures = pictures;
-                    dst.Save();
+                    MetadataWriteTransaction.Edit(targetPath, createBackups, dst => dst.Tag.Pictures = pictures, ct);
                     copied++;
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch
                 {
                     // Skip this pair; others still proceed — but it is counted, not swallowed.

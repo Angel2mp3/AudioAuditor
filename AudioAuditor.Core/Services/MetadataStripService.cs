@@ -49,10 +49,16 @@ namespace AudioQualityChecker.Services
 
         /// <summary>Clears <paramref name="fields"/> from the file. Throws if it cannot be written.</summary>
         public static void Strip(string filePath, StripFields fields)
+            => Strip(filePath, fields, false);
+
+        public static void Strip(string filePath, StripFields fields, bool createBackup, CancellationToken token = default)
         {
             if (fields == StripFields.None) return;
+            MetadataWriteTransaction.Edit(filePath, createBackup, file => Apply(file, fields), token);
+        }
 
-            using var tagFile = TagLib.File.Create(filePath);
+        private static void Apply(TagLib.File tagFile, StripFields fields)
+        {
             var tag = tagFile.Tag;
 
             if (fields.HasFlag(StripFields.Title)) tag.Title = null;
@@ -77,8 +83,6 @@ namespace AudioQualityChecker.Services
             if (fields.HasFlag(StripFields.Copyright)) tag.Copyright = null;
             if (fields.HasFlag(StripFields.Cover)) tag.Pictures = Array.Empty<TagLib.IPicture>();
             if (fields.HasFlag(StripFields.ReplayGain)) StripReplayGain(tagFile);
-
-            tagFile.Save();
         }
 
         /// <summary>
@@ -110,6 +114,11 @@ namespace AudioQualityChecker.Services
             if (tagFile.GetTag(TagLib.TagTypes.Ape) is TagLib.Ape.Tag ape)
                 foreach (var key in ReplayGainKeys)
                     ape.RemoveItem(key);
+
+            // Matroska SimpleTags, at whichever target level they were written to — a strip that
+            // only clears one level leaves the value behind for the next reader to inherit.
+            foreach (var key in ReplayGainKeys)
+                MatroskaTagFields.Remove(tagFile, key);
         }
     }
 }

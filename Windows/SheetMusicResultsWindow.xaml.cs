@@ -76,7 +76,7 @@ namespace AudioQualityChecker
                 ResultsList.Items.Add(r);
 
             StatusText.Text = results.Count > 0
-                ? $"Found {results.Count} IMSLP match(es). Double-click to open."
+                ? $"Found {DisplayText.Count(results.Count, "IMSLP match")}. Double-click to open."
                 : "No IMSLP matches (IMSLP only covers public-domain/classical works). Try the web search below.";
         }
 

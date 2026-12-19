@@ -8,7 +8,11 @@ using NAudio.Vorbis;
 namespace AudioQualityChecker.Services
 {
     public partial class AudioPlayer
-    {        /// <summary>
+    {
+        private readonly object _gaplessResourceLock = new();
+        private System.Threading.CancellationTokenSource? _gaplessOpening;
+
+        /// <summary>
         /// ISampleProvider that concatenates the current source with a pre-loaded next source
         /// for gapless playback. When the current source is exhausted, seamlessly switches to
         /// the next source without dropping any samples.
@@ -20,7 +24,7 @@ namespace AudioQualityChecker.Services
             private readonly object _lock = new();
             private bool _ended;
 
-            public event Action? TrackSwitched;
+            public event Action<GaplessSampleProvider>? TrackSwitched;
 
             public GaplessSampleProvider(ISampleProvider initial)
             {
@@ -28,6 +32,7 @@ namespace AudioQualityChecker.Services
             }
 
             public WaveFormat WaveFormat => _current.WaveFormat;
+            public bool IsCurrent(ISampleProvider? source) => ReferenceEquals(_current, source);
 
             public void SetNext(ISampleProvider? next)
             {
@@ -56,7 +61,7 @@ namespace AudioQualityChecker.Services
                         int remaining = count - read;
                         read += _current.Read(buffer, offset + read, remaining);
                         GaplessTrace.Log("Read: current exhausted, switched to next; firing TrackSwitched");
-                        TrackSwitched?.Invoke();
+                        TrackSwitched?.Invoke(this);
                     }
                     else if (read == 0)
                     {
@@ -80,6 +85,7 @@ namespace AudioQualityChecker.Services
             public WaveStream? WaveStreamReader;
             public SampleChannel? SampleChannel;
             public IDisposable? ExtraDisposable;
+            public IDisposable? ExtraDisposable2;
             public ISampleProvider? Source;
             public float NormalizationGain = 1f;
 
@@ -90,6 +96,7 @@ namespace AudioQualityChecker.Services
                 if (WaveStreamReader != null && WaveStreamReader != Reader)
                     (WaveStreamReader as IDisposable)?.Dispose();
                 ExtraDisposable?.Dispose();
+                ExtraDisposable2?.Dispose();
             }
         }
 
@@ -107,15 +114,30 @@ namespace AudioQualityChecker.Services
             GaplessTrace.Log($"PrepareGapless: start file={GaplessTrace.Name(filePath)} providerActive={_gaplessProvider != null}");
             if (_gaplessProvider == null) return;
 
-            // Clean up any previous preparation
-            _gaplessNext?.Dispose();
-            _gaplessNext = null;
+            var provider = _gaplessProvider;
+            using var opening = new System.Threading.CancellationTokenSource();
 
+            // Clean up any previous preparation
+            lock (_readerLock)
+            {
+            lock (_gaplessResourceLock)
+            {
+                // A published source may already be playing while UI adoption is queued.
+                if (_gaplessNext != null && provider.IsCurrent(_gaplessNext.Source)) return;
+                provider.SetNext(null);
+                try { _gaplessOpening?.Cancel(); } catch (ObjectDisposedException) { }
+                _gaplessOpening = opening;
+                _gaplessNext?.Dispose();
+                _gaplessNext = null;
+            }
+            }
+
+            GaplessNextTrack? next = null;
             try
             {
-                var next = new GaplessNextTrack { FilePath = filePath };
+                next = new GaplessNextTrack { FilePath = filePath };
 
-                if (!AudioDecoderFactory.TryOpen(filePath, out var decoded))
+                if (!AudioDecoderFactory.TryOpenForPlayback(filePath, out var decoded, opening.Token))
                 {
                     GaplessTrace.Log($"PrepareGapless: TryOpen FAILED file={GaplessTrace.Name(filePath)} -> fallback");
                     next.Dispose();
@@ -127,39 +149,18 @@ namespace AudioQualityChecker.Services
                 next.WaveStreamReader = decoded.WaveStreamReader;
                 next.SampleChannel = decoded.SampleChannel;
                 next.ExtraDisposable = decoded.ExtraDisposable;
+                next.ExtraDisposable2 = decoded.ExtraDisposable2;
 
                 ISampleProvider? source = decoded.Source;
 
-                // Apply normalization if requested
-                if (normalize && next.Reader != null)
-                {
-                    try
-                    {
-                        float peak = 0f;
-                        float[] normBuf = new float[4096];
-                        next.Reader.Position = 0;
-                        int read2;
-                        while ((read2 = next.Reader.Read(normBuf, 0, normBuf.Length)) > 0)
-                        {
-                            for (int j = 0; j < read2; j++)
-                            {
-                                float abs = Math.Abs(normBuf[j]);
-                                if (abs > peak) peak = abs;
-                            }
-                        }
-                        next.Reader.Position = 0;
-                        if (peak > 0.001f)
-                        {
-                            float targetDb = -1f;
-                            float targetLinear = (float)Math.Pow(10, targetDb / 20);
-                            next.NormalizationGain = targetLinear / peak;
-                        }
-                    }
-                    catch { next.Reader.Position = 0; }
-                }
+                // Use the same cancellable scan as normal playback. Decoder results backed by a
+                // SampleChannel (including progressive FLAC and Opus) do not have an AudioFileReader.
+                if (normalize)
+                    next.NormalizationGain = NormalizationGainOverride?.Invoke(filePath, opening.Token)
+                        ?? CalculateNormalizationGainForFile(filePath, opening.Token);
 
                 // Resample / remix if format doesn't match current output
-                var currentFormat = _gaplessProvider.WaveFormat;
+                var currentFormat = provider.WaveFormat;
                 if (source == null)
                 {
                     next.Dispose();
@@ -176,18 +177,51 @@ namespace AudioQualityChecker.Services
                 {
                     source = new WdlResamplingSampleProvider(source, currentFormat.SampleRate);
                 }
+                if (source.WaveFormat.Channels != currentFormat.Channels) { next.Dispose(); return; }
 
                 next.Source = source;
-                _gaplessNext = next;
-                _gaplessProvider.SetNext(source);
+                lock (_readerLock)
+                {
+                lock (_gaplessResourceLock)
+                {
+                    if (opening.IsCancellationRequested || !ReferenceEquals(provider, _gaplessProvider)) { next.Dispose(); return; }
+                    _gaplessNext = next;
+                    ApplyPreparedGaplessVolume();
+                    provider.SetNext(source);
+                }
+                }
                 GaplessTrace.Log($"PrepareGapless: SetNext DONE file={GaplessTrace.Name(filePath)}");
             }
             catch (Exception ex)
             {
-                GaplessTrace.Log($"PrepareGapless: EXCEPTION {ex.GetType().Name}: {ex.Message}");
-                _gaplessNext?.Dispose();
-                _gaplessNext = null;
+                next?.Dispose();
+                lock (_gaplessResourceLock)
+                {
+                    if (!ReferenceEquals(_gaplessOpening, opening)) return;
+                    GaplessTrace.Log($"PrepareGapless: EXCEPTION {ex.GetType().Name}: {ex.Message}");
+                    _gaplessNext?.Dispose();
+                    _gaplessNext = null;
+                }
                 // Gapless prep failed — normal TrackFinished will handle transition
+            }
+            finally
+            {
+                lock (_gaplessResourceLock) if (ReferenceEquals(_gaplessOpening, opening)) _gaplessOpening = null;
+            }
+        }
+
+        // Queue/order changes invalidate speculative work. If the provider has already adopted the
+        // prepared source, it now owns that playing track and its resources must not be disposed.
+        internal void CancelPreparedGapless()
+        {
+            lock (_readerLock)
+            lock (_gaplessResourceLock)
+            {
+                try { _gaplessOpening?.Cancel(); } catch (ObjectDisposedException) { }
+                if (_gaplessNext is not { } next || _gaplessProvider?.IsCurrent(next.Source) == true) return;
+                _gaplessProvider?.SetNext(null);
+                _gaplessNext = null;
+                next.Dispose();
             }
         }
 
@@ -201,7 +235,17 @@ namespace AudioQualityChecker.Services
         /// </summary>
         public bool IsGaplessActive => _gaplessProvider != null;
 
-        private void OnGaplessTrackSwitched()
+        private void ApplyPreparedGaplessVolume()
+        {
+            var next = _gaplessNext;
+            if (next == null) return;
+            float gain = Math.Clamp(_userVolume * next.NormalizationGain, 0f, 1f);
+            if (!float.IsFinite(gain)) gain = 0f;
+            if (next.Reader != null) next.Reader.Volume = gain;
+            if (next.SampleChannel != null) next.SampleChannel.Volume = gain;
+        }
+
+        private void OnGaplessTrackSwitched(GaplessSampleProvider provider)
         {
             // This is called from the audio callback thread, not the UI thread.
             // Marshal to the UI dispatcher so handlers don't get cross-thread exceptions.
@@ -209,21 +253,25 @@ namespace AudioQualityChecker.Services
             // Dispatcher.UIThread is always present once the app is running, so there is no
             // null branch to fall through here.
             GaplessTrace.Log("OnGaplessTrackSwitched: invoked; dispatcher=present");
-            Avalonia.Threading.Dispatcher.UIThread.Post(() => HandleGaplessTrackSwitched());
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => { if (ReferenceEquals(provider, _gaplessProvider)) HandleGaplessTrackSwitched(); });
 #else
             var dispatcher = System.Windows.Application.Current?.Dispatcher;
             GaplessTrace.Log($"OnGaplessTrackSwitched: invoked; dispatcher={(dispatcher != null ? "present" : "NULL")}");
             if (dispatcher != null)
             {
-                dispatcher.BeginInvoke(() => HandleGaplessTrackSwitched());
+                dispatcher.BeginInvoke(() => { if (ReferenceEquals(provider, _gaplessProvider)) HandleGaplessTrackSwitched(); });
                 return;
             }
-            HandleGaplessTrackSwitched();
+            if (ReferenceEquals(provider, _gaplessProvider)) HandleGaplessTrackSwitched();
 #endif
         }
 
         private void HandleGaplessTrackSwitched()
         {
+            lock (_readerLock)
+            {
+            lock (_gaplessResourceLock)
+            {
             GaplessTrace.Log($"HandleGaplessTrackSwitched: entry; gaplessNext={(_gaplessNext != null ? "present" : "NULL")}");
             if (_gaplessNext == null)
             {
@@ -249,13 +297,16 @@ namespace AudioQualityChecker.Services
             _waveStreamReader = next.WaveStreamReader;
             _sampleChannel = next.SampleChannel;
             _extraDisposable = next.ExtraDisposable;
-            _extraDisposable2 = null;
+            _extraDisposable2 = next.ExtraDisposable2;
             _normalizationGain = next.NormalizationGain;
+            UpdatePositionSnapshots();
             StartPlaybackFadeIn(150);
 
             // Fire event on UI thread
             GaplessTrace.Log($"HandleGaplessTrackSwitched: adopted file={GaplessTrace.Name(_currentFile)}; firing GaplessTrackChanged (subscribed={GaplessTrackChanged != null})");
             GaplessTrackChanged?.Invoke(this, EventArgs.Empty);
+            }
+            }
         }
     }
 }

@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
 using AudioQualityChecker.Services;
 
 namespace AudioQualityChecker
@@ -32,17 +34,15 @@ namespace AudioQualityChecker
             }
             GpuRenderModeCombo.SelectedIndex = selectedGpuIdx;
 
-            int tier = ThemeManager.GetRenderTier();
-            string tierDesc = tier switch
-            {
-                >= 2 => "full GPU acceleration",
-                1 => "partial GPU acceleration",
-                _ => "software rendering (no GPU)"
-            };
-            GpuRenderTierText.Text = $"Detected render tier: {tier} — {tierDesc}.";
+            GpuRenderTierText.Text = DescribeRenderingPolicy(ThemeManager.GetRenderTier(), RenderOptions.ProcessRenderMode);
 
             UpdateBatterySaverOverrideEnabled();
         }
+
+        internal static string DescribeRenderingPolicy(int tier, RenderMode appliedMode) =>
+            $"Hardware capability: tier {tier}. Active process policy: "
+            + (appliedMode == RenderMode.SoftwareOnly ? "software rendering." : "Auto (hardware rendering allowed).")
+            + " The hardware tier does not measure current GPU use.";
 
         // The visualizer override only means anything while Battery Saver is on.
         private void UpdateBatterySaverOverrideEnabled()
@@ -71,6 +71,9 @@ namespace AudioQualityChecker
             int idx = GpuRenderModeCombo.SelectedIndex;
             if (idx < 0 || idx >= GpuRenderModeItems.Length) return;
             ThemeManager.GpuRenderMode = GpuRenderModeItems[idx].Mode;
+            GpuRenderTierText.Text = DescribeRenderingPolicy(ThemeManager.GetRenderTier(), RenderOptions.ProcessRenderMode)
+                + ((ThemeManager.GpuRenderMode == GpuRenderMode.ForceSoftware) != (RenderOptions.ProcessRenderMode == RenderMode.SoftwareOnly)
+                    ? " Restart to apply the selected policy." : "");
             ThemeManager.SavePlayOptions();
             // ProcessRenderMode can only be set once at startup, so this takes effect on restart.
         }

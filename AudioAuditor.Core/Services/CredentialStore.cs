@@ -24,8 +24,22 @@ public static class CredentialStore
         "ListenBrainzUserToken", "ListenBrainzUsername",
         "MalojaServerUrl", "MalojaApiKey", "MalojaUsername",
         "DiscordRpcClientId", "AcoustIdApiKey", "DiscogsToken", "FanartTvApiKey",
-        "SpotifyClientId", "SpotifyClientSecret", "YouTubeApiKey", "SHLabsCustomApiKey"
+        "SpotifyClientId", "SpotifyClientSecret", "YouTubeApiKey", "CosmicApiKey",
+        "OpenAiApiKey", "ResembleApiKey"
     };
+
+    /// <summary>
+    /// Credentials for services the app no longer uses. Never migrated or kept: every save drops
+    /// them, and front-ends scrub them from the plaintext options file.
+    /// </summary>
+    public static readonly string[] RetiredKeys = { "SHLabsCustomApiKey" };
+
+    /// <summary>Removes any retired credential still in the store. Cheap when there is none.</summary>
+    public static void PurgeRetired()
+    {
+        if (Load().Keys.Any(k => RetiredKeys.Contains(k, StringComparer.Ordinal)))
+            Save(Array.Empty<KeyValuePair<string, string>>());
+    }
 
     public static string FilePath => ResolvePath();
 
@@ -51,19 +65,28 @@ public static class CredentialStore
     /// </summary>
     public static Dictionary<string, string> Load()
     {
+        try { return ReadExisting(FilePath); }
+        catch (IOException) { return new(StringComparer.Ordinal); }
+        catch (UnauthorizedAccessException) { return new(StringComparer.Ordinal); }
+    }
+
+    private static Dictionary<string, string> ReadExisting(string path)
+        => ReadExisting(path, out _);
+
+    private static Dictionary<string, string> ReadExisting(string path, out bool encrypted)
+    {
+        encrypted = false;
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
 
         try
         {
-            var path = FilePath;
-            if (!File.Exists(path)) return values;
-
             var raw = File.ReadAllBytes(path);
             var decrypted = SecretProtection.Current.Unprotect(raw);
 
             string? content;
             if (decrypted != null)
             {
+                encrypted = true;
                 content = Encoding.UTF8.GetString(decrypted);
             }
             else
@@ -76,7 +99,8 @@ public static class CredentialStore
                 // '=' often enough to parse into nonsense "credentials". So the fallback only
                 // applies when the content actually looks like the old key=value format.
                 content = Encoding.UTF8.GetString(raw);
-                if (!LooksLikeLegacyPlaintext(content)) return values;
+                if (!LooksLikeLegacyPlaintext(content))
+                    throw new IOException("The existing credential file cannot be decrypted.");
             }
 
             foreach (var line in content.Split('\n', StringSplitOptions.RemoveEmptyEntries))
@@ -86,8 +110,8 @@ public static class CredentialStore
                     values[pair[0]] = pair[1];
             }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
 
         return values;
     }
@@ -131,12 +155,28 @@ public static class CredentialStore
     /// <see cref="OptionsFileStore"/>, learned the same way.
     /// </summary>
     public static void Save(IEnumerable<KeyValuePair<string, string>> values)
+        => TrySave(values);
+
+    /// <summary>Returns false without replacing existing credentials when reading or saving fails.</summary>
+    public static bool TrySave(IEnumerable<KeyValuePair<string, string>> values)
     {
+        string? temp = null;
         try
         {
-            var merged = Load();
+            var path = FilePath;
+            using var transaction = SharedFileWriteLock.Acquire(path);
+            var merged = ReadExisting(path, out bool encryptedExisting);
+            bool changed = !encryptedExisting;
             foreach (var pair in values)
-                merged[pair.Key] = pair.Value ?? "";
+            {
+                string value = pair.Value ?? "";
+                changed |= !merged.TryGetValue(pair.Key, out var existing) || existing != value;
+                merged[pair.Key] = value;
+            }
+            foreach (var retired in RetiredKeys)
+                changed |= merged.Remove(retired);
+
+            if (!changed) return true;
 
             // Keep WPF's key order so the decrypted bytes stay comparable between builds.
             var ordered = Keys.Where(merged.ContainsKey).Select(k => $"{k}={merged[k]}").ToList();
@@ -148,18 +188,24 @@ public static class CredentialStore
             var plaintext = Encoding.UTF8.GetBytes(string.Join("\n", ordered));
             var encrypted = SecretProtection.Current.Protect(plaintext);
 
-            var path = FilePath;
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir))
                 Directory.CreateDirectory(dir);
 
             // Write via a temp file so an interrupted save cannot leave a half-written blob
             // that decrypts to nothing.
-            var temp = path + ".tmp";
+            temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllBytes(temp, encrypted);
             File.Move(temp, path, overwrite: true);
+            return true;
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (System.Security.Cryptography.CryptographicException) { return false; }
+        finally
+        {
+            if (temp != null)
+                try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 }

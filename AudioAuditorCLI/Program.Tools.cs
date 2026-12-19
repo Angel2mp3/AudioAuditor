@@ -19,7 +19,7 @@ namespace AudioQualityChecker.CLI
         {
             if (args.Length == 0 || args.Contains("--help"))
             {
-                Console.WriteLine(@"
+                WriteHelp(@"
 USAGE: audioauditorcli rename <path> [options]
 
 Batch-rename files from their tags. Shows a preview first; nothing is renamed
@@ -28,38 +28,55 @@ without your confirmation (or --dry-run to only preview).
 OPTIONS:
   --style <s>         AlbumSafe (default), ArtistTitle, TitleArtist,
                       TrackArtistTitle, AlbumArtistTitle, Custom
+                      From the scan result instead of tags (adds a suffix):
+                      status-bitrate   ""song [REAL 320kbps].flac"" (detected bitrate)
+                      status-both      ""song [FAKE 1036kbps 320kbps].flac"" (reported, detected)
+                      fake-bitrate     ""song [FAKE 1036kbps].flac"", FAKE files only
   --pattern <p>       Custom name pattern, e.g. ""{artist} - {title}"" (sets --style Custom)
   --folder-mode <m>   KeepCurrent (default), ArtistAlbum, Album, Custom
   --folder-pattern <p> Custom folder pattern, e.g. ""{artist}/{album}"" (sets folder-mode Custom)
   --no-track-numbers  Don't prefix track numbers
   --rename-clean      Also rename files that are already clean
+  --name-case <mode>  none, lower, upper, title
+  --spaces <mode>     keep, underscores, spaces
+  --strip-featuring   Remove featuring segments from generated names
+  --track-padding <n> Pad track numbers to 1-8 digits
+  --find <text>       Find text in generated names (case-insensitive)
+  --replace <text>    Replacement text (default: empty)
   --conflict <c>      On name clash: skip (default) or number
   --include-review    Also apply lower-confidence ('Review') matches
   --dry-run           Preview only, never rename
   -y, --yes           Apply without the confirmation prompt
   --no-recursive      Do not recurse into subfolders
 
+EXIT CODES: 0 complete, 1 invalid input, 2 incomplete, 130 cancelled.
+
 EXAMPLES:
   audioauditorcli rename ""C:\Music\album"" --dry-run
   audioauditorcli rename ""C:\Music"" --style ArtistTitle --conflict number -y
+  audioauditorcli rename ""C:\Music"" --style fake-bitrate --dry-run
 ");
                 return 0;
             }
 
             var paths = new List<string>();
             var options = SmartRenameOptions.CreateDefault();
+            if (ValidateOptionValues(args) is { } optionError) return Error(optionError);
             bool recursive = true, dryRun = false, assumeYes = false, includeReview = false;
+            int? quickPattern = null;
 
             for (int i = 0; i < args.Length; i++)
             {
                 switch (args[i].ToLowerInvariant())
                 {
                     case "--style" when i + 1 < args.Length:
-                        if (Enum.TryParse<SmartRenameStyle>(args[++i], true, out var st)) options.Style = st;
+                        quickPattern = QuickRenamePattern(args[++i]);
+                        if (quickPattern != null) break;
+                        if (Enum.TryParse<SmartRenameStyle>(args[i], true, out var st) && Enum.IsDefined(st)) options.Style = st;
                         else return Error($"Unknown --style: {args[i]}");
                         break;
                     case "--folder-mode" when i + 1 < args.Length:
-                        if (Enum.TryParse<SmartRenameFolderMode>(args[++i], true, out var fm)) options.FolderMode = fm;
+                        if (Enum.TryParse<SmartRenameFolderMode>(args[++i], true, out var fm) && Enum.IsDefined(fm)) options.FolderMode = fm;
                         else return Error($"Unknown --folder-mode: {args[i]}");
                         break;
                     case "--pattern" when i + 1 < args.Length:
@@ -68,8 +85,22 @@ EXAMPLES:
                         options.CustomFolderPattern = args[++i]; options.FolderMode = SmartRenameFolderMode.Custom; break;
                     case "--no-track-numbers": options.IncludeTrackNumbers = false; break;
                     case "--rename-clean": options.RenameCleanFiles = true; break;
+                    case "--name-case":
+                        if (!Enum.TryParse<SmartRenameNameCase>(args[++i], true, out var nameCase) || !Enum.IsDefined(nameCase)) return Error("Unknown name case.");
+                        options.NameCase = nameCase; break;
+                    case "--spaces":
+                        if (!Enum.TryParse<SmartRenameSpaceMode>(args[++i], true, out var spaces) || !Enum.IsDefined(spaces)) return Error("Unknown space mode.");
+                        options.SpaceMode = spaces; break;
+                    case "--strip-featuring": options.StripFeaturing = true; break;
+                    case "--track-padding":
+                        if (!int.TryParse(args[++i], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int padding) || padding is < 1 or > 8) return Error("Track padding must be between 1 and 8.");
+                        options.TrackPadWidth = padding; break;
+                    case "--find": options.FindText = args[++i]; break;
+                    case "--replace": options.ReplaceText = args[++i]; break;
                     case "--conflict" when i + 1 < args.Length:
                         string c = args[++i].ToLowerInvariant();
+                        if (c is not ("skip" or "number" or "append" or "appendnumber"))
+                            return Error($"Unknown --conflict: {c}");
                         options.ConflictBehavior = c is "number" or "append" or "appendnumber"
                             ? SmartRenameConflictBehavior.AppendNumber : SmartRenameConflictBehavior.Skip;
                         break;
@@ -80,21 +111,40 @@ EXAMPLES:
                     case "--recursive" or "-r": recursive = true; break;
                     default:
                         if (!args[i].StartsWith("-")) paths.Add(args[i]);
+                        else return Error($"Unknown or incomplete option: {args[i]}");
                         break;
                 }
             }
 
             if (paths.Count == 0) return Error("No input path specified.");
-            var files = CollectFiles(paths, recursive);
-            if (files.Count == 0) return Error("No supported audio files found.");
+            var files = CollectFiles(paths, recursive, out bool incomplete, out _, allowArchives: false);
+            if (files.Count == 0) return NoWritableAudio(paths, incomplete);
 
-            Console.WriteLine($"Reading tags for {files.Count} file(s)...");
-            ScanCacheService.EnsureLoaded();
-            var results = AnalyzeFiles(files, CreateAnalysisSettingsSnapshot(),
-                Math.Max(1, Environment.ProcessorCount / 2), true, 0, out _);
-            ScanCacheService.SaveToDisk();
+            using var cancellation = new CommandCancellation();
+            List<AudioFileInfo> results;
+            if (quickPattern != null)
+            {
+                // The status/bitrate styles name files from the scan verdict, so they need analysis.
+                Console.WriteLine($"Analyzing {files.Count:N0} {Noun(files.Count, "file")}...");
+                LoadCliCache();
+                results = AnalyzeFiles(files, CreateAnalysisSettingsSnapshot(),
+                    Math.Max(1, Environment.ProcessorCount / 2), true, 0, out bool userStopped, cancellationToken: cancellation.Token);
+                if (userStopped || cancellation.Token.IsCancellationRequested) return 130;
+                SaveCliCache();
+                incomplete |= results.Any(r => !string.IsNullOrEmpty(r.ErrorMessage));
+            }
+            else
+            {
+                // Tag styles only need the tags: a full audio analysis of every file was wasted work.
+                Console.WriteLine($"Reading tags for {files.Count:N0} {Noun(files.Count, "file")}...");
+                var tagErrors = new List<string>();
+                try { results = ReadRenameRows(files, tagErrors, cancellation.Token); }
+                catch (OperationCanceledException) { return 130; }
+                foreach (string error in tagErrors) Console.Error.WriteLine("  " + TerminalFrame.HumanText(error));
+                incomplete |= tagErrors.Count > 0;
+            }
 
-            var preview = SmartRenameService.BuildPreview(results, options);
+            var preview = quickPattern is int pattern ? BuildQuickRenamePreview(results, pattern) : SmartRenameService.BuildPreview(results, options);
 
             bool WillApply(SmartRenamePreviewItem it) =>
                 it.Confidence == SmartRenameConfidence.High ||
@@ -103,14 +153,22 @@ EXAMPLES:
             Console.WriteLine();
             foreach (var item in preview)
             {
-                if (item.Confidence == SmartRenameConfidence.Skip) continue;
+                if (item.Confidence == SmartRenameConfidence.Skip)
+                {
+                    if (item.Warnings.Any(warning => warning is SmartRenameWarning.TargetExists or SmartRenameWarning.DuplicateTarget))
+                    {
+                        incomplete = true;
+                        Console.Error.WriteLine($"  Skip (target exists or is duplicated): {TerminalFrame.HumanText(item.NewName)}");
+                    }
+                    continue;
+                }
                 SetColor(item.Confidence == SmartRenameConfidence.High ? ConsoleColor.Green : ConsoleColor.Yellow);
                 Console.Write($"  [{item.Confidence}]");
                 ResetColor();
-                Console.WriteLine($" {item.CurrentName}");
-                Console.WriteLine($"        -> {item.NewName}");
+                Console.WriteLine($" {TerminalFrame.HumanText(item.CurrentName)}");
+                Console.WriteLine($"        -> {TerminalFrame.HumanText(item.NewName)}");
                 if (item.Warnings.Count > 0)
-                    Console.WriteLine($"        ({string.Join(", ", item.Warnings)})");
+                    Console.WriteLine($"        ({TerminalFrame.HumanText(string.Join(", ", item.Warnings))})");
             }
 
             int renamable = preview.Count(WillApply);
@@ -124,51 +182,130 @@ EXAMPLES:
             {
                 Console.WriteLine("  [DRY RUN] No files changed.");
                 CleanupTempDirs();
-                return 0;
+                return incomplete ? 2 : 0;
             }
             if (renamable == 0)
             {
                 Console.WriteLine("  Nothing to rename.");
                 CleanupTempDirs();
-                return 0;
+                return incomplete ? 2 : 0;
             }
             if (!assumeYes)
             {
                 Console.Write($"  Apply {renamable} rename(s)? [y/N] ");
                 string? ans = Console.ReadLine()?.Trim().ToLowerInvariant();
-                if (ans != "y" && ans != "yes")
+                if (cancellation.Token.IsCancellationRequested || (ans != "y" && ans != "yes"))
                 {
                     Console.WriteLine("  Cancelled.");
                     CleanupTempDirs();
-                    return 0;
+                    return 130;
                 }
             }
 
-            int done = 0, failed = 0;
+            var renamed = new List<(string Source, string Destination)>();
+            int failed = 0;
             foreach (var item in preview)
             {
+                if (cancellation.Token.IsCancellationRequested) break;
                 if (!WillApply(item)) continue;
                 try
                 {
                     var outcome = FileRenamer.Rename(item.FilePath, item.TargetPath);
                     if (outcome == RenameOutcome.TargetExists)
                     {
-                        Console.Error.WriteLine($"  Skip (target exists): {item.NewName}");
+                        Console.Error.WriteLine($"  Skip (target exists): {TerminalFrame.HumanText(item.NewName)}");
                         failed++;
                         continue;
                     }
-                    if (outcome == RenameOutcome.Unchanged) continue;
-                    done++;
+                    if (outcome == RenameOutcome.Unchanged
+                        && string.Equals(item.FilePath, item.TargetPath, StringComparison.Ordinal)) continue;
+                    if (outcome == RenameOutcome.Unchanged)
+                    {
+                        Console.Error.WriteLine($"  Failed: {TerminalFrame.HumanText(item.CurrentName)} — the source file is missing or no longer available.");
+                        failed++;
+                        continue;
+                    }
+                    renamed.Add((item.FilePath, item.TargetPath));
                 }
                 catch (Exception ex)
                 {
-                    Console.Error.WriteLine($"  Failed: {item.CurrentName} — {ex.Message}");
+                    Console.Error.WriteLine($"  Failed: {TerminalFrame.HumanText(item.CurrentName)} — {TerminalFrame.HumanText(ex.Message)}");
                     failed++;
                 }
             }
-            Console.WriteLine($"  Renamed {done}, {failed} skipped/failed.");
+            FavoritesService.MigratePaths(renamed);
+            Console.WriteLine($"  Renamed {renamed.Count}, {failed} skipped/failed.");
             CleanupTempDirs();
-            return 0;
+            if (cancellation.Token.IsCancellationRequested) return 130;
+            return incomplete || failed > 0 ? 2 : 0;
+        }
+
+        /// <summary>
+        /// What <see cref="SmartRenameService"/> reads from a row: the path and the Artist, Title and
+        /// Album the analyzer takes from the same tags. A file whose tags cannot be read is still
+        /// listed, so its name can be parsed, and the error is reported.
+        /// </summary>
+        internal static List<AudioFileInfo> ReadRenameRows(IReadOnlyList<string> files, List<string> errors, CancellationToken cancellationToken)
+        {
+            var rows = new List<AudioFileInfo>(files.Count);
+            foreach (string path in files)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string full = Path.GetFullPath(path);
+                var row = new AudioFileInfo
+                {
+                    FilePath = full, FileName = Path.GetFileName(full), FolderPath = Path.GetDirectoryName(full) ?? "",
+                    Extension = Path.GetExtension(full).ToLowerInvariant()
+                };
+                try
+                {
+                    using var file = TagLib.File.Create(full);
+                    AudioAnalyzer.ReadTagIdentity(file, row);
+                }
+                // TagLib throws more than its own exception types on malformed files; one bad file
+                // must not end the whole rename.
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    errors.Add(Path.GetFileName(full) + ": " + ex.Message);
+                }
+                rows.Add(row);
+            }
+            return rows;
+        }
+
+        /// <summary>The scan-result styles, numbered as the desktop app's quick-rename patterns.</summary>
+        internal static int? QuickRenamePattern(string style) => style.ToLowerInvariant() switch
+        {
+            "fake-bitrate" => 0,
+            "status-bitrate" => 1,
+            "status-both" => 2,
+            _ => null
+        };
+
+        /// <summary>
+        /// The desktop app's quick rename as a preview: the same names (RenameNaming), so a file
+        /// renamed here and one renamed from the grid match. A file the pattern does not apply to,
+        /// a CUE track, or a name that is already taken is skipped.
+        /// </summary>
+        internal static List<SmartRenamePreviewItem> BuildQuickRenamePreview(IReadOnlyList<AudioFileInfo> results, int pattern)
+        {
+            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            var claimed = new HashSet<string>(comparer);
+            var preview = new List<SmartRenamePreviewItem>();
+            foreach (var file in results.OrderBy(r => r.FilePath, comparer))
+            {
+                string current = Path.GetFileName(file.FilePath);
+                var item = new SmartRenamePreviewItem { File = file, FilePath = file.FilePath, FileName = current, CurrentName = current, NewName = current, TargetPath = file.FilePath, Confidence = SmartRenameConfidence.Skip };
+                preview.Add(item);
+                string? name = file.IsCueVirtualTrack || !string.IsNullOrEmpty(file.ErrorMessage) ? null : RenameNaming.QuickRenameFileName(file, pattern);
+                if (name == null || comparer.Equals(name, current)) continue;
+                item.NewName = name;
+                item.TargetPath = Path.Combine(Path.GetDirectoryName(file.FilePath) ?? "", name);
+                if (!claimed.Add(item.TargetPath)) item.Warnings.Add(SmartRenameWarning.DuplicateTarget);
+                else if (File.Exists(item.TargetPath)) item.Warnings.Add(SmartRenameWarning.TargetExists);
+                else item.Confidence = SmartRenameConfidence.High;
+            }
+            return preview;
         }
 
         // ═══════════════════════════════════════════
@@ -179,13 +316,16 @@ EXAMPLES:
         {
             if (args.Length == 0 || args.Contains("--help"))
             {
-                Console.WriteLine(@"
+                WriteHelp(@"
 USAGE: audioauditorcli duplicates <path> [options]
 
-Find duplicate tracks in a folder (by tags and/or by size+duration).
+Find duplicate tracks in a folder (by tags and/or by size+duration, or by the audio
+itself). Each group lists the best copy first, marked keep, with the reason.
 
 OPTIONS:
-  --by <how>        Match by: both (default), metadata, size
+  --by <how>        Match by: both (default), metadata, size, or audio (alias
+                    fingerprint): compares Chromaprint fingerprints, so the same
+                    recording matches across formats, bitrates and tags. Needs fpcalc
   --no-recursive    Do not recurse into subfolders
 ");
                 return 0;
@@ -194,13 +334,19 @@ OPTIONS:
             var paths = new List<string>();
             bool recursive = true;
             var strategy = DuplicateStrategy.Both;
+            bool byAudio = false;
+            if (ValidateOptionValues(args) is { } optionError) return Error(optionError);
 
             for (int i = 0; i < args.Length; i++)
             {
                 switch (args[i].ToLowerInvariant())
                 {
                     case "--by" when i + 1 < args.Length:
-                        strategy = args[++i].ToLowerInvariant() switch
+                        string by = args[++i].ToLowerInvariant();
+                        if (by is not ("both" or "metadata" or "meta" or "tags" or "size" or "duration" or "sizeduration" or "audio" or "fingerprint"))
+                            return Error($"Unknown --by: {by}");
+                        byAudio = by is "audio" or "fingerprint";
+                        strategy = by switch
                         {
                             "metadata" or "meta" or "tags" => DuplicateStrategy.Metadata,
                             "size" or "duration" or "sizeduration" => DuplicateStrategy.SizeDuration,
@@ -211,6 +357,7 @@ OPTIONS:
                     case "--recursive" or "-r": recursive = true; break;
                     default:
                         if (!args[i].StartsWith("-")) paths.Add(args[i]);
+                        else return Error($"Unknown or incomplete option: {args[i]}");
                         break;
                 }
             }
@@ -219,13 +366,52 @@ OPTIONS:
             var files = CollectFiles(paths, recursive);
             if (files.Count == 0) return Error("No supported audio files found.");
 
-            Console.WriteLine($"Analyzing {files.Count} file(s) for duplicates...");
-            ScanCacheService.EnsureLoaded();
+            Console.WriteLine($"Analyzing {files.Count:N0} {Noun(files.Count, "file")} for duplicates...");
+            LoadCliCache();
             var results = AnalyzeFiles(files, CreateAnalysisSettingsSnapshot(),
-                Math.Max(1, Environment.ProcessorCount / 2), true, 0, out _);
-            ScanCacheService.SaveToDisk();
+                Math.Max(1, Environment.ProcessorCount / 2), true, 0, out bool userStopped);
+            if (userStopped) return 130;
+            SaveCliCache();
 
-            var groups = DuplicateFinder.FindDuplicates(results, strategy);
+            List<IGrouping<string, AudioFileInfo>> groups;
+            int unfingerprinted = 0;
+            if (byAudio)
+            {
+                using var cancellation = new CommandCancellation();
+                try
+                {
+                    int lastShown = -1;
+                    var match = DuplicateAudioMatch.FindAsync(results, new SynchronousProgress<(int Done, int Total)>(p =>
+                    {
+                        // Ten updates over the run; a terminal line per file would flood the scrollback.
+                        // Workers report out of order, so only a step past the last one shown prints.
+                        int step = p.Total == 0 ? 10 : p.Done * 10 / p.Total;
+                        if (step <= lastShown) return;
+                        lastShown = step;
+                        Console.WriteLine($"  Fingerprinting {p.Done:N0} / {p.Total:N0}...");
+                    }), cancellation.Token, rememberFingerprints: _cliCacheEnabled).GetAwaiter().GetResult();
+                    groups = match.Groups;
+                    unfingerprinted = match.Unfingerprinted;
+                }
+                catch (DuplicateAudioMatch.ToolUnavailableException ex)
+                {
+                    CleanupTempDirs();
+                    return Error(ex.Message);
+                }
+                catch (OperationCanceledException) when (cancellation.Token.IsCancellationRequested)
+                {
+                    CleanupTempDirs();
+                    Console.Error.WriteLine("Cancelled.");
+                    return 130;
+                }
+                if (unfingerprinted > 0)
+                    Console.WriteLine($"  {unfingerprinted:N0} {Noun(unfingerprinted, "file")} could not be fingerprinted and {(unfingerprinted == 1 ? "was" : "were")} not compared.");
+            }
+            else
+            {
+                groups = DuplicateFinder.FindDuplicates(results, strategy,
+                    OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal, CancellationToken.None);
+            }
             Console.WriteLine();
             if (groups.Count == 0)
             {
@@ -241,13 +427,26 @@ OPTIONS:
                 SetColor(ConsoleColor.Cyan);
                 Console.WriteLine($"  Group {n} ({g.Count()} files): {g.Key}");
                 ResetColor();
-                foreach (var f in g)
-                    Console.WriteLine($"      {f.FilePath}");
+                var ranked = DuplicateRanker.Rank(g);
+                for (int i = 0; i < ranked.Count; i++)
+                {
+                    if (i == 0) SetColor(ConsoleColor.Green);
+                    Console.WriteLine($"    {(i == 0 ? "keep" : "    ")}  {ranked[i].File.FilePath}");
+                    if (i == 0) ResetColor();
+                    Console.WriteLine($"            {ranked[i].Reason}");
+                }
             }
             Console.WriteLine();
             Console.WriteLine($"  {groups.Count} duplicate group(s) across {groups.Sum(g => g.Count())} files.");
             CleanupTempDirs();
             return 0;
+        }
+
+        /// <summary>Reports on the calling thread, one at a time: console output stays in order.</summary>
+        sealed class SynchronousProgress<T>(Action<T> report) : IProgress<T>
+        {
+            private readonly object _gate = new();
+            public void Report(T value) { lock (_gate) report(value); }
         }
 
         // ═══════════════════════════════════════════
@@ -258,7 +457,7 @@ OPTIONS:
         {
             if (args.Length == 0 || args.Contains("--help"))
             {
-                Console.WriteLine(@"
+                WriteHelp(@"
 USAGE: audioauditorcli identify <file> [options]
 
 Identify a track by its audio fingerprint (AcoustID + MusicBrainz).
@@ -274,6 +473,7 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
             }
 
             string? file = null, apiKey = null;
+            if (ValidateOptionValues(args) is { } optionError) return Error(optionError);
             bool apply = false;
             for (int i = 0; i < args.Length; i++)
             {
@@ -283,24 +483,34 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
                     case "--apply": apply = true; break;
                     default:
                         if (!args[i].StartsWith("-") && file == null) file = args[i];
+                        else return Error($"Unknown or incomplete option: {args[i]}");
                         break;
                 }
             }
 
             if (file == null) return Error("No file specified. Usage: identify <file> [--api-key <key>]");
+            if (AudioAuditorSettings.OfflineMode) return Error("AcoustID identification is disabled in Offline Mode.");
             string filePath = Path.GetFullPath(file);
             if (!File.Exists(filePath)) return Error($"File not found: {filePath}");
+            if (apply && (ArchiveExtensions.Contains(Path.GetExtension(filePath)) || IsExtractedScanPath(filePath)))
+                return Error("Use original audio files when applying an AcoustID match.");
 
             apiKey ??= Environment.GetEnvironmentVariable("ACOUSTID_API_KEY");
             if (string.IsNullOrWhiteSpace(apiKey))
                 return Error("No AcoustID API key. Pass --api-key <key> or set the ACOUSTID_API_KEY " +
                              "environment variable.\n  Get a free key at https://acoustid.org/new-application");
 
-            Console.WriteLine($"Fingerprinting {Path.GetFileName(filePath)}...");
+            Console.WriteLine($"Fingerprinting {TerminalFrame.HumanText(Path.GetFileName(filePath))}...");
+            using var cancellation = new CommandCancellation();
             List<AcoustIdResult> results;
             try
             {
-                results = await AcoustIdService.Identify(filePath, apiKey);
+                results = await AcoustIdService.Identify(filePath, apiKey, cancellation.Token);
+            }
+            catch (OperationCanceledException) when (cancellation.Token.IsCancellationRequested)
+            {
+                Console.Error.WriteLine("Cancelled.");
+                return 130;
             }
             catch (Exception ex)
             {
@@ -321,8 +531,8 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
                 SetColor(r.idx == 0 ? ConsoleColor.Green : ConsoleColor.Gray);
                 Console.Write($"  [{r.r.Score:P0}]");
                 ResetColor();
-                string album = string.IsNullOrEmpty(r.r.Album) ? "" : $" ({r.r.Album})";
-                Console.WriteLine($" {r.r.Artist} — {r.r.Title}{album}");
+                string album = string.IsNullOrEmpty(r.r.Album) ? "" : $" ({TerminalFrame.HumanText(r.r.Album)})";
+                Console.WriteLine($" {TerminalFrame.HumanText(r.r.Artist)} — {TerminalFrame.HumanText(r.r.Title)}{album}");
                 if (!string.IsNullOrEmpty(r.r.MusicBrainzRecordingId))
                     Console.WriteLine($"         MBID: {r.r.MusicBrainzRecordingId}");
             }
@@ -332,12 +542,19 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
                 var best = results[0];
                 try
                 {
-                    using var tagFile = TagLib.File.Create(filePath);
-                    if (!string.IsNullOrEmpty(best.Title)) tagFile.Tag.Title = best.Title;
-                    if (!string.IsNullOrEmpty(best.Artist)) tagFile.Tag.Performers = new[] { best.Artist };
-                    if (!string.IsNullOrEmpty(best.Album)) tagFile.Tag.Album = best.Album;
-                    tagFile.Save();
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    MetadataWriteTransaction.Edit(filePath, backup: false, tagFile =>
+                    {
+                        if (!string.IsNullOrEmpty(best.Title)) tagFile.Tag.Title = best.Title;
+                        if (!string.IsNullOrEmpty(best.Artist)) tagFile.Tag.Performers = new[] { best.Artist };
+                        if (!string.IsNullOrEmpty(best.Album)) tagFile.Tag.Album = best.Album;
+                    }, cancellation.Token);
                     Console.WriteLine("  Applied top match to tags.");
+                }
+                catch (OperationCanceledException) when (cancellation.Token.IsCancellationRequested)
+                {
+                    Console.Error.WriteLine("Cancelled.");
+                    return 130;
                 }
                 catch (Exception ex)
                 {
@@ -371,11 +588,13 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
                     case "--newest": newest = true; break;
                     case "--no-recursive": recursive = false; break;
                     case "--recursive" or "-r": recursive = true; break;
+                    default: return Error($"Unknown or incomplete option: {args[i]}");
                 }
             }
 
-            var files = CollectFiles(new List<string> { path }, recursive);
-            if (files.Count == 0) return Error("No supported audio files found.");
+            var paths = new List<string> { path };
+            var files = CollectFiles(paths, recursive, out bool incomplete, out _, allowArchives: listOnly);
+            if (files.Count == 0) return listOnly ? Error("No supported audio files found.") : NoWritableAudio(paths, incomplete);
 
             // One entry per file: the backup that would be restored, plus how many exist.
             var candidates = new List<(string file, string backup, int total)>();
@@ -389,13 +608,13 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
 
             if (candidates.Count == 0)
             {
-                Console.WriteLine($"  No backups found for {files.Count} file(s).");
+                Console.WriteLine($"  No backups found for {files.Count:N0} {Noun(files.Count, "file")}.");
                 Console.WriteLine("  Backups are only written when the --backup flag (or the GUI's " +
                                   "\"Back up first\" box) was used for the edit.");
-                return 0;
+                return incomplete ? 2 : 0;
             }
 
-            Console.WriteLine($"  {candidates.Count} file(s) with backups:");
+            Console.WriteLine($"  {candidates.Count:N0} {Noun(candidates.Count, "file")} with backups:");
             foreach (var (file, backup, total) in candidates)
             {
                 string stamp = BackupTimestamp(backup);
@@ -413,7 +632,7 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
 
             if (!assumeYes)
             {
-                Console.Write($"  Overwrite {candidates.Count} file(s) with these backups? [y/N] ");
+                Console.Write($"  Overwrite {candidates.Count:N0} {Noun(candidates.Count, "file")} with these backups? [y/N] ");
                 string? ans = Console.ReadLine()?.Trim().ToLowerInvariant();
                 if (ans != "y" && ans != "yes")
                 {
@@ -440,9 +659,9 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
                 }
             }
 
-            Console.WriteLine($"  Restored {restored} file(s)" + (failed > 0 ? $", {failed} failed" : "") + ".");
+            Console.WriteLine($"  Restored {restored:N0} {Noun(restored, "file")}" + (failed > 0 ? $", {failed} failed" : "") + ".");
             Console.WriteLine("  The backup copies were kept.");
-            return failed > 0 ? 1 : 0;
+            return incomplete || failed > 0 ? 2 : 0;
         }
 
         /// <summary>The UTC stamp embedded in a backup's name, or its filename when unparseable.</summary>
@@ -464,6 +683,7 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
         static async Task<int> RunMetadataEnrichAsync(string path, string[] args)
         {
             bool recursive = true, dryRun = false, all = false, useAcoustId = false, assumeYes = false;
+            if (ValidateOptionValues(args) is { } optionError) return Error(optionError);
             bool useDeezer = false, useTheAudioDb = false;
             // Match the GUI: only high-confidence matches are written unless the user opts in.
             bool includeUncertain = false, backup = false;
@@ -490,21 +710,32 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
                     case "--backup": backup = true; break;
                     case "--no-recursive": recursive = false; break;
                     case "--recursive" or "-r": recursive = true; break;
+                    default: return Error($"Unknown or incomplete option: {args[i]}");
                 }
             }
 
-            var files = CollectFiles(new List<string> { path }, recursive);
-            if (files.Count == 0) return Error("No supported audio files found.");
+            if (streamingLink != null && streamingLink.ToLowerInvariant() is not
+                ("deezer" or "apple" or "applemusic" or "itunes" or "spotify" or "youtube" or "yt"))
+                return Error($"Unknown --streaming-link: {streamingLink}");
 
-            Console.WriteLine($"Reading {files.Count} file(s)...");
-            ScanCacheService.EnsureLoaded();
+            var paths = new List<string> { path };
+            var files = CollectFiles(paths, recursive, out bool incomplete, out _, allowArchives: false);
+            if (files.Count == 0) return NoWritableAudio(paths, incomplete);
+            if (AudioAuditorSettings.OfflineMode) return Error("Online metadata enrichment is disabled in Offline Mode.");
+
+            using var cancellation = new CommandCancellation();
+            Console.WriteLine($"Reading {files.Count:N0} {Noun(files.Count, "file")}...");
+            LoadCliCache();
             var results = AnalyzeFiles(files, CreateAnalysisSettingsSnapshot(),
-                Math.Max(1, Environment.ProcessorCount / 2), true, 0, out _);
-            ScanCacheService.SaveToDisk();
+                Math.Max(1, Environment.ProcessorCount / 2), true, 0, out bool userStopped, cancellationToken: cancellation.Token);
+            if (userStopped || cancellation.Token.IsCancellationRequested) return 130;
+            SaveCliCache();
+            incomplete |= results.Any(r => !string.IsNullOrEmpty(r.ErrorMessage));
 
             var service = new MetadataEnrichmentService();
             var options = MetadataEnrichmentOptions.CreateDefault();
             options.MissingOnly = !all;
+            options.UseITunes = true;
             options.UseDeezer = useDeezer;
             options.UseTheAudioDb = useTheAudioDb;
             if (useAcoustId)
@@ -577,22 +808,33 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
                         default: SetColor(ConsoleColor.Red); Console.Write("  ! "); break;
                     }
                     ResetColor();
-                    Console.WriteLine($"[{p.Done}/{p.Total}] {p.FileName} — {p.Message}");
+                    Console.WriteLine($"[{p.Done}/{p.Total}] {TerminalFrame.HumanText(p.FileName)} — {TerminalFrame.HumanText(p.Message)}");
                     if (p.Outcome is EnrichmentOutcome.NoMatch or EnrichmentOutcome.Error)
                         failures.Add($"{p.FileName} — {p.Message}");
                 }
             });
 
-            var previews = await service.PreviewAsync(results, options, progress);
+            IReadOnlyList<MetadataEnrichmentPreview> previews;
+            try
+            {
+                previews = await service.PreviewAsync(results, options, progress, ct: cancellation.Token);
+                cancellation.Token.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException) when (cancellation.Token.IsCancellationRequested)
+            {
+                Console.Error.WriteLine("Cancelled.");
+                return 130;
+            }
+            incomplete |= previews.Any(p => p.HadProviderErrors && p.Candidate == null);
 
             Console.WriteLine();
             if (failures.Count > 0)
             {
                 SetColor(ConsoleColor.Yellow);
-                Console.WriteLine($"  {failures.Count} file(s) could not be matched:");
+                Console.WriteLine($"  {failures.Count:N0} {Noun(failures.Count, "file")} could not be matched:");
                 ResetColor();
                 foreach (var f in failures)
-                    Console.WriteLine($"    - {f}");
+                    Console.WriteLine($"    - {TerminalFrame.HumanText(f)}");
                 Console.WriteLine();
             }
 
@@ -604,7 +846,7 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
                 filesWithChanges++;
                 Console.WriteLine();
                 SetColor(ConsoleColor.Cyan);
-                Console.WriteLine($"  {p.File.FileName}  [{p.Status}]");
+                Console.WriteLine($"  {TerminalFrame.HumanText(p.File.FileName)}  [{TerminalFrame.HumanText(p.Status)}]");
                 ResetColor();
                 // Same bar as the GUI's "Apply High-Confidence". This used to sit at the review
                 // threshold, so `aa tag` wrote matches the GUI would have held back for a human.
@@ -614,7 +856,7 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
                 foreach (var ch in p.Changes)
                 {
                     string oldV = string.IsNullOrEmpty(ch.OldValue) ? "(empty)" : ch.OldValue;
-                    Console.WriteLine($"      {ch.Field}: \"{oldV}\" -> \"{ch.NewValue}\"  ({ch.Provider})");
+                    Console.WriteLine($"      {ch.Field}: \"{TerminalFrame.HumanText(oldV)}\" -> \"{TerminalFrame.HumanText(ch.NewValue)}\"  ({TerminalFrame.HumanText(ch.Provider)})");
                     if (confident)
                     {
                         ch.IsSelected = true;
@@ -628,15 +870,15 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
             {
                 Console.WriteLine("  No metadata to add.");
                 CleanupTempDirs();
-                return 0;
+                return incomplete ? 2 : 0;
             }
-            Console.WriteLine($"  {toApply.Count} change(s) to apply across {filesWithChanges} file(s).");
+            Console.WriteLine($"  {toApply.Count:N0} {Noun(toApply.Count, "change")} to apply across {filesWithChanges:N0} {Noun(filesWithChanges, "file")}.");
 
             if (dryRun)
             {
                 Console.WriteLine("  [DRY RUN] No files changed.");
                 CleanupTempDirs();
-                return 0;
+                return incomplete ? 2 : 0;
             }
             if (toApply.Count == 0)
             {
@@ -644,27 +886,32 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
                 if (!includeUncertain)
                     Console.WriteLine("  Re-run with --include-uncertain to also write matches that need review.");
                 CleanupTempDirs();
-                return 0;
+                return incomplete ? 2 : 0;
             }
             if (!assumeYes)
             {
-                Console.Write($"  Write {toApply.Count} tag change(s)? [y/N] ");
+                Console.Write($"  Write {toApply.Count:N0} tag {Noun(toApply.Count, "change")}? [y/N] ");
                 string? ans = Console.ReadLine()?.Trim().ToLowerInvariant();
-                if (ans != "y" && ans != "yes")
+                if (cancellation.Token.IsCancellationRequested || (ans != "y" && ans != "yes"))
                 {
                     Console.WriteLine("  Cancelled.");
                     CleanupTempDirs();
-                    return 0;
+                    return 130;
                 }
             }
 
-            var summary = await service.ApplyAsync(toApply, createBackups: backup);
-            Console.WriteLine($"  Applied {summary.ChangesApplied} change(s) to {summary.FilesChanged} file(s)" +
+            var summary = await service.ApplyAsync(toApply, createBackups: backup, ct: cancellation.Token);
+            Console.WriteLine($"  Applied {summary.ChangesApplied:N0} {Noun(summary.ChangesApplied, "change")} to {summary.FilesChanged:N0} {Noun(summary.FilesChanged, "file")}" +
                 (summary.FailedFiles > 0 ? $", {summary.FailedFiles} failed" : "") + ".");
             foreach (var e in summary.Errors)
-                Console.Error.WriteLine($"    {e}");
+                Console.Error.WriteLine($"    {TerminalFrame.HumanText(e)}");
             CleanupTempDirs();
-            return 0;
+            if (summary.Cancelled || cancellation.Token.IsCancellationRequested)
+            {
+                Console.Error.WriteLine("Cancelled. Completed metadata writes were kept.");
+                return 130;
+            }
+            return incomplete || summary.FailedFiles > 0 ? 2 : 0;
         }
 
         /// <summary>

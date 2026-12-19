@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using AudioQualityChecker.Models;
 
 namespace AudioQualityChecker.Services
@@ -50,6 +51,39 @@ namespace AudioQualityChecker.Services
                 }
             }
 
+            return groups;
+        }
+
+        public static List<IGrouping<string, AudioFileInfo>> FindDuplicates(IReadOnlyList<AudioFileInfo> files,
+            DuplicateStrategy strategy, StringComparer pathComparer, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(files); ArgumentNullException.ThrowIfNull(pathComparer);
+            cancellationToken.ThrowIfCancellationRequested();
+            IEnumerable<AudioFileInfo> CheckedFiles()
+            {
+                foreach (var file in files) { cancellationToken.ThrowIfCancellationRequested(); yield return file; }
+            }
+            var groups = new List<IGrouping<string, AudioFileInfo>>(); var seen = new HashSet<string>(pathComparer);
+            if (strategy is DuplicateStrategy.Both or DuplicateStrategy.Metadata)
+            {
+                var metadata = CheckedFiles().Where(f => !string.IsNullOrWhiteSpace(f.Artist) && !string.IsNullOrWhiteSpace(f.Title))
+                    .GroupBy(f => $"{f.Artist.Trim()} – {f.Title.Trim()}", StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1);
+                foreach (var group in metadata)
+                {
+                    cancellationToken.ThrowIfCancellationRequested(); groups.Add(group);
+                    foreach (var file in group) { cancellationToken.ThrowIfCancellationRequested(); seen.Add(file.FilePath); }
+                }
+            }
+            if (strategy is DuplicateStrategy.Both or DuplicateStrategy.SizeDuration)
+            {
+                var sizes = CheckedFiles().Where(f => f.DurationSeconds > 0 && f.FileSizeBytes > 0)
+                    .GroupBy(f => $"{Math.Round(f.DurationSeconds, 1)}s / {f.FileSizeBytes}b").Where(g => g.Count() > 1);
+                foreach (var group in sizes)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (group.All(f => { cancellationToken.ThrowIfCancellationRequested(); return !seen.Contains(f.FilePath); })) groups.Add(group);
+                }
+            }
             return groups;
         }
     }

@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using NAudio.Wave;
@@ -18,9 +19,7 @@ namespace AudioQualityChecker.Services
     /// <see cref="AudioAnalyzer.OpenAudioFile"/>'s chain, so every format with a managed decoder is
     /// still handled without spawning a process.
     ///
-    /// ffmpeg runs as a separate program and is never linked, which keeps this project's Apache-2.0
-    /// license intact alongside an LGPL ffmpeg build — same arrangement as
-    /// <see cref="AudioConversionService"/>, whose locator this reuses.
+    /// Uses the same external FFmpeg executable locator as <see cref="AudioConversionService"/>.
     /// </summary>
     public static class FfmpegDecoder
     {
@@ -33,6 +32,19 @@ namespace AudioQualityChecker.Services
         private const string TempPrefix = "audioauditor-dec-";
 
         [ThreadStatic] private static string? _lastError;
+        [ThreadStatic] private static string? _lastWarning;
+
+        /// <summary>
+        /// Errors FFmpeg reported while still finishing a decode (exit code 0), keyed by full path.
+        /// A partially supported codec — xHE-AAC with MPEG Surround 212 is the known case — decodes
+        /// "successfully" with damaged audio, and the analyzer must not grade that audio.
+        /// </summary>
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> DecodeWarnings =
+            new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        /// <summary>Returns and forgets the decode warning recorded for <paramref name="filePath"/>, if any.</summary>
+        internal static string? TakeDecodeWarning(string filePath)
+            => DecodeWarnings.TryRemove(Path.GetFullPath(filePath), out var warning) ? warning : null;
 
         /// <summary>The last ffmpeg failure seen on this thread, for diagnostics. Null if none.</summary>
         public static string? LastError => _lastError;
@@ -69,6 +81,12 @@ namespace AudioQualityChecker.Services
                 {
                     TryDelete(temp);
                     return false;
+                }
+                if (_lastWarning != null)
+                {
+                    // Bounded: other callers (spectrograms, previews) never collect their entries.
+                    if (DecodeWarnings.Count > 256) DecodeWarnings.Clear();
+                    DecodeWarnings[Path.GetFullPath(filePath)] = _lastWarning;
                 }
 
                 WaveFileReader? reader = null;
@@ -177,6 +195,14 @@ namespace AudioQualityChecker.Services
             // non-zero exit code the kill just produced.
             ct.ThrowIfCancellationRequested();
 
+            _lastWarning = null;
+            if (process.ExitCode == 0)
+            {
+                string reported;
+                lock (stderr) reported = stderr.ToString();
+                _lastWarning = WarningFrom(reported);
+            }
+
             if (process.ExitCode != 0)
             {
                 string text;
@@ -186,6 +212,26 @@ namespace AudioQualityChecker.Services
             }
 
             return true;
+        }
+
+        // The first error names the problem; later lines are often "Last message repeated N times".
+        private static string? WarningFrom(string stderr)
+        {
+            string reported = stderr.Trim();
+            if (reported.Length == 0) return null;
+            return reported.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Trim())
+                .FirstOrDefault(l => !l.StartsWith("Last message repeated", StringComparison.Ordinal)) ?? LastLine(reported);
+        }
+
+        /// <summary>
+        /// Records what a streamed decode of <paramref name="filePath"/> reported while exiting cleanly,
+        /// exactly as <see cref="TryOpen"/> does for a temp-file decode, so the verdict rules see it.
+        /// </summary>
+        internal static void RecordDecodeWarning(string filePath, string stderr)
+        {
+            if (WarningFrom(stderr) is not { } warning) return;
+            if (DecodeWarnings.Count > 256) DecodeWarnings.Clear();
+            DecodeWarnings[Path.GetFullPath(filePath)] = warning;
         }
 
         private static string LastLine(string text)
@@ -224,6 +270,18 @@ namespace AudioQualityChecker.Services
                     "-c:a", "aac",
                     source
                 });
+                if (!encoded)
+                {
+                    // Audio-only FFmpeg packages can omit the optional lavfi input device.
+                    string toneSource = source + ".wav";
+                    try
+                    {
+                        WaveFileWriter.CreateWaveFile16(toneSource, new SignalGenerator(44100, 2)
+                        { Frequency = 1000, Gain = 0.8, Type = SignalGeneratorType.Sin }.Take(TimeSpan.FromSeconds(2)));
+                        encoded = RunFfmpeg(ffmpeg, new[] { "-i", toneSource, "-c:a", "aac", source });
+                    }
+                    finally { TryDelete(toneSource); }
+                }
                 Assert(encoded && File.Exists(source), $"could not synthesize the AAC test file ({LastError})");
 
                 Assert(TryOpen(source, out var stream) && stream != null,
@@ -236,7 +294,9 @@ namespace AudioQualityChecker.Services
                         $"sample rate should survive the round-trip, got {decoded.WaveFormat.SampleRate}");
                     Assert(decoded.WaveFormat.Channels == 2,
                         $"channel count should survive the round-trip, got {decoded.WaveFormat.Channels}");
-                    Assert(decoded.WaveFormat.Encoding == WaveFormatEncoding.IeeeFloat,
+                    Assert(decoded.WaveFormat.Encoding == WaveFormatEncoding.IeeeFloat
+                           || decoded.WaveFormat is WaveFormatExtensible extensible
+                           && extensible.SubFormat == NAudio.Dmo.AudioMediaSubtypes.MEDIASUBTYPE_IEEE_FLOAT,
                         $"decode should yield IEEE float, got {decoded.WaveFormat.Encoding}");
                     Assert(decoded.Length > 0, "decoded stream reports no length — segment selection depends on it");
 
@@ -274,6 +334,7 @@ namespace AudioQualityChecker.Services
         /// </summary>
         public static void CleanStaleTempFiles()
         {
+            TrueHdAudio.CleanStaleTempFiles();
             try
             {
                 var cutoff = DateTime.UtcNow.AddHours(-6);
@@ -299,16 +360,34 @@ namespace AudioQualityChecker.Services
     public sealed class FfmpegWaveStream : WaveStream
     {
         private readonly WaveFileReader _inner;
+        private readonly WaveFormat _waveFormat;
         private readonly string _tempPath;
         private int _disposed;
 
         internal FfmpegWaveStream(WaveFileReader inner, string tempPath)
         {
             _inner = inner;
+            _waveFormat = NormalizeDecodedFormat(inner.WaveFormat);
             _tempPath = tempPath;
         }
 
-        public override WaveFormat WaveFormat => _inner.WaveFormat;
+        public override WaveFormat WaveFormat => _waveFormat;
+
+        internal static WaveFormat NormalizeDecodedFormat(WaveFormat format)
+        {
+            // WaveFileReader represents extensible fmt chunks as WaveFormatExtraData. ffmpeg's
+            // Linux WAV muxer uses these for float too; WaveToSampleProvider requires tag 3.
+            if (format.Encoding == WaveFormatEncoding.Extensible && format.BitsPerSample == 32)
+            {
+                Guid floatSubtype = NAudio.Dmo.AudioMediaSubtypes.MEDIASUBTYPE_IEEE_FLOAT;
+                bool floatingPoint = format is WaveFormatExtensible typed && typed.SubFormat == floatSubtype
+                    || format is WaveFormatExtraData extra && extra.ExtraSize >= 22
+                    && extra.ExtraData.Length >= 22 && new Guid(extra.ExtraData.AsSpan(6, 16)) == floatSubtype;
+                if (floatingPoint)
+                    return WaveFormat.CreateIeeeFloatWaveFormat(format.SampleRate, format.Channels);
+            }
+            return format;
+        }
         public override long Length => _inner.Length;
 
         /// <summary>The decoded WAV backing this stream. Exposed for the self-check's cleanup assert.</summary>

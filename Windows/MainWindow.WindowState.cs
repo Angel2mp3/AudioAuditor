@@ -32,6 +32,7 @@ namespace AudioQualityChecker
 
             _miniPlayerWindow = new MiniPlayerWindow(
                 _player,
+                onPlayPause: TogglePlayback,
                 onPrev: () => Dispatcher.Invoke(() => PrevTrack_Click(null!, new RoutedEventArgs())),
                 onNext: () => Dispatcher.Invoke(() => NextTrack_Click(null!, new RoutedEventArgs())),
                 onRestore: () =>
@@ -47,8 +48,10 @@ namespace AudioQualityChecker
                 {
                     // Playback is the source of truth: merely selecting a row in the grid must not
                     // repaint the mini player. Selection is only a placeholder before anything plays.
-                    if (_player.CurrentFile is string path)
-                        return _files.FirstOrDefault(f => f.FilePath == path);
+                    // Polled every 200 ms while the mini player is open: the memoized lookup scans
+                    // the list only when the playing path changes.
+                    if (_player.CurrentFile != null)
+                        return FindPlayingFileCached();
                     return FileGrid.SelectedItem as AudioFileInfo;
                 },
                 onToggleVisualizer: () => Dispatcher.Invoke(RefreshVisualizerOwnershipAfterMiniChange),
@@ -65,7 +68,10 @@ namespace AudioQualityChecker
                         }
                     });
                 },
-                onToggleShuffle: () => Dispatcher.Invoke(() => Shuffle_Click(null!, new RoutedEventArgs())));
+                onToggleShuffle: () => Dispatcher.Invoke(() => Shuffle_Click(null!, new RoutedEventArgs())),
+                onVolumeChanged: value => VolumeSlider.Value = value,
+                onToggleMute: () => VolumeIcon_Click(this, null!),
+                coverReader: ReadTrackCoverBytesAsync);
 
             // Apply current theme colors immediately
             if (ThemeManager.MainColorMatchEnabled && _mainAlbumPrimary != default)
@@ -133,6 +139,7 @@ namespace AudioQualityChecker
         {
             _occlusionCheckTimer?.Stop();
             _occlusionCheckTimer = null;
+            FlushDeferredSpectrogram();
 
             // Only treat the occlusion flag as cleared if we can actually resume now. If the
             // window is still minimized (Activated can fire before StateChanged lands), DON'T

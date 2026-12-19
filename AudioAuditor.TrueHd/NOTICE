@@ -1,0 +1,8 @@
+AudioAuditor.TrueHd
+
+Portions are translated from truehd 0.7.2 and truehdd 0.6.2 by Rainbaby,
+https://github.com/truehdd/truehdd, licensed under Apache License 2.0.
+The reference includes local correctness repairs and vendored oamd 0.1.0
+by Rainbaby, https://github.com/truehdd/oamd, under Apache License 2.0.
+The managed implementation is a modified work. See UPSTREAM.md for revisions.
+C# port and modifications by Angel2mp3.

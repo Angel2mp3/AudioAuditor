@@ -175,7 +175,7 @@ public static class TranslateService
     /// </summary>
     public static async Task<string> DetectLanguageAsync(string text)
     {
-        if (string.IsNullOrWhiteSpace(text)) return "en";
+        if (string.IsNullOrWhiteSpace(text) || AudioAuditorSettings.OfflineMode) return "en";
 
         try
         {

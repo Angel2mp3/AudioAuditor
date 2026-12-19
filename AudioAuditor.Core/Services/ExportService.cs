@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using AudioQualityChecker.Models;
 using ClosedXML.Excel;
 
@@ -30,10 +31,11 @@ namespace AudioQualityChecker.Services
         {
             "Status", "Title", "Artist", "File Name", "File Path",
             "Sample Rate", "Bit Depth", "Channels", "Duration", "File Size",
-            "Reported Bitrate", "Actual Bitrate", "Format", "Max Frequency",
+            "Reported Bitrate", "Detected Bitrate", "Format", "Max Frequency",
             "Clipping", "Clipping %", "BPM", "Replay Gain", "Dynamic Range", "MQA", "MQA Encoder",
             "AI", "Fake Stereo", "Silence", "Date Modified", "Date Created",
-            "True Peak", "LUFS", "Rip Log"
+            "True Peak", "LUFS", "Rip Log", "Reported BPM", "Detected BPM", "BPM Details", "Integrity", "Integrity Details", "Audio Defects", "Audio Defect Details",
+            "Resolution", "HDCD", "8D", "LRA", "PLR"
         };
 
         /// <summary>
@@ -59,10 +61,25 @@ namespace AudioQualityChecker.Services
         /// because dispatch keyed purely off the extension.
         /// </param>
         public static void Export(IEnumerable<AudioFileInfo> files, string filePath, List<ExportColumnInfo>? columns = null, string? format = null)
-        {
-            // Validate diagnostic context for export session headers
-            string envLabel = DiagnosticContext.GetEnvironmentLabel();
+            => Export(files, filePath, columns, format, CancellationToken.None);
 
+        // Export is synchronous; each worker owns its cancellation context, including nested writers.
+        private static readonly AsyncLocal<CancellationToken> ExportCancellation = new();
+
+        public static void Export(IEnumerable<AudioFileInfo> files, string filePath, List<ExportColumnInfo>? columns,
+            string? format, CancellationToken cancellationToken)
+        {
+            var previous = ExportCancellation.Value;
+            ExportCancellation.Value = cancellationToken;
+            try { ExportCore(files, filePath, columns, format); }
+            finally { ExportCancellation.Value = previous; }
+        }
+
+        private static void CheckCancellation() => ExportCancellation.Value.ThrowIfCancellationRequested();
+
+        private static void ExportCore(IEnumerable<AudioFileInfo> files, string filePath, List<ExportColumnInfo>? columns, string? format)
+        {
+            CheckCancellation();
             // If no column info provided, use defaults
             var orderedColumns = columns != null && columns.Count > 0
                 ? columns.Where(c => c.IsVisible).OrderBy(c => c.DisplayIndex).ToList()
@@ -71,31 +88,86 @@ namespace AudioQualityChecker.Services
             // Materialised once: the detail appendix needs a pass to collect the field set and a
             // second to write rows, and `files` is often a lazily-filtered query.
             var fileList = files.ToList();
+            ValidateDestination(filePath, fileList.SelectMany(f =>
+                f.IsCueVirtualTrack ? new[] { f.FilePath, f.CueSheetPath, f.CueSheetFilePath } : new[] { f.FilePath }));
 
             string ext = string.IsNullOrWhiteSpace(format)
                 ? Path.GetExtension(filePath).ToLowerInvariant()
                 : "." + format.Trim().TrimStart('.').ToLowerInvariant();
+            if (ext is not (".csv" or ".txt" or ".xlsx" or ".pdf" or ".docx"))
+                throw new ArgumentException("Unsupported export format: " + ext, nameof(format));
 
-            switch (ext)
+            string destination = Path.GetFullPath(filePath);
+            if (Path.GetExtension(destination).Equals(".cue", StringComparison.OrdinalIgnoreCase)
+                && fileList.Any(f => f.IsCueVirtualTrack && string.IsNullOrWhiteSpace(f.CueSheetFilePath)))
+                throw new IOException("This older report does not identify the original CUE sheet. Choose a different export destination.");
+            string temporary = Path.Combine(Path.GetDirectoryName(destination)!,
+                "." + Path.GetFileNameWithoutExtension(destination) + "." + Guid.NewGuid().ToString("N") + ext);
+            try
             {
-                case ".csv":
-                    ExportCsv(fileList, filePath, orderedColumns);
-                    break;
-                case ".txt":
-                    ExportText(fileList, filePath, orderedColumns);
-                    break;
-                case ".xlsx":
-                    ExportExcel(fileList, filePath, orderedColumns);
-                    break;
-                case ".pdf":
-                    ExportPdf(fileList, filePath, orderedColumns);
-                    break;
-                case ".docx":
-                    ExportWord(fileList, filePath, orderedColumns);
-                    break;
-                default:
-                    ExportCsv(fileList, filePath, orderedColumns);
-                    break;
+                switch (ext)
+                {
+                    case ".csv":
+                        ExportCsv(fileList, temporary, orderedColumns);
+                        break;
+                    case ".txt":
+                        ExportText(fileList, temporary, orderedColumns);
+                        break;
+                    case ".xlsx":
+                        ExportExcel(fileList, temporary, orderedColumns);
+                        break;
+                    case ".pdf":
+                        ExportPdf(fileList, temporary, orderedColumns);
+                        break;
+                    case ".docx":
+                        ExportWord(fileList, temporary, orderedColumns);
+                        break;
+                    default:
+                        throw new ArgumentException("Unsupported export format: " + ext, nameof(format));
+                }
+                CheckCancellation();
+                File.Move(temporary, destination, overwrite: true);
+            }
+            finally
+            {
+                try { File.Delete(temporary); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        /// <summary>Rejects report destinations that would replace an input file.</summary>
+        public static void ValidateDestination(string filePath, IEnumerable<string> inputPaths)
+        {
+            string destination = Path.GetFullPath(filePath);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            foreach (string input in inputPaths)
+                if (!string.IsNullOrWhiteSpace(input) && string.Equals(destination, Path.GetFullPath(input), comparison))
+                    throw new IOException("The export destination must be different from every input file.");
+        }
+
+        public static void WriteAllLines(string filePath, IEnumerable<string> contents,
+            IEnumerable<string> protectedPaths, Encoding? encoding = null)
+        {
+            PublishAtomic(filePath, protectedPaths, temporary =>
+                File.WriteAllLines(temporary, contents, encoding ?? new UTF8Encoding(false)));
+        }
+
+        public static void WriteAllBytes(string filePath, byte[] contents, IEnumerable<string> protectedPaths)
+            => PublishAtomic(filePath, protectedPaths, temporary => File.WriteAllBytes(temporary, contents));
+
+        private static void PublishAtomic(string filePath, IEnumerable<string> protectedPaths, Action<string> write)
+        {
+            ValidateDestination(filePath, protectedPaths);
+            string destination = Path.GetFullPath(filePath);
+            string temporary = Path.Combine(Path.GetDirectoryName(destination)!,
+                "." + Path.GetFileNameWithoutExtension(destination) + "-" + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                write(temporary);
+                File.Move(temporary, destination, overwrite: true);
+            }
+            finally
+            {
+                try { File.Delete(temporary); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
         }
 
@@ -104,6 +176,7 @@ namespace AudioQualityChecker.Services
         /// </summary>
         private static string GetCellValue(AudioFileInfo f, string bindingPath)
         {
+            CheckCancellation();
             return bindingPath switch
             {
                 "Status" => StatusLabel(f.Status),
@@ -123,12 +196,24 @@ namespace AudioQualityChecker.Services
                 "HasClipping" or "ClippingDisplay" => f.ClippingDisplay,
                 "ClippingPercentage" => f.HasClipping ? f.ClippingPercentage.ToString("F2", CultureInfo.InvariantCulture) + "%" : "-",
                 "BpmDisplay" or "Bpm" => f.BpmDisplay,
+                "ReportedBpmDisplay" or "ReportedBpm" => f.ReportedBpmDisplay,
+                "DetectedBpmDisplay" or "DetectedBpm" => f.DetectedBpmDisplay,
+                "BpmDetails" => f.BpmDetails,
+                "IntegrityDisplay" => f.IntegrityDisplay,
+                "IntegrityDetails" => f.IntegrityDetails,
+                "AudioDefectsDisplay" => f.AudioDefectsDisplay,
+                "AudioDefectsDetails" => f.AudioDefectsDetails,
                 "ReplayGainDisplay" or "ReplayGain" => f.ReplayGainDisplay,
                 "DynamicRangeDisplay" or "DynamicRange" => f.DynamicRangeDisplay,
                 "IsMqa" or "MqaDisplay" => f.MqaDisplay,
                 "MqaEncoder" => f.MqaEncoder,
-                "IsAiGenerated" or "AiDisplay" => f.AiDisplay,
-                "IsAnyAiDetected" => f.AiDisplay,
+                "ResolutionDisplay" or "Resolution" => f.ResolutionDisplay,
+                "HdcdDisplay" or "IsHdcd" or "Hdcd" => f.HdcdDisplay,
+                "SpatialMotionDisplay" or "Is8D" or "SpatialMotion" => f.SpatialMotionDisplay,
+                "SurroundImmersiveDisplay" => f.SurroundImmersiveDisplay,
+                "SurroundImmersiveDetail" => f.SurroundImmersiveDetail,
+                "IsAiGenerated" or "AiDisplay" or "AiAssessmentDisplay" => f.AiAssessmentDisplay,
+                "IsAnyAiDetected" => f.AiAssessmentDisplay,
                 "AiSource" => f.AiSource,
                 "FakeStereoDisplay" or "IsFakeStereo" => f.FakeStereoDisplay,
                 "SilenceDisplay" or "HasExcessiveSilence" => f.SilenceDisplay,
@@ -137,6 +222,8 @@ namespace AudioQualityChecker.Services
                 "FormatDisplay" => f.FormatDisplay,
                 "TruePeakDisplay" or "TruePeakDbTP" => f.TruePeakDisplay,
                 "LufsDisplay" or "IntegratedLufs" => f.LufsDisplay,
+                "LraDisplay" or "LoudnessRange" => f.LraDisplay,
+                "PlrDisplay" or "PeakToLoudness" => f.PlrDisplay,
                 "RipLogDisplay" or "RipLog" or "Rip Log" => f.RipLogDisplay,
                 // The ★ column binds to IsFavorite and previously fell through to "-", so a
                 // starred file exported identically to an unstarred one.
@@ -159,9 +246,14 @@ namespace AudioQualityChecker.Services
             "ReportedBitrateDisplay", "ActualBitrateDisplay", "FormatDisplay", "EffectiveFrequencyDisplay",
             "ClippingDisplay", "ClippingPercentage", "BpmDisplay", "ReplayGainDisplay", "DynamicRangeDisplay",
             "MqaDisplay", "MqaEncoder",
-            "AiDisplay", "FakeStereoDisplay", "SilenceDisplay", "DateModifiedDisplay", "DateCreatedDisplay",
-            "TruePeakDisplay", "LufsDisplay", "RipLogDisplay"
+            "AiAssessmentDisplay", "FakeStereoDisplay", "SilenceDisplay", "DateModifiedDisplay", "DateCreatedDisplay",
+            "TruePeakDisplay", "LufsDisplay", "RipLogDisplay", "ReportedBpmDisplay", "DetectedBpmDisplay", "BpmDetails", "IntegrityDisplay", "IntegrityDetails", "AudioDefectsDisplay", "AudioDefectsDetails",
+            "ResolutionDisplay", "HdcdDisplay", "SpatialMotionDisplay", "LraDisplay", "PlrDisplay"
         };
+
+        /// <summary>The default export layout as (header, binding path) pairs, for callers that pick a subset.</summary>
+        public static IReadOnlyList<(string Header, string BindingPath)> DefaultColumns { get; } =
+            DefaultHeaders.Zip(DefaultBindingPaths, (h, p) => (h, p)).ToArray();
 
         private static string[] GetHeaders(List<ExportColumnInfo>? columns)
         {
@@ -186,6 +278,14 @@ namespace AudioQualityChecker.Services
             return row;
         }
 
+        /// <summary>Readable saved-result fields, shared by report exports and the report viewer.</summary>
+        public static IReadOnlyList<(string Label, string Value)> GetReportFields(AudioFileInfo file)
+        {
+            var fields = DefaultHeaders.Zip(GetDefaultRow(file), (label, value) => (Label: label, Value: value)).ToList();
+            fields.AddRange(GetDetailFields(file, ShownPaths(null)));
+            return fields;
+        }
+
         /// <summary>
         /// Every analysis result that is not already carried by one of the exported columns, as
         /// (label, value) pairs.
@@ -201,6 +301,9 @@ namespace AudioQualityChecker.Services
         private static List<(string Label, string Value)> GetDetailFields(AudioFileInfo f, HashSet<string> shown)
         {
             var d = new List<(string, string)>();
+            if (f.AudioDefects is { } defects)
+                foreach (var finding in defects.Findings)
+                    d.Add((finding.Label + " at " + finding.TimeDisplay, "Channels " + finding.ChannelDisplay + "; " + finding.DurationDisplay + "; " + finding.Evidence));
 
             void Add(string bindingPath, string label, string? value, bool include = true)
             {
@@ -216,13 +319,45 @@ namespace AudioQualityChecker.Services
             Add("FolderPath", "Folder", f.FolderPath);
             Add("IsFavorite", "Favorite", f.IsFavorite ? "Yes" : null);
             Add("ErrorMessage", "Error", f.ErrorMessage);
+            Add("QualityDetail", "Quality Explanation", f.QualityDetail);
+            Add("TrueHdDetail", "TrueHD Verification", f.TrueHdDetail, f.TrueHd != null);
+            Add("DolbyAudioDetail", "Surround / Immersive Evidence", f.DolbyAudioDetail, f.DolbyAudio != null);
 
             // ── MQA ──
             Add("MqaEncoder", "MQA Encoder", f.MqaEncoder, f.IsMqa);
             Add("MqaOriginalSampleRate", "MQA Original Sample Rate", f.MqaOriginalSampleRate, f.IsMqa);
             Add("IsMqaStudio", "MQA Studio", f.IsMqaStudio ? "Yes" : null, f.IsMqa);
 
-            // ── AI detection: each detector reported separately, because the combined verdict
+            // ── Structured AI provenance evidence ──
+            Add("AiAssessmentDisplay", "AI Assessment", f.AiAssessmentDisplay,
+                f.AiAssessment != AiAssessment.NotChecked);
+            Add("AiScanCompleteness", "AI Scan Completeness",
+                f.AiEvidenceReport.Completeness.ToString(),
+                f.AiEvidenceReport.Completeness != AiScanCompleteness.NotRun);
+            Add("AiIntegrityWarning", "AI Provenance Integrity Warning",
+                f.AiEvidenceReport.HasIntegrityWarning ? "Yes" : null);
+            foreach (var evidence in f.AiEvidenceReport.Evidence)
+            {
+                string prefix = $"AI Evidence [{evidence.DetectorId}]";
+                string value = $"{evidence.Outcome}; {evidence.Kind}; {evidence.Strength}";
+                if (!string.IsNullOrWhiteSpace(evidence.Provider)) value += $"; provider={evidence.Provider}";
+                if (!string.IsNullOrWhiteSpace(evidence.Signal)) value += $"; signal={evidence.Signal}";
+                if (evidence.Confidence.HasValue) value += $"; confidence={Num(evidence.Confidence.Value * 100.0, "F1")}%";
+                if (evidence.SignatureValid.HasValue) value += $"; signatureValid={evidence.SignatureValid.Value}";
+                if (evidence.SignerTrusted.HasValue) value += $"; signerTrusted={evidence.SignerTrusted.Value}";
+                if (!string.IsNullOrWhiteSpace(evidence.Signer)) value += $"; signer={evidence.Signer}";
+                if (!string.IsNullOrWhiteSpace(evidence.Model)) value += $"; model={evidence.Model}";
+                if (!string.IsNullOrWhiteSpace(evidence.ModelVersion)) value += $"; modelVersion={evidence.ModelVersion}";
+                if (!string.IsNullOrWhiteSpace(evidence.Payload)) value += $"; payload={evidence.Payload}";
+                if (evidence.IsRemote) value += "; remote=True";
+                if (evidence.IsPending) value += "; pending=True";
+                if (evidence.Regions.Count > 0)
+                    value += $"; regions={string.Join(" | ", evidence.Regions.Select(r => $"{Num(r.StartSeconds, "F1")}-{Num(r.EndSeconds, "F1")}s"))}";
+                if (evidence.Details.Count > 0) value += $"; details={string.Join(" | ", evidence.Details)}";
+                Add($"AiEvidence:{evidence.DetectorId}", prefix, value);
+            }
+
+            // ── AI detection: legacy detector fields retained for export compatibility. ──
             //    deliberately weights them differently and that reasoning is worth exporting. ──
             Add("AiEvidenceKind", "AI Evidence Kind", f.AiEvidenceKind, f.IsAnyAiDetected);
             Add("AiCombinedConfidence", "AI Combined Confidence",
@@ -237,18 +372,20 @@ namespace AudioQualityChecker.Services
                 f.ExperimentalAiSuspicious ? Num(f.ExperimentalAiConfidence * 100.0, "F1") + "%" : null);
             Add("ExperimentalAiFlags", "AI Spectral Flags",
                 f.ExperimentalAiFlags is { Count: > 0 } ? string.Join("; ", f.ExperimentalAiFlags) : null);
-            Add("SHLabsPrediction", "SH Labs Prediction", f.SHLabsPrediction, f.SHLabsScanned);
-            Add("SHLabsProbability", "SH Labs Probability",
-                f.SHLabsScanned ? Num(f.SHLabsProbability, "F1") + "%" : null);
-            Add("SHLabsConfidence", "SH Labs Confidence",
-                f.SHLabsScanned ? Num(f.SHLabsConfidence, "F1") + "%" : null);
-            Add("SHLabsAiType", "SH Labs AI Type", f.SHLabsAiType, f.SHLabsScanned);
 
             // ── Spectral edge ──
             // How steeply the spectrum falls at Max Frequency. This is the evidence behind a
             // fake-lossless verdict, so it belongs next to the verdict rather than being a
             // number only the analyzer sees.
             Add("CutoffDropDb", "Cutoff Drop", f.CutoffDropDb > 0 ? Num(f.CutoffDropDb, "F1") + " dB" : null);
+
+            // ── MDCT frame alignment ──
+            // The companion evidence to Cutoff Drop, for the files Cutoff Drop cannot judge: a
+            // source whose encoder ran without a lowpass has no spectral edge to measure, but still
+            // carries the codec's quantisation grid. Near 1 is normal; well above it is not.
+            Add("MdctPeakRatio", "MDCT Alignment Ratio",
+                f.MdctPeakRatio > 0 ? Num(f.MdctPeakRatio, "F2") : null);
+            Add("MdctHypothesis", "MDCT Transform Match", f.MdctHypothesis, f.MdctPeakRatio > 0);
 
             // ── Clipping ──
             Add("ClippingSamples", "Clipped Samples",
@@ -287,10 +424,14 @@ namespace AudioQualityChecker.Services
             // would duplicate the Sample Rate column under a label promising something it isn't.
             Add("HasAlbumCover", "Album Cover", f.HasAlbumCover ? "Yes" : null);
             Add("IsAlac", "ALAC", f.IsAlac ? "Yes" : null);
+            // The codec read out of a Matroska/WebM container — ".mka" alone does not name one.
+            Add("ContainerCodec", "Container Codec",
+                f.ContainerCodec.Length > 0 ? f.ContainerCodec.ToUpperInvariant() : null);
 
             // ── Cue sheet virtual track ──
             Add("IsCueVirtualTrack", "Cue Virtual Track", f.IsCueVirtualTrack ? "Yes" : null);
             Add("CueSheetPath", "Cue Sheet", f.CueSheetPath, f.IsCueVirtualTrack);
+            Add("CueSheetFilePath", "Cue Sheet File", f.CueSheetFilePath, f.IsCueVirtualTrack);
             Add("CueTrackNumber", "Cue Track Number",
                 f.IsCueVirtualTrack ? f.CueTrackNumber.ToString(CultureInfo.InvariantCulture) : null);
             Add("CueStartTime", "Cue Start", f.IsCueVirtualTrack ? f.CueStartTime.ToString() : null);
@@ -325,7 +466,7 @@ namespace AudioQualityChecker.Services
 
         private static void ExportCsv(List<AudioFileInfo> files, string filePath, List<ExportColumnInfo>? columns)
         {
-            var sb = new StringBuilder();
+            using var writer = new StreamWriter(filePath, append: false, Encoding.UTF8);
 
             // Validate export session context for header consistency
             bool sessionValid = true;
@@ -347,7 +488,7 @@ namespace AudioQualityChecker.Services
 
             if (!sessionValid)
             {
-                sb.AppendLine(EscapeCsv("WARNING: This export was generated by a modified copy of AudioAuditor. Results may be unreliable. Official: https://audioauditor.org"));
+                writer.WriteLine(EscapeCsv("WARNING: This export was generated by a modified copy of AudioAuditor. Results may be unreliable. Official: https://audioauditor.org"));
             }
 
             // CSV is machine-readable, so the detail fields become trailing columns rather than a
@@ -355,24 +496,33 @@ namespace AudioQualityChecker.Services
             var shown = ShownPaths(columns);
             var detailLabels = CollectDetailLabels(files, shown);
 
-            sb.AppendLine(string.Join(",", GetHeaders(columns).Concat(detailLabels).Select(EscapeCsv)));
+            writer.WriteLine(string.Join(",", GetHeaders(columns).Concat(detailLabels)
+                .Append(ReportSnapshotStore.CsvColumn).Select(EscapeCsv)));
 
             foreach (var f in files)
             {
+                CheckCancellation();
                 var details = GetDetailFields(f, shown)
                     .ToDictionary(p => p.Label, p => p.Value, StringComparer.Ordinal);
 
                 var cells = GetRow(f, columns)
                     .Concat(detailLabels.Select(l => details.TryGetValue(l, out var v) ? v : ""));
 
-                sb.AppendLine(string.Join(",", cells.Select(EscapeCsv)));
+                writer.WriteLine(string.Join(",", cells.Append(ReportSnapshotStore.Serialize(new[] { f })).Select(EscapeCsv)));
             }
 
-            File.WriteAllText(filePath, sb.ToString(), Encoding.UTF8);
         }
 
         private static string EscapeCsv(string val)
         {
+            int start = 0;
+            while (start < val.Length && (char.IsWhiteSpace(val[start]) || val[start] == '\uFEFF')) start++;
+            // CSV quoting does not stop spreadsheet applications from evaluating formulas.
+            // A lone "-" placeholder or a plain number is never evaluated, so it stays as written.
+            bool plain = val == "-" || double.TryParse(val, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out _);
+            if (!plain && (start < val.Length && val[start] is '=' or '+' or '-' or '@'
+                || val.Length > 0 && val[0] is '\t' or '\r' or '\n')) val = "'" + val;
             // '\r' matters on its own: a tag or lyric field carrying a bare CR (no LF) was emitted
             // unquoted and split the row.
             if (val.Contains(',') || val.Contains('"') || val.Contains('\n') || val.Contains('\r'))
@@ -413,24 +563,16 @@ namespace AudioQualityChecker.Services
 
         private static void ExportText(List<AudioFileInfo> files, string filePath, List<ExportColumnInfo>? columns)
         {
-            var sb = new StringBuilder();
-            sb.AppendLine("═══════════════════════════════════════════════════════════════");
-            sb.AppendLine("  AudioAuditor — Analysis Report");
-            sb.AppendLine($"  Generated: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-            sb.AppendLine("═══════════════════════════════════════════════════════════════");
+            using var writer = new StreamWriter(filePath, append: false, Encoding.UTF8);
+            writer.WriteLine("═══════════════════════════════════════════════════════════════");
+            writer.WriteLine("  AudioAuditor — Analysis Report");
+            writer.WriteLine($"  Generated: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            writer.WriteLine("═══════════════════════════════════════════════════════════════");
 
-            // Environment validation note (only visible on tampered builds)
-            if (!DiagnosticContext.ValidateEnvironment())
-            {
-                sb.AppendLine();
-                sb.AppendLine("  ⚠ WARNING: This report was generated by a modified copy of");
-                sb.AppendLine("  AudioAuditor that may have been tampered with. Results may");
-                sb.AppendLine("  be unreliable. Official: https://audioauditor.org");
-            }
 
-            sb.AppendLine();
+            writer.WriteLine();
 
-            var fileList = files.ToList();
+            var fileList = files;
 
             // Summary
             int valid = fileList.Count(f => f.Status == AudioStatus.Valid);
@@ -439,68 +581,80 @@ namespace AudioQualityChecker.Services
             int corrupt = fileList.Count(f => f.Status == AudioStatus.Corrupt);
             int unknown = fileList.Count(f => f.Status == AudioStatus.Unknown);
 
-            sb.AppendLine($"  Total Files: {fileList.Count}");
-            sb.AppendLine($"  Real: {valid}  |  Fake: {fake}  |  Optimized: {optimized}  |  Corrupt: {corrupt}  |  Unknown: {unknown}");
-            sb.AppendLine();
-            sb.AppendLine("───────────────────────────────────────────────────────────────");
+            writer.WriteLine($"  Total Files: {fileList.Count}");
+            writer.WriteLine($"  Real: {valid}  |  Fake: {fake}  |  Optimized: {optimized}  |  Corrupt: {corrupt}  |  Unknown: {unknown}");
+            writer.WriteLine();
+            writer.WriteLine("───────────────────────────────────────────────────────────────");
 
             foreach (var f in fileList)
             {
+                CheckCancellation();
                 // Use column layout if provided: show columns in user order
                 if (columns != null && columns.Count > 0)
                 {
                     var headers = GetHeaders(columns);
                     var values = GetRow(f, columns);
-                    sb.AppendLine();
-                    sb.AppendLine($"  [{StatusLabel(f.Status)}]  {f.FileName}");
+                    writer.WriteLine();
+                    writer.WriteLine($"  [{StatusLabel(f.Status)}]  {f.FileName}");
                     for (int i = 0; i < headers.Length; i++)
                     {
                         if (headers[i] == "Status") continue; // already shown above
-                        sb.AppendLine($"    {headers[i]}: {values[i]}");
+                        writer.WriteLine($"    {headers[i]}: {values[i]}");
                     }
                 }
                 else
                 {
-                    sb.AppendLine();
-                    sb.AppendLine($"  [{StatusLabel(f.Status)}]  {f.FileName}");
+                    writer.WriteLine();
+                    writer.WriteLine($"  [{StatusLabel(f.Status)}]  {f.FileName}");
                     if (!string.IsNullOrEmpty(f.Artist) || !string.IsNullOrEmpty(f.Title))
-                        sb.AppendLine($"    Artist: {f.Artist}  |  Title: {f.Title}");
-                    sb.AppendLine($"    Format: {f.FormatDisplay}  |  Duration: {f.Duration}  |  Size: {f.FileSize}");
-                    sb.AppendLine($"    Sample Rate: {(f.SampleRate > 0 ? $"{f.SampleRate} Hz" : "-")}  |  Bit Depth: {(f.BitsPerSample > 0 ? $"{f.BitsPerSample}-bit" : "-")}  |  Channels: {f.ChannelsDisplay}");
-                    sb.AppendLine($"    Bitrate: {(f.ReportedBitrate > 0 ? $"{f.ReportedBitrate}" : "-")} / {(f.ActualBitrate > 0 ? $"{f.ActualBitrate}" : "-")} kbps (reported/actual)");
-                    sb.AppendLine($"    Max Freq: {(f.EffectiveFrequency > 0 ? $"{f.EffectiveFrequency} Hz" : "-")}  |  Clipping: {f.ClippingDisplay}");
-                    if (f.Bpm > 0) sb.AppendLine($"    BPM: {f.Bpm}");
-                    if (f.HasReplayGain) sb.AppendLine($"    Replay Gain: {f.ReplayGain.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture)} dB");
-                    if (f.HasDynamicRange) sb.AppendLine($"    Dynamic Range: {f.DynamicRangeDisplay}");
-                    if (f.IsMqa) sb.AppendLine($"    MQA: {f.MqaDisplay}  |  Encoder: {f.MqaEncoder}");
-                    sb.AppendLine($"    AI: {f.AiDisplay}  |  Fake Stereo: {f.FakeStereoDisplay}");
-                    if (f.HasExcessiveSilence) sb.AppendLine($"    Silence: {f.SilenceDisplay}");
-                    if (f.HasTruePeak) sb.AppendLine($"    True Peak: {f.TruePeakDisplay}");
-                    if (f.HasLufs) sb.AppendLine($"    LUFS: {f.LufsDisplay}");
-                    if (f.HasRipLog) sb.AppendLine($"    Rip Log: {f.RipLogDisplay}");
-                    sb.AppendLine($"    Path: {f.FilePath}");
+                        writer.WriteLine($"    Artist: {f.Artist}  |  Title: {f.Title}");
+                    writer.WriteLine($"    Format: {f.FormatDisplay}  |  Duration: {f.Duration}  |  Size: {f.FileSize}");
+                    writer.WriteLine($"    Sample Rate: {(f.SampleRate > 0 ? $"{f.SampleRate} Hz" : "-")}  |  Bit Depth: {(f.BitsPerSample > 0 ? $"{f.BitsPerSample}-bit" : "-")}  |  Channels: {f.ChannelsDisplay}");
+                    writer.WriteLine($"    Bitrate: {(f.ReportedBitrate > 0 ? $"{f.ReportedBitrate}" : "-")} / {(f.ActualBitrate > 0 ? $"{f.ActualBitrate}" : "-")} kbps (reported/detected)");
+                    writer.WriteLine($"    Max Freq: {(f.EffectiveFrequency > 0 ? $"{f.EffectiveFrequency} Hz" : "-")}  |  Clipping: {f.ClippingDisplay}");
+                    if (f.Bpm > 0) writer.WriteLine($"    BPM: {f.Bpm}");
+                    if (f.HasReplayGain) writer.WriteLine($"    Replay Gain: {f.ReplayGain.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture)} dB");
+                    if (f.HasDynamicRange) writer.WriteLine($"    Dynamic Range: {f.DynamicRangeDisplay}");
+                    if (f.IsMqa) writer.WriteLine($"    MQA: {f.MqaDisplay}  |  Encoder: {f.MqaEncoder}");
+                    if (f.Resolution is { } resolution && resolution.Summary != "-")
+                        writer.WriteLine($"    Resolution: {resolution.Summary}");
+                    if (f.IsHdcd) writer.WriteLine($"    HDCD: {f.HdcdDisplay}");
+                    if (f.Is8D) writer.WriteLine($"    8D: {f.SpatialMotionDisplay}");
+                    writer.WriteLine($"    AI: {f.AiAssessmentDisplay}  |  Fake Stereo: {f.FakeStereoDisplay}");
+                    if (f.HasExcessiveSilence) writer.WriteLine($"    Silence: {f.SilenceDisplay}");
+                    if (f.HasTruePeak) writer.WriteLine($"    True Peak: {f.TruePeakDisplay}");
+                    if (f.HasLufs) writer.WriteLine($"    LUFS: {f.LufsDisplay}");
+                    if (f.HasLoudnessRange) writer.WriteLine($"    LRA: {f.LraDisplay}");
+                    if (f.HasPeakToLoudness) writer.WriteLine($"    PLR: {f.PlrDisplay}");
+                    if (f.HasRipLog) writer.WriteLine($"    Rip Log: {f.RipLogDisplay}");
+                    writer.WriteLine($"    Path: {f.FilePath}");
                 }
 
                 // Everything the analyser produced that the columns above don't already carry.
                 var details = GetDetailFields(f, ShownPaths(columns));
                 if (details.Count > 0)
                 {
-                    sb.AppendLine("    Details:");
+                    writer.WriteLine("    Details:");
                     foreach (var (label, value) in details)
-                        sb.AppendLine($"      {label}: {value}");
+                        writer.WriteLine($"      {label}: {value}");
                 }
 
-                sb.AppendLine("  ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─");
+                writer.WriteLine("  ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─");
             }
 
-            sb.AppendLine();
-            sb.AppendLine("═══════════════════════════════════════════════════════════════");
+            writer.WriteLine();
+            writer.WriteLine("═══════════════════════════════════════════════════════════════");
 
-            File.WriteAllText(filePath, sb.ToString(), Encoding.UTF8);
+            writer.WriteLine(ReportSnapshotStore.BeginText);
+            writer.Flush();
+            ReportSnapshotStore.Write(writer.BaseStream, files, CheckCancellation);
+            writer.WriteLine();
+            writer.WriteLine(ReportSnapshotStore.EndText);
         }
 
         private static void ExportExcel(List<AudioFileInfo> files, string filePath, List<ExportColumnInfo>? columns)
         {
+            var budget = new WorkbookBudget();
             using var workbook = new XLWorkbook();
             var sheet = workbook.Worksheets.Add("Analysis Results");
 
@@ -510,7 +664,7 @@ namespace AudioQualityChecker.Services
             for (int i = 0; i < headers.Length; i++)
             {
                 var cell = sheet.Cell(1, i + 1);
-                cell.Value = headers[i];
+                budget.Set(cell, headers[i]);
                 cell.Style.Font.Bold = true;
                 cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#2D2D30");
                 cell.Style.Font.FontColor = XLColor.White;
@@ -521,10 +675,11 @@ namespace AudioQualityChecker.Services
             int row = 2;
             foreach (var f in files)
             {
+                CheckCancellation();
                 var vals = GetRow(f, columns);
                 for (int i = 0; i < vals.Length; i++)
                 {
-                    sheet.Cell(row, i + 1).Value = vals[i];
+                    budget.Set(sheet.Cell(row, i + 1), ExcelText(vals[i]));
                 }
 
                 // Color status cell (find by header name since column order may vary)
@@ -577,9 +732,43 @@ namespace AudioQualityChecker.Services
             // Freeze header row
             sheet.SheetView.FreezeRows(1);
 
-            AddExcelDetailSheet(workbook, files, columns);
+            AddExcelDetailSheet(workbook, files, columns, budget);
 
+            var snapshotSheet = workbook.Worksheets.Add(ReportSnapshotStore.SheetName);
+            budget.Set(snapshotSheet.Cell(1, 1), "AudioAuditor Report v1");
+            using (var snapshot = ReportSnapshotStore.OpenScratch())
+            {
+                ReportSnapshotStore.Write(snapshot, files, CheckCancellation);
+                ReportImportService.CheckMaterializedSize(snapshot.Length);
+                snapshot.Position = 0;
+                using var reader = new StreamReader(snapshot, Encoding.UTF8);
+                var chars = new char[30001];
+                int count, rowIndex = 2;
+                while ((count = reader.ReadBlock(chars, 0, chars.Length - 1)) > 0)
+                {
+                    CheckCancellation();
+                    if (char.IsHighSurrogate(chars[count - 1]) && reader.Peek() >= 0)
+                        chars[count++] = (char)reader.Read();
+                    budget.Set(snapshotSheet.Cell(rowIndex++, 1), new string(chars, 0, count));
+                }
+            }
+            snapshotSheet.Visibility = XLWorksheetVisibility.VeryHidden;
             workbook.SaveAs(filePath);
+            ReportImportService.CheckWorkbookLimits(filePath, ExportCancellation.Value);
+        }
+
+        private sealed class WorkbookBudget
+        {
+            private int _cells;
+            private long _bytes;
+
+            public void Set(IXLCell cell, string value)
+            {
+                if (++_cells > ReportImportService.MaxWorkbookCells
+                    || (_bytes += Encoding.UTF8.GetByteCount(value)) > ReportImportService.MaxMaterializedBytes)
+                    throw new InvalidDataException("This report is too large for workbook export. Export it as CSV or text.");
+                cell.Value = value;
+            }
         }
 
         /// <summary>
@@ -587,7 +776,7 @@ namespace AudioQualityChecker.Services
         /// Kept as a separate sheet so the main results table stays as wide as the user's layout —
         /// the detail set can run to 40+ columns, which would make sheet 1 unusable.
         /// </summary>
-        private static void AddExcelDetailSheet(XLWorkbook workbook, List<AudioFileInfo> files, List<ExportColumnInfo>? columns)
+        private static void AddExcelDetailSheet(XLWorkbook workbook, List<AudioFileInfo> files, List<ExportColumnInfo>? columns, WorkbookBudget budget)
         {
             var shown = ShownPaths(columns);
             var detailLabels = CollectDetailLabels(files, shown);
@@ -602,7 +791,7 @@ namespace AudioQualityChecker.Services
             for (int i = 0; i < headers.Count; i++)
             {
                 var cell = sheet.Cell(1, i + 1);
-                cell.Value = headers[i];
+                budget.Set(cell, headers[i]);
                 cell.Style.Font.Bold = true;
                 cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#2D2D30");
                 cell.Style.Font.FontColor = XLColor.White;
@@ -612,13 +801,14 @@ namespace AudioQualityChecker.Services
             int row = 2;
             foreach (var f in files)
             {
+                CheckCancellation();
                 var details = GetDetailFields(f, shown)
                     .ToDictionary(p => p.Label, p => p.Value, StringComparer.Ordinal);
 
-                sheet.Cell(row, 1).Value = f.FileName;
-                sheet.Cell(row, 2).Value = f.FilePath;
+                budget.Set(sheet.Cell(row, 1), ExcelText(f.FileName));
+                budget.Set(sheet.Cell(row, 2), ExcelText(f.FilePath));
                 for (int i = 0; i < detailLabels.Count; i++)
-                    sheet.Cell(row, i + 3).Value = details.TryGetValue(detailLabels[i], out var v) ? v : "";
+                    budget.Set(sheet.Cell(row, i + 3), details.TryGetValue(detailLabels[i], out var v) ? ExcelText(v) : "");
 
                 row++;
             }
@@ -632,78 +822,83 @@ namespace AudioQualityChecker.Services
             sheet.SheetView.FreezeRows(1);
         }
 
-        /// <summary>
-        /// Exports as a simple PDF using a basic text-based approach.
-        /// Creates a formatted text layout saved as PDF-compatible content.
-        /// </summary>
+        // Excel limits a visible cell to 32,767 characters; the snapshot retains the complete value.
+        private static string ExcelText(string value)
+        {
+            const string suffix = "… (open this report in AudioAuditor to view the full value)";
+            if (value.Length <= 32767) return value;
+            int length = 32767 - suffix.Length;
+            if (char.IsHighSurrogate(value[length - 1])) length--;
+            return value[..length] + suffix;
+        }
+
+        /// <summary>Exports the paginated report with its portable result attachment.</summary>
         private static void ExportPdf(List<AudioFileInfo> files, string filePath, List<ExportColumnInfo>? columns)
         {
             var headers = GetHeaders(columns);
             var shown = ShownPaths(columns);
 
-            // Build the report as plain text first, then wrap it in PDF structure.
-            var contentLines = new List<string>
+            WritePdf(filePath, Lines(), files);
+
+            IEnumerable<string> Lines()
             {
-                "AudioAuditor - Analysis Report",
-                $"Generated: {DateTime.Now:yyyy-MM-dd HH:mm:ss}",
-                $"Total Files: {files.Count}",
-                ""
-            };
+                yield return "AudioAuditor - Analysis Report";
+                yield return $"Generated: {DateTime.Now:yyyy-MM-dd HH:mm:ss}";
+                yield return $"Total Files: {files.Count}";
+                yield return "";
 
-            int valid = files.Count(f => f.Status == AudioStatus.Valid);
-            int fake = files.Count(f => f.Status == AudioStatus.Fake);
-            int optimized = files.Count(f => f.Status == AudioStatus.Optimized);
-            int corrupt = files.Count(f => f.Status == AudioStatus.Corrupt);
-            int unknown = files.Count(f => f.Status == AudioStatus.Unknown);
-            contentLines.Add($"Real: {valid}  |  Fake: {fake}  |  Optimized: {optimized}  |  Corrupt: {corrupt}  |  Unknown: {unknown}");
-            contentLines.Add("");
+                int valid = files.Count(f => f.Status == AudioStatus.Valid);
+                int fake = files.Count(f => f.Status == AudioStatus.Fake);
+                int optimized = files.Count(f => f.Status == AudioStatus.Optimized);
+                int corrupt = files.Count(f => f.Status == AudioStatus.Corrupt);
+                int unknown = files.Count(f => f.Status == AudioStatus.Unknown);
+                yield return $"Real: {valid}  |  Fake: {fake}  |  Optimized: {optimized}  |  Corrupt: {corrupt}  |  Unknown: {unknown}";
+                yield return "";
+                yield return string.Join(" | ", headers);
+                yield return new string('-', 120);
+                foreach (var file in files)
+                    yield return string.Join(" | ", GetRow(file, columns));
 
-            contentLines.Add(string.Join(" | ", headers));
-            contentLines.Add(new string('-', 120));
-
-            foreach (var f in files)
-                contentLines.Add(string.Join(" | ", GetRow(f, columns)));
-
-            // Detail appendix: only files that actually have something extra get an entry, which is
-            // what stops this from doubling the page count on a large library.
-            var withDetails = files
-                .Select(f => (File: f, Details: GetDetailFields(f, shown)))
-                .Where(x => x.Details.Count > 0)
-                .ToList();
-
-            if (withDetails.Count > 0)
-            {
-                contentLines.Add("");
-                contentLines.Add("");
-                contentLines.Add("FULL DETAILS");
-                contentLines.Add(new string('-', 120));
-
-                foreach (var (f, details) in withDetails)
+                bool wroteHeading = false;
+                foreach (var file in files)
                 {
-                    contentLines.Add("");
-                    contentLines.Add(f.FileName);
+                    CheckCancellation();
+                    var details = GetDetailFields(file, shown);
+                    if (details.Count == 0) continue;
+                    if (!wroteHeading)
+                    {
+                        yield return "";
+                        yield return "";
+                        yield return "FULL DETAILS";
+                        yield return new string('-', 120);
+                        wroteHeading = true;
+                    }
+                    yield return "";
+                    yield return file.FileName;
                     foreach (var (label, value) in details)
-                        contentLines.Add($"    {label}: {value}");
+                        yield return $"    {label}: {value}";
                 }
             }
-
-            WritePdf(filePath, contentLines);
         }
 
-        /// <summary>
-        /// Writes <paramref name="lines"/> as a paginated, monospaced PDF.
-        ///
-        /// Built into a <see cref="MemoryStream"/> so the xref offsets are real byte positions.
-        /// The previous version took them from <c>StringBuilder.Length</c> — a char count, which
-        /// silently stops matching the byte count as soon as the text isn't plain ASCII, producing
-        /// a file whose cross-reference table points into the wrong places.
-        /// </summary>
-        private static void WritePdf(string filePath, List<string> lines)
+        /// <summary>Writes pages to disk so the cross-reference offsets are actual byte positions.</summary>
+        private static void WritePdf(string filePath, IEnumerable<string> lines, List<AudioFileInfo> files)
         {
             const int linesPerPage = 55;
             const int maxLineLen = 105;
 
-            int pageCount = Math.Max(1, (lines.Count + linesPerPage - 1) / linesPerPage);
+            using var text = ReportSnapshotStore.OpenScratch();
+            int lineCount = 0;
+            using (var writer = new BinaryWriter(text, Encoding.UTF8, leaveOpen: true))
+                foreach (string line in lines)
+                {
+                    CheckCancellation();
+                    writer.Write(line);
+                    lineCount++;
+                }
+            text.Position = 0;
+            using var lineReader = new BinaryReader(text, Encoding.UTF8, leaveOpen: true);
+            int pageCount = Math.Max(1, (lineCount + linesPerPage - 1) / linesPerPage);
 
             const int catalogObj = 1;
             const int pagesObj = 2;
@@ -714,39 +909,43 @@ namespace AudioQualityChecker.Services
             int objCount = 3;
             for (int p = 0; p < pageCount; p++)
             {
+                CheckCancellation();
                 pageObjNums.Add(++objCount);
                 streamObjNums.Add(++objCount);
             }
+            int attachmentObj = ++objCount;
+            int fileSpecObj = ++objCount;
 
-            using var ms = new MemoryStream();
+            using var output = File.Create(filePath);
             var offsets = new long[objCount + 1]; // 1-based object numbers
 
             void Write(string s)
             {
                 var bytes = WinAnsiBytes(s);
-                ms.Write(bytes, 0, bytes.Length);
+                output.Write(bytes, 0, bytes.Length);
             }
 
             Write("%PDF-1.4\n");
             // Binary marker: tells tools this file is not pure text, matching MinimalPdfWriter.
-            ms.Write(new byte[] { (byte)'%', 0xE2, 0xE3, 0xCF, 0xD3, (byte)'\n' }, 0, 6);
+            output.Write(new byte[] { (byte)'%', 0xE2, 0xE3, 0xCF, 0xD3, (byte)'\n' }, 0, 6);
 
-            offsets[catalogObj] = ms.Position;
-            Write($"{catalogObj} 0 obj\n<< /Type /Catalog /Pages {pagesObj} 0 R >>\nendobj\n");
+            offsets[catalogObj] = output.Position;
+            Write($"{catalogObj} 0 obj\n<< /Type /Catalog /Pages {pagesObj} 0 R /Names << /EmbeddedFiles << /Names [({ReportSnapshotStore.AttachmentName}) {fileSpecObj} 0 R] >> >> >>\nendobj\n");
 
-            offsets[pagesObj] = ms.Position;
+            offsets[pagesObj] = output.Position;
             Write($"{pagesObj} 0 obj\n<< /Type /Pages /Kids [{string.Join(" ", pageObjNums.Select(n => $"{n} 0 R"))}] /Count {pageCount} >>\nendobj\n");
 
             // /WinAnsiEncoding is what makes the accented and punctuation bytes below render as the
             // intended glyphs; without it the viewer falls back to StandardEncoding and shows
             // something else entirely for anything above 0x7F.
-            offsets[fontObj] = ms.Position;
+            offsets[fontObj] = output.Position;
             Write($"{fontObj} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>\nendobj\n");
 
             for (int p = 0; p < pageCount; p++)
             {
+                CheckCancellation();
                 int startLine = p * linesPerPage;
-                int endLine = Math.Min(startLine + linesPerPage, lines.Count);
+                int endLine = Math.Min(startLine + linesPerPage, lineCount);
 
                 var streamContent = new StringBuilder();
                 streamContent.Append("BT\n/F1 8 Tf\n40 780 Td\n12 TL\n");
@@ -759,7 +958,7 @@ namespace AudioQualityChecker.Services
                     // and the content stream is malformed. Windows paths (always containing '\')
                     // made that trivially reachable. Wrapping first is also more accurate, since
                     // the cap is a rendered-width limit and an escaped pair renders as one glyph.
-                    string line = lines[l].TrimEnd();
+                    string line = lineReader.ReadString().TrimEnd();
                     while (line.Length > maxLineLen)
                     {
                         streamContent.Append('(').Append(EscapePdfString(line[..maxLineLen])).Append(") '\n");
@@ -772,23 +971,38 @@ namespace AudioQualityChecker.Services
                 // Length must be the encoded byte count, not the char count.
                 byte[] streamBytes = WinAnsiBytes(streamContent.ToString());
 
-                offsets[pageObjNums[p]] = ms.Position;
+                offsets[pageObjNums[p]] = output.Position;
                 Write($"{pageObjNums[p]} 0 obj\n<< /Type /Page /Parent {pagesObj} 0 R /MediaBox [0 0 612 792] /Contents {streamObjNums[p]} 0 R /Resources << /Font << /F1 {fontObj} 0 R >> >> >>\nendobj\n");
 
-                offsets[streamObjNums[p]] = ms.Position;
+                offsets[streamObjNums[p]] = output.Position;
                 Write($"{streamObjNums[p]} 0 obj\n<< /Length {streamBytes.Length} >>\nstream\n");
-                ms.Write(streamBytes, 0, streamBytes.Length);
+                output.Write(streamBytes, 0, streamBytes.Length);
                 Write("endstream\nendobj\n");
             }
 
-            long xrefOffset = ms.Position;
+            using var snapshot = ReportSnapshotStore.OpenScratch();
+            ReportSnapshotStore.Write(snapshot, files, CheckCancellation);
+            snapshot.Position = 0;
+            offsets[attachmentObj] = output.Position;
+            Write($"{attachmentObj} 0 obj\n<< /Type /EmbeddedFile /Subtype /application#2Fjson /Length {snapshot.Length} >>\nstream\n");
+            var buffer = new byte[64 * 1024];
+            int read;
+            while ((read = snapshot.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                CheckCancellation();
+                output.Write(buffer, 0, read);
+            }
+            Write("\nendstream\nendobj\n");
+            offsets[fileSpecObj] = output.Position;
+            Write($"{fileSpecObj} 0 obj\n<< /Type /Filespec /F ({ReportSnapshotStore.AttachmentName}) /EF << /F {attachmentObj} 0 R >> >>\nendobj\n");
+
+            long xrefOffset = output.Position;
             Write($"xref\n0 {objCount + 1}\n0000000000 65535 f \n");
             for (int i = 1; i <= objCount; i++)
                 Write($"{offsets[i].ToString("D10", CultureInfo.InvariantCulture)} 00000 n \n");
 
             Write($"trailer\n<< /Size {objCount + 1} /Root {catalogObj} 0 R >>\nstartxref\n{xrefOffset.ToString(CultureInfo.InvariantCulture)}\n%%EOF\n");
 
-            File.WriteAllBytes(filePath, ms.ToArray());
         }
 
         /// <summary>
@@ -816,7 +1030,7 @@ namespace AudioQualityChecker.Services
         /// Non-Latin scripts (CJK, Cyrillic, Greek) still cannot render — a Type1 base font with a
         /// single-byte encoding has no glyphs for them, and fixing that means embedding a TrueType
         /// font subset with Identity-H. The export used to write <see cref="Encoding.ASCII"/>, so
-        /// even "Björk" was mangled; that part is now correct.
+        /// even "Ångström" was mangled; that part is now correct.
         /// </summary>
         private static byte[] WinAnsiBytes(string s)
         {
@@ -884,64 +1098,6 @@ namespace AudioQualityChecker.Services
         /// </summary>
         private static void ExportWord(List<AudioFileInfo> files, string filePath, List<ExportColumnInfo>? columns)
         {
-            // Create a minimal .docx file (which is a ZIP containing XML)
-            var fileList = files;
-            var headers = GetHeaders(columns);
-
-            // Build the document.xml content
-            var docXml = new StringBuilder();
-            docXml.AppendLine("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
-            docXml.AppendLine("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">");
-            docXml.AppendLine("<w:body>");
-
-            // Title
-            AddWordParagraph(docXml, "AudioAuditor - Analysis Report", true, 28);
-            AddWordParagraph(docXml, $"Generated: {DateTime.Now:yyyy-MM-dd HH:mm:ss}", false, 20);
-            AddWordParagraph(docXml, "", false, 20);
-
-            // Summary
-            int valid = fileList.Count(f => f.Status == AudioStatus.Valid);
-            int fake = fileList.Count(f => f.Status == AudioStatus.Fake);
-            int optimized = fileList.Count(f => f.Status == AudioStatus.Optimized);
-            int corrupt = fileList.Count(f => f.Status == AudioStatus.Corrupt);
-            int unknown = fileList.Count(f => f.Status == AudioStatus.Unknown);
-            AddWordParagraph(docXml, $"Total Files: {fileList.Count}  |  Real: {valid}  |  Fake: {fake}  |  Optimized: {optimized}  |  Corrupt: {corrupt}  |  Unknown: {unknown}", false, 20);
-            AddWordParagraph(docXml, "", false, 20);
-
-            // Table header
-            AddWordParagraph(docXml, string.Join("  |  ", headers), true, 16);
-
-            // Data rows
-            foreach (var f in fileList)
-            {
-                var row = GetRow(f, columns);
-                AddWordParagraph(docXml, string.Join("  |  ", row), false, 16);
-            }
-
-            // Detail appendix — same rule as the PDF: only files with something extra appear.
-            var shown = ShownPaths(columns);
-            var withDetails = fileList
-                .Select(f => (File: f, Details: GetDetailFields(f, shown)))
-                .Where(x => x.Details.Count > 0)
-                .ToList();
-
-            if (withDetails.Count > 0)
-            {
-                AddWordParagraph(docXml, "", false, 20);
-                AddWordParagraph(docXml, "Full Details", true, 24);
-
-                foreach (var (f, details) in withDetails)
-                {
-                    AddWordParagraph(docXml, "", false, 16);
-                    AddWordParagraph(docXml, f.FileName, true, 18);
-                    foreach (var (label, value) in details)
-                        AddWordParagraph(docXml, $"    {label}: {value}", false, 16);
-                }
-            }
-
-            docXml.AppendLine("</w:body>");
-            docXml.AppendLine("</w:document>");
-
             // Content Types
             var contentTypes = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
                 "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" +
@@ -970,18 +1126,102 @@ namespace AudioQualityChecker.Services
 
             var docEntry = archive.CreateEntry("word/document.xml");
             using (var w = new StreamWriter(docEntry.Open()))
-                w.Write(docXml.ToString());
+                WriteWordDocument(w, files, columns);
+            var snapshotEntry = archive.CreateEntry("customXml/audioauditor-report.xml");
+            using (var part = snapshotEntry.Open())
+                WriteWordSnapshot(part, files);
+            var customRels = archive.CreateEntry("word/_rels/document.xml.rels");
+            using (var w = new StreamWriter(customRels.Open()))
+                w.Write("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"aaReport\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml\" Target=\"../customXml/audioauditor-report.xml\"/></Relationships>");
         }
 
-        private static void AddWordParagraph(StringBuilder sb, string text, bool bold, int fontSize)
+        private static void WriteWordDocument(TextWriter docXml, List<AudioFileInfo> fileList, List<ExportColumnInfo>? columns)
+        {
+            var headers = GetHeaders(columns);
+            docXml.WriteLine("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
+            docXml.WriteLine("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">");
+            docXml.WriteLine("<w:body>");
+
+            // Title
+            AddWordParagraph(docXml, "AudioAuditor - Analysis Report", true, 28);
+            AddWordParagraph(docXml, $"Generated: {DateTime.Now:yyyy-MM-dd HH:mm:ss}", false, 20);
+            AddWordParagraph(docXml, "", false, 20);
+
+            // Summary
+            int valid = fileList.Count(f => f.Status == AudioStatus.Valid);
+            int fake = fileList.Count(f => f.Status == AudioStatus.Fake);
+            int optimized = fileList.Count(f => f.Status == AudioStatus.Optimized);
+            int corrupt = fileList.Count(f => f.Status == AudioStatus.Corrupt);
+            int unknown = fileList.Count(f => f.Status == AudioStatus.Unknown);
+            AddWordParagraph(docXml, $"Total Files: {fileList.Count}  |  Real: {valid}  |  Fake: {fake}  |  Optimized: {optimized}  |  Corrupt: {corrupt}  |  Unknown: {unknown}", false, 20);
+            AddWordParagraph(docXml, "", false, 20);
+
+            // Table header
+            AddWordParagraph(docXml, string.Join("  |  ", headers), true, 16);
+
+            // Data rows
+            foreach (var f in fileList)
+            {
+                CheckCancellation();
+                var row = GetRow(f, columns);
+                AddWordParagraph(docXml, string.Join("  |  ", row), false, 16);
+            }
+
+            // Detail appendix — same rule as the PDF: only files with something extra appear.
+            var shown = ShownPaths(columns);
+            bool wroteHeading = false;
+            foreach (var file in fileList)
+            {
+                CheckCancellation();
+                var details = GetDetailFields(file, shown);
+                if (details.Count == 0) continue;
+                if (!wroteHeading)
+                {
+                    AddWordParagraph(docXml, "", false, 20);
+                    AddWordParagraph(docXml, "Full Details", true, 24);
+                    wroteHeading = true;
+                }
+                AddWordParagraph(docXml, "", false, 16);
+                AddWordParagraph(docXml, file.FileName, true, 18);
+                foreach (var (label, value) in details)
+                    AddWordParagraph(docXml, $"    {label}: {value}", false, 16);
+            }
+
+            docXml.WriteLine("</w:body>");
+            docXml.WriteLine("</w:document>");
+
+        }
+
+        private static void WriteWordSnapshot(Stream part, List<AudioFileInfo> files)
+        {
+            using var snapshot = ReportSnapshotStore.OpenScratch();
+            ReportSnapshotStore.Write(snapshot, files, CheckCancellation);
+            snapshot.Position = 0;
+            using var reader = new StreamReader(snapshot, Encoding.UTF8, leaveOpen: true);
+            using var xml = System.Xml.XmlWriter.Create(part, new System.Xml.XmlWriterSettings
+                { OmitXmlDeclaration = true, Encoding = new UTF8Encoding(false) });
+            xml.WriteStartElement("AudioAuditorReport");
+            var chars = new char[16 * 1024 + 1];
+            int count;
+            while ((count = reader.ReadBlock(chars, 0, chars.Length - 1)) > 0)
+            {
+                CheckCancellation();
+                if (char.IsHighSurrogate(chars[count - 1]) && reader.Peek() >= 0)
+                    chars[count++] = (char)reader.Read();
+                xml.WriteChars(chars, 0, count);
+            }
+            xml.WriteEndElement();
+        }
+
+        private static void AddWordParagraph(TextWriter writer, string text, bool bold, int fontSize)
         {
             string escaped = text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
-            sb.Append("<w:p><w:r><w:rPr>");
-            if (bold) sb.Append("<w:b/>");
-            sb.Append($"<w:sz w:val=\"{fontSize}\"/>");
-            sb.Append("<w:rFonts w:ascii=\"Segoe UI\" w:hAnsi=\"Segoe UI\"/>");
-            sb.Append($"</w:rPr><w:t xml:space=\"preserve\">{escaped}</w:t></w:r></w:p>");
-            sb.AppendLine();
+            writer.Write("<w:p><w:r><w:rPr>");
+            if (bold) writer.Write("<w:b/>");
+            writer.Write($"<w:sz w:val=\"{fontSize}\"/>");
+            writer.Write("<w:rFonts w:ascii=\"Segoe UI\" w:hAnsi=\"Segoe UI\"/>");
+            writer.Write($"</w:rPr><w:t xml:space=\"preserve\">{escaped}</w:t></w:r></w:p>");
+            writer.WriteLine();
         }
     }
 }

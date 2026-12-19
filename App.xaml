@@ -6,6 +6,7 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="Resources/ScrollBarStyles.xaml"/>
+                <ResourceDictionary Source="Resources/WinterDecor.xaml"/>
             </ResourceDictionary.MergedDictionaries>
 
             <FontFamily x:Key="AppFontFamily">Segoe UI</FontFamily>

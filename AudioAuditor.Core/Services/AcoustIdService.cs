@@ -8,6 +8,9 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using AudioQualityChecker.Models;
+using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
 
 namespace AudioQualityChecker.Services
 {
@@ -24,6 +27,9 @@ namespace AudioQualityChecker.Services
 
     public static class AcoustIdService
     {
+        // fpcalc's own default for -length.
+        private const int FingerprintSeconds = 120;
+
         private static readonly HttpClient _http = new()
         {
             Timeout = TimeSpan.FromSeconds(20),
@@ -37,29 +43,22 @@ namespace AudioQualityChecker.Services
 
         public static string? FindFpcalc()
         {
-            var appDir = AppDomain.CurrentDomain.BaseDirectory;
             foreach (var name in FpcalcNames())
             {
-                var local = Path.Combine(appDir, name);
-                if (File.Exists(local)) return local;
+                foreach (var appDir in AppPaths.SidecarSearchDirectories)
+                {
+                    var local = Path.Combine(appDir, name);
+                    if (File.Exists(local) && NativeToolVerification.VerifyFpcalc(local)) return local;
+                }
 
                 var appDataPath = AppPaths.AppDataPath(name);
-                if (File.Exists(appDataPath)) return appDataPath;
+                if (File.Exists(appDataPath) && NativeToolVerification.VerifyFpcalc(appDataPath)) return appDataPath;
             }
 
-            var pathDirs = Environment.GetEnvironmentVariable("PATH")?.Split(Path.PathSeparator) ?? Array.Empty<string>();
-            foreach (var dir in pathDirs)
-            {
-                try
-                {
-                    foreach (var name in FpcalcNames())
-                    {
-                        var candidate = Path.Combine(dir.Trim(), name);
-                        if (File.Exists(candidate)) return candidate;
-                    }
-                }
-                catch { }
-            }
+            // Relative PATH entries (including empty ones) are skipped: they resolve against the
+            // current folder, which may be a downloaded album holding a planted fpcalc.
+            foreach (var name in FpcalcNames())
+                if (ExternalToolPath.FindOnPath(name) is { } onPath) return onPath;
 
             return null;
         }
@@ -70,6 +69,7 @@ namespace AudioQualityChecker.Services
         /// </summary>
         public static async Task<string?> EnsureFpcalcAsync(CancellationToken ct = default)
         {
+            ct.ThrowIfCancellationRequested();
             var existing = FindFpcalc();
             if (existing != null) return existing;
 
@@ -78,16 +78,18 @@ namespace AudioQualityChecker.Services
             if (!OperatingSystem.IsWindows()) return null;
 
             await _downloadLock.WaitAsync(ct);
+            string? tempZip = null;
             try
             {
                 // Double-check after acquiring lock
                 existing = FindFpcalc();
                 if (existing != null) return existing;
+                if (AudioAuditorSettings.OfflineMode) return null;
 
                 var appData = AppPaths.AppDataDirectory;
                 Directory.CreateDirectory(appData);
                 var targetPath = Path.Combine(appData, "fpcalc.exe");
-                var tempZip = Path.Combine(appData, "chromaprint.zip");
+                tempZip = Path.Combine(appData, "chromaprint.zip");
 
                 // Download the official Chromaprint 1.5.1 Windows release
                 const string downloadUrl = "https://github.com/acoustid/chromaprint/releases/download/v1.5.1/chromaprint-fpcalc-1.5.1-windows-x86_64.zip";
@@ -104,34 +106,28 @@ namespace AudioQualityChecker.Services
                 }
 
                 // Verify integrity before extracting — rejects tampered or corrupted downloads
-                if (!VerifyFileSha256(tempZip, expectedZipSha256))
-                {
-                    TryDelete(tempZip);
-                    return null;
-                }
+                if (!VerifyFileSha256(tempZip, expectedZipSha256)) return null;
 
+                ct.ThrowIfCancellationRequested();
                 // Extract fpcalc.exe from the zip
                 using (var archive = System.IO.Compression.ZipFile.OpenRead(tempZip))
                 {
                     var entry = archive.Entries.FirstOrDefault(e =>
                         e.Name.Equals("fpcalc.exe", StringComparison.OrdinalIgnoreCase));
-                    if (entry == null)
-                    {
-                        TryDelete(tempZip);
-                        return null;
-                    }
+                    if (entry == null) return null;
                     entry.ExtractToFile(targetPath, overwrite: true);
                 }
 
-                TryDelete(tempZip);
                 return File.Exists(targetPath) ? targetPath : null;
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch
             {
                 return null;
             }
             finally
             {
+                if (tempZip != null) TryDelete(tempZip);
                 _downloadLock.Release();
             }
         }
@@ -173,38 +169,10 @@ namespace AudioQualityChecker.Services
         /// </summary>
         public static async Task<(string fingerprint, int duration)?> GetFingerprint(string audioPath, CancellationToken ct = default)
         {
-            var fpcalc = FindFpcalc();
-            if (fpcalc == null)
-            {
-                // Auto-download fpcalc
-                fpcalc = await EnsureFpcalcAsync(ct);
-                if (fpcalc == null) return null;
-            }
-
+            using var doc = await RunFpcalcAsync(audioPath, raw: false, ct).ConfigureAwait(false);
+            if (doc == null) return null;
             try
             {
-                // Use ArgumentList (not Arguments string) to avoid quoting/injection issues
-                // with audio paths that contain quote characters
-                var psi = new ProcessStartInfo
-                {
-                    FileName = fpcalc,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                };
-                psi.ArgumentList.Add("-json");
-                psi.ArgumentList.Add(audioPath);
-
-                using var proc = Process.Start(psi);
-                if (proc == null) return null;
-
-                var output = await proc.StandardOutput.ReadToEndAsync(ct);
-                await proc.WaitForExitAsync(ct);
-
-                if (proc.ExitCode != 0) return null;
-
-                using var doc = JsonDocument.Parse(output);
                 var root = doc.RootElement;
                 var fp = root.GetProperty("fingerprint").GetString();
                 var dur = (int)root.GetProperty("duration").GetDouble();
@@ -212,6 +180,30 @@ namespace AudioQualityChecker.Services
                 if (string.IsNullOrEmpty(fp)) return null;
                 return (fp, dur);
             }
+            catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>fpcalc's JSON output for a file, or null when fpcalc is unavailable or fails.</summary>
+        private static async Task<JsonDocument?> RunFpcalcAsync(string audioPath, bool raw, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            // Auto-downloads fpcalc where supported.
+            var fpcalc = FindFpcalc() ?? await EnsureFpcalcAsync(ct).ConfigureAwait(false);
+            if (fpcalc == null) return null;
+
+            try
+            {
+                // The shared runner drains stderr too: fpcalc warns per damaged frame, and an unread
+                // stderr pipe fills and stalls it forever. It also kills fpcalc on cancel or timeout.
+                // A non-zero exit throws and lands in the catch below.
+                string output = await ExternalMediaTool.RunAsync(fpcalc, raw ? ["-raw", "-json", audioPath] : ["-json", audioPath],
+                    TimeSpan.FromMinutes(2), ct).ConfigureAwait(false);
+                return JsonDocument.Parse(output);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch
             {
                 return null;
@@ -219,13 +211,111 @@ namespace AudioQualityChecker.Services
         }
 
         /// <summary>
+        /// Chromaprint's raw fingerprint (about eight 32-bit values a second) of what a grid row plays,
+        /// over the same first two minutes AcoustID lookups read. Null when fpcalc is unavailable or fails.
+        /// </summary>
+        internal static async Task<uint[]?> GetRawFingerprint(AudioFileInfo file, CancellationToken ct = default)
+        {
+            if (!file.IsCueVirtualTrack) return await RawFingerprint(file.FilePath, ct);
+            string temp = Path.Combine(Path.GetTempPath(), $"audioauditor_fp_{Guid.NewGuid():N}.wav");
+            try
+            {
+                if (!await Task.Run(() => WriteCueTrackWav(file, temp, ct), ct)) return null;
+                return await RawFingerprint(temp, ct);
+            }
+            finally
+            {
+                try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        private static async Task<uint[]?> RawFingerprint(string audioPath, CancellationToken ct)
+        {
+            using var doc = await RunFpcalcAsync(audioPath, raw: true, ct).ConfigureAwait(false);
+            if (doc == null || !doc.RootElement.TryGetProperty("fingerprint", out var values)
+                || values.ValueKind != JsonValueKind.Array) return null;
+            var print = new uint[values.GetArrayLength()];
+            int i = 0;
+            foreach (var value in values.EnumerateArray())
+            {
+                // fpcalc builds differ on whether raw values print signed or unsigned.
+                if (value.TryGetUInt32(out uint unsigned)) print[i++] = unsigned;
+                else if (value.TryGetInt32(out int signed)) print[i++] = unchecked((uint)signed);
+                else return null;
+            }
+            return print.Length == 0 ? null : print;
+        }
+
+        /// <summary>
+        /// Fingerprints what a grid row plays. A CUE track gets its own audio and its own duration; handing
+        /// fpcalc the album would identify every track of a sheet as the album's opening.
+        /// </summary>
+        public static async Task<(string fingerprint, int duration)?> GetFingerprint(AudioFileInfo file, CancellationToken ct = default)
+        {
+            if (!file.IsCueVirtualTrack) return await GetFingerprint(file.FilePath, ct);
+            string temp = Path.Combine(Path.GetTempPath(), $"audioauditor_fp_{Guid.NewGuid():N}.wav");
+            try
+            {
+                if (!await Task.Run(() => WriteCueTrackWav(file, temp, ct), ct)) return null;
+                var fingerprint = await GetFingerprint(temp, ct);
+                return fingerprint == null ? null : (fingerprint.Value.fingerprint, (int)file.DurationSeconds);
+            }
+            finally
+            {
+                try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        /// <summary>Writes the part of a CUE track fpcalc would read of a whole file. False when it can't be decoded.</summary>
+        internal static bool WriteCueTrackWav(AudioFileInfo file, string path, CancellationToken ct = default)
+        {
+            // A damaged image, a file removed mid-run or a full temp disk must count as "could not
+            // be fingerprinted" for this one track. Thrown out of here it faulted the whole
+            // parallel duplicate search, and the next run failed at the same file again.
+            try { return WriteCueTrackWavCore(file, path, ct); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception error)
+            {
+                if (AudioAuditorSettings.CrashLoggingEnabled) LocalCrashLogger.Write(error, "Fingerprint CUE track");
+                return false;
+            }
+        }
+
+        private static bool WriteCueTrackWavCore(AudioFileInfo file, string path, CancellationToken ct)
+        {
+            CueVirtualTracks.Register(file);
+            if (!AudioDecoderFactory.TryOpenForPlayback(file.FilePath, out var decoded, ct)) return false;
+            try
+            {
+                if (decoded.Source is not { } source) return false;
+                var pcm = new SampleToWaveProvider16(source);
+                using var writer = new WaveFileWriter(path, pcm.WaveFormat);
+                byte[] buffer = new byte[pcm.WaveFormat.AverageBytesPerSecond];
+                for (long remaining = (long)pcm.WaveFormat.AverageBytesPerSecond * FingerprintSeconds; remaining > 0;)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    int read = pcm.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+                    if (read == 0) break;
+                    writer.Write(buffer, 0, read);
+                    remaining -= read;
+                }
+                return true;
+            }
+            finally { decoded.Dispose(); }
+        }
+
+        /// <summary>
         /// Look up a fingerprint on the AcoustID service.
         /// Requires an API key (register at https://acoustid.org/new-application).
         /// </summary>
-        public static async Task<List<AcoustIdResult>> Lookup(string fingerprint, int duration, string apiKey, CancellationToken ct = default)
+        public static Task<List<AcoustIdResult>> Lookup(string fingerprint, int duration, string apiKey, CancellationToken ct = default)
+            => Lookup(_http, fingerprint, duration, apiKey, ct);
+
+        internal static async Task<List<AcoustIdResult>> Lookup(HttpClient client, string fingerprint, int duration, string apiKey, CancellationToken ct)
         {
             var results = new List<AcoustIdResult>();
-            if (string.IsNullOrWhiteSpace(apiKey)) return results;
+            ct.ThrowIfCancellationRequested();
+            if (AudioAuditorSettings.OfflineMode || string.IsNullOrWhiteSpace(apiKey)) return results;
 
             try
             {
@@ -236,7 +326,7 @@ namespace AudioQualityChecker.Services
                           $"&fingerprint={Uri.EscapeDataString(fingerprint)}" +
                           $"&meta=recordings+releasegroups+compress";
 
-                var response = await _http.GetAsync(url, ct);
+                using var response = await client.GetAsync(url, ct);
                 if (!response.IsSuccessStatusCode) return results;
 
                 var json = await response.Content.ReadAsStringAsync(ct);
@@ -316,6 +406,7 @@ namespace AudioQualityChecker.Services
                     }
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { }
 
             return results.OrderByDescending(r => r.Score).ToList();
@@ -326,6 +417,8 @@ namespace AudioQualityChecker.Services
         /// </summary>
         public static async Task<List<AcoustIdResult>> Identify(string audioPath, string apiKey, CancellationToken ct = default)
         {
+            ct.ThrowIfCancellationRequested();
+            if (AudioAuditorSettings.OfflineMode) return new List<AcoustIdResult>();
             var fp = await GetFingerprint(audioPath, ct);
             if (fp == null) return new List<AcoustIdResult>();
 

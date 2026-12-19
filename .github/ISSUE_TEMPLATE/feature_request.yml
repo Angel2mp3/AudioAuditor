@@ -1,0 +1,37 @@
+name: Feature request
+description: Suggest an improvement or a new capability
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the situation or problem, not just the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to see?
+      description: How you imagine it working, including where it would appear in the app or command line.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What do you do today instead?
+      description: Workarounds, or other tools that do this well.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Analysis and verdicts
+        - Playback
+        - Formats and conversion
+        - Settings and appearance
+        - Command-line tool
+        - Website or documentation
+        - Other
+    validations:
+      required: true

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace AudioQualityChecker.Services
 {
@@ -18,6 +19,8 @@ namespace AudioQualityChecker.Services
         public static readonly IReadOnlySet<string> AudioExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             // Common formats
+            ".thd", ".truehd", ".mlp",
+            ".mkv", ".m2ts", ".mts", ".ts",
             ".mp3", ".flac", ".wav", ".ogg", ".aac", ".m4a", ".wma",
             ".aiff", ".aif", ".ape", ".wv", ".opus", ".alac", ".dsf", ".dff",
             // Rare formats
@@ -29,12 +32,18 @@ namespace AudioQualityChecker.Services
             ".3gp", ".3g2",   // 3GPP/3GPP2 mobile audio
             ".amr",   // Adaptive Multi-Rate (voice/mobile)
             ".ac3",   // Dolby AC-3 / Dolby Digital
+            ".eac3", ".ec3", // Dolby Digital Plus elementary streams
+            ".ac4",   // Dolby AC-4 elementary stream (identified, never decoded)
+            ".dts", ".dtshd", // DTS / DTS-HD elementary streams
             ".mka",   // Matroska audio container
             ".webm",  // WebM audio (Opus/Vorbis)
             ".tak",   // Tom's lossless Audio Kompressor
             ".au", ".snd",   // Sun/NeXT audio (legacy Unix)
             ".bwf", ".rf64", // Broadcast WAV / RF64 — WaveFileReader handles both
             ".fla",   // early FLAC extension — the managed FLAC decoder reads it
+            ".iamf",  // IAMF (Eclipsa Audio) — base substream decoded through FFmpeg
+            ".mhas",  // MPEG-H 3D Audio stream (identified, never decoded)
+            ".ofr", ".ofs", // OptimFROG — decoded only through the user's own OptimFROG install
         };
 
         /// <summary>
@@ -43,14 +52,15 @@ namespace AudioQualityChecker.Services
         /// reports metadata only rather than a bogus verdict.
         ///
         /// This depends on the machine, not just the build. <c>OpenAudioFile</c> ends its chain with
-        /// an ffmpeg fallback that decodes every one of these, so when ffmpeg is installed the set is
-        /// empty and a failure here means a genuinely broken file rather than a missing decoder.
+        /// an ffmpeg fallback that decodes every one of these, so when ffmpeg is installed the set shrinks
+        /// to <see cref="NoDecoderExists"/> and any other failure means a genuinely broken file.
         /// </summary>
         public static IReadOnlySet<string> AnalysisUnsupportedExtensions =>
-            FfmpegDecoder.IsAvailable ? EmptyExtensions : NoDecoderWithoutFfmpeg;
+            FfmpegDecoder.IsAvailable ? NoDecoderExists : NoDecoderWithoutFfmpeg;
 
-        private static readonly IReadOnlySet<string> EmptyExtensions =
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>No decoder exists for these even in ffmpeg; they are identified, never analyzed.</summary>
+        public static readonly IReadOnlySet<string> NoDecoderExists =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".ac4", ".mhas" };
 
         /// <summary>
         /// The baseline when no ffmpeg is present. Determined by measurement, not assumption — one
@@ -67,8 +77,13 @@ namespace AudioQualityChecker.Services
             ".mpc", ".mp+",   // Musepack — codec not installed
             ".spx",           // Speex — no decoder
             ".ac3",           // raw AC-3 elementary stream
+            ".eac3", ".ec3",
+            ".ac4",           // no AC-4 decoder exists anywhere
+            ".dts", ".dtshd", // DTS — ffmpeg's dca decoder only
             ".3gp", ".3g2",   // 3GPP containers (the AMR inside them is not decoded)
             ".au", ".snd",    // Sun/NeXT audio
+            ".iamf",          // IAMF — FFmpeg's demuxer only
+            ".mhas",          // no MPEG-H decoder exists in any bundled tool
 #if CROSS_PLATFORM
             // Media Foundation decodes these on Windows but does not exist on Linux/macOS, so
             // without ffmpeg they have no decoder either. Listing them here is what turns a
@@ -88,5 +103,14 @@ namespace AudioQualityChecker.Services
         {
             ".m3u", ".m3u8", ".pls"
         };
+
+        /// <summary>
+        /// Builds an Open-dialog file mask ("*.flac;*.mka;…") from one of the sets above. The
+        /// dialog's filter used to be a hand-written string, so formats added here — .mka and .webm
+        /// among a dozen others — could only be loaded by dropping them or scanning a folder, and
+        /// looked unsupported to anyone using the file picker.
+        /// </summary>
+        public static string ToDialogMask(IEnumerable<string> extensions)
+            => string.Join(";", extensions.OrderBy(e => e, StringComparer.Ordinal).Select(e => "*" + e));
     }
 }

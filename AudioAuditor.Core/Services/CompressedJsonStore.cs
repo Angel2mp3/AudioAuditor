@@ -36,14 +36,14 @@ namespace AudioQualityChecker.Services
         {
             if (string.IsNullOrEmpty(gzPath)) return false;
 
-            string temp = gzPath + ".tmp";
+            string temp = gzPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 var dir = Path.GetDirectoryName(gzPath);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                     Directory.CreateDirectory(dir);
 
-                using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 using (var gzip = new GZipStream(file, Level))
                 {
                     JsonSerializer.Serialize(gzip, value, options);
@@ -80,9 +80,7 @@ namespace AudioQualityChecker.Services
         }
 
         /// <summary>
-        /// Uncompressed byte count of a gzipped file, without decompressing the whole thing — gzip
-        /// stores it in the last four bytes (mod 2^32). Returns 0 when unknown. Used to reject a
-        /// cache that would balloon in memory before any of it is parsed.
+        /// Gets the final gzip member's size modulo 2^32, or 0 when unknown.
         /// </summary>
         public static long GetUncompressedSize(string path)
         {
@@ -95,11 +93,7 @@ namespace AudioQualityChecker.Services
                 Span<byte> head = stackalloc byte[2];
                 if (fs.Read(head) != 2 || head[0] != GzipMagic0 || head[1] != GzipMagic1) return 0;
 
-                fs.Seek(-4, SeekOrigin.End);
-                Span<byte> tail = stackalloc byte[4];
-                if (fs.Read(tail) != 4) return 0;
-
-                return (uint)(tail[0] | (tail[1] << 8) | (tail[2] << 16) | (tail[3] << 24));
+                return ReadGzipTrailerSize(fs);
             }
             catch { return 0; }
         }
@@ -116,32 +110,93 @@ namespace AudioQualityChecker.Services
             catch { return false; }
         }
 
+        internal static T? LoadBounded<T>(string path, long maxPlainBytes, long maxCompressedBytes,
+            long maxDecompressedBytes, out bool sizeLimitExceeded)
+            => LoadFile<T>(path, null, out sizeLimitExceeded, maxPlainBytes, maxCompressedBytes, maxDecompressedBytes);
+
         private static T? LoadFile<T>(string path, JsonSerializerOptions? options)
+            => LoadFile<T>(path, options, out _);
+
+        private static T? LoadFile<T>(string path, JsonSerializerOptions? options, out bool sizeLimitExceeded,
+            long maxPlainBytes = long.MaxValue, long maxCompressedBytes = long.MaxValue, long maxDecompressedBytes = long.MaxValue)
         {
+            sizeLimitExceeded = false;
             try
             {
                 if (string.IsNullOrEmpty(path) || !File.Exists(path)) return default;
 
-                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                 if (file.Length == 0) return default;
 
                 // Peek at the first two bytes and rewind, so one code path handles both the
                 // migrated .gz file and any plain-JSON file left over from an older build.
                 Span<byte> head = stackalloc byte[2];
                 bool gzipped = file.Read(head) == 2 && head[0] == GzipMagic0 && head[1] == GzipMagic1;
+                if (file.Length > (gzipped ? maxCompressedBytes : maxPlainBytes) ||
+                    (gzipped && maxDecompressedBytes != long.MaxValue && ReadGzipTrailerSize(file) > maxDecompressedBytes))
+                {
+                    sizeLimitExceeded = true;
+                    return default;
+                }
                 file.Position = 0;
 
                 if (!gzipped)
                     return JsonSerializer.Deserialize<T>(file, options);
 
                 using var gzip = new GZipStream(file, CompressionMode.Decompress);
-                return JsonSerializer.Deserialize<T>(gzip, options);
+                if (maxDecompressedBytes == long.MaxValue) return JsonSerializer.Deserialize<T>(gzip, options);
+                using var bounded = new BoundedReadStream(gzip, maxDecompressedBytes);
+                return JsonSerializer.Deserialize<T>(bounded, options);
+            }
+            catch (DecompressionLimitException)
+            {
+                sizeLimitExceeded = true;
+                return default;
             }
             catch
             {
                 // Truncated gzip, malformed JSON, locked file — all mean "no usable data", which
                 // every caller already handles by starting empty.
                 return default;
+            }
+        }
+
+        private static uint ReadGzipTrailerSize(Stream stream)
+        {
+            if (stream.Length < 18) return 0;
+            stream.Seek(-4, SeekOrigin.End);
+            Span<byte> tail = stackalloc byte[4];
+            return stream.Read(tail) == tail.Length ? System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(tail) : 0;
+        }
+
+        private sealed class DecompressionLimitException : IOException;
+
+        internal sealed class BoundedReadStream(Stream source, long limit) : Stream
+        {
+            private long _remaining = limit;
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override void Flush() => throw new NotSupportedException();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+            public override int Read(Span<byte> buffer)
+            {
+                if (buffer.IsEmpty) return 0;
+                if (_remaining == 0)
+                {
+                    if (source.Read(buffer[..1]) != 0) throw new DecompressionLimitException();
+                    return 0;
+                }
+
+                int read = source.Read(buffer[..(int)Math.Min(buffer.Length, _remaining)]);
+                _remaining -= read;
+                return read;
             }
         }
     }

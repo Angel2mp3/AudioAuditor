@@ -14,11 +14,12 @@ namespace AudioQualityChecker.Theming
     public static class ThemePalettes
     {
         public const string DefaultTheme = "Dark";
+        public const string WinterTheme = "Winter";
 
         /// <summary>Built-in theme names, in the order they are offered to the user.</summary>
         public static IReadOnlyList<string> Names { get; } = new[]
         {
-            "Dark", "Ocean", "Light", "Amethyst", "Dreamsicle", "Goldenrod", "Emerald", "Blurple", "Crimson", "Brown"
+            "Dark", "Ocean", "Light", "Amethyst", "Dreamsicle", "Goldenrod", "Emerald", "Blurple", "Crimson", "Brown", "Winter"
         };
 
         /// <summary>The colour roles every palette defines.</summary>
@@ -66,7 +67,7 @@ namespace AudioQualityChecker.Theming
                     ["AccentColor"]         = "#FF007ACC",
                     ["TextPrimary"]         = "#FFD4D4D4",
                     ["TextSecondary"]       = "#FFB0B0B0",
-                    ["TextMuted"]           = "#FF888888",
+                    ["TextMuted"]           = "#FF929292",
                     ["TextDim"]             = "#FF555555",
                     ["ScrollBg"]            = "#FF2A2A2E",
                     ["ScrollThumb"]         = "#FF686868",
@@ -153,7 +154,7 @@ namespace AudioQualityChecker.Theming
                     ["AccentColor"]         = "#FF8B5CF6",
                     ["TextPrimary"]         = "#FFE0D4F5",
                     ["TextSecondary"]       = "#FFB8A0D6",
-                    ["TextMuted"]           = "#FF7860A0",
+                    ["TextMuted"]           = "#FF8C78AE",
                     ["TextDim"]             = "#FF463060",
                     ["ScrollBg"]            = "#FF1E142E",
                     ["ScrollThumb"]         = "#FF5A4480",
@@ -182,7 +183,7 @@ namespace AudioQualityChecker.Theming
                     ["AccentColor"]         = "#FFFF8C42",
                     ["TextPrimary"]         = "#FFF5E0CC",
                     ["TextSecondary"]       = "#FFD6A87A",
-                    ["TextMuted"]           = "#FF9A7050",
+                    ["TextMuted"]           = "#FFA37D60",
                     ["TextDim"]             = "#FF5A3E28",
                     ["ScrollBg"]            = "#FF241A12",
                     ["ScrollThumb"]         = "#FF7A5030",
@@ -259,21 +260,21 @@ namespace AudioQualityChecker.Theming
                     ["GridBg"]              = "#FF1A1B36",
                     ["GridRowBg"]           = "#FF1E1F3B",
                     ["GridAltRowBg"]        = "#FF272850",
-                    ["BorderColor"]         = "#FF4A4B8A",
+                    ["BorderColor"]         = "#FF3B3C6E",
                     ["InputBg"]             = "#FF222344",
                     ["SelectionBg"]         = "#FF4752C4",
                     ["ButtonBg"]            = "#FF30325E",
-                    ["ButtonBorder"]        = "#FF5865F2",
+                    ["ButtonBorder"]        = "#FF4A4C8E",
                     ["ButtonHover"]         = "#FF3D3F76",
                     ["ButtonPressed"]       = "#FF7289DA",
                     ["AccentColor"]         = "#FF5865F2",
                     ["TextPrimary"]         = "#FFE0E1FF",
                     ["TextSecondary"]       = "#FFA5A7D4",
-                    ["TextMuted"]           = "#FF7375B0",
+                    ["TextMuted"]           = "#FF8788BB",
                     ["TextDim"]             = "#FF464878",
                     ["ScrollBg"]            = "#FF222344",
-                    ["ScrollThumb"]         = "#FF5865F2",
-                    ["ScrollThumbHover"]    = "#FF7289DA",
+                    ["ScrollThumb"]         = "#FF4A4C8E",
+                    ["ScrollThumbHover"]    = "#FF5865F2",
                     ["GridLineColor"]       = "#FF2A2B50",
                     ["RowHoverBg"]          = "#FF2E2F58",
                     ["SplitterBg"]          = "#FF2C2D56",
@@ -298,7 +299,7 @@ namespace AudioQualityChecker.Theming
                     ["AccentColor"]         = "#FFDC143C",
                     ["TextPrimary"]         = "#FFF5D0D4",
                     ["TextSecondary"]       = "#FFD6909A",
-                    ["TextMuted"]           = "#FF9A5060",
+                    ["TextMuted"]           = "#FFAB6E7B",
                     ["TextDim"]             = "#FF5A2838",
                     ["ScrollBg"]            = "#FF221014",
                     ["ScrollThumb"]         = "#FF7A3040",
@@ -327,7 +328,7 @@ namespace AudioQualityChecker.Theming
                     ["AccentColor"]         = "#FFC08040",
                     ["TextPrimary"]         = "#FFF0E0CC",
                     ["TextSecondary"]       = "#FFD0B08A",
-                    ["TextMuted"]           = "#FF907050",
+                    ["TextMuted"]           = "#FF9B7E62",
                     ["TextDim"]             = "#FF584030",
                     ["ScrollBg"]            = "#FF221A12",
                     ["ScrollThumb"]         = "#FF7A5A38",
@@ -336,6 +337,37 @@ namespace AudioQualityChecker.Theming
                     ["RowHoverBg"]          = "#FF2E2218",
                     ["SplitterBg"]          = "#FF2E2216",
                     ["ProgressBg"]          = "#FF352818",
+                },
+                // Frosted slate with an ice-blue accent. Pressed and selection fills are a
+                // deeper ice than the accent so light text stays readable on top of them.
+                ["Winter"] = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["WindowBg"]            = "#FF121B24",
+                    ["PanelBg"]             = "#FF0F171F",
+                    ["ToolbarBg"]           = "#FF1A2632",
+                    ["HeaderBg"]            = "#FF22303E",
+                    ["GridBg"]              = "#FF0F171F",
+                    ["GridRowBg"]           = "#FF121B24",
+                    ["GridAltRowBg"]        = "#FF16212C",
+                    ["BorderColor"]         = "#FF2E4256",
+                    ["InputBg"]             = "#FF16202A",
+                    ["SelectionBg"]         = "#FF2B5470",
+                    ["ButtonBg"]            = "#FF1E2C3A",
+                    ["ButtonBorder"]        = "#FF36506A",
+                    ["ButtonHover"]         = "#FF28394B",
+                    ["ButtonPressed"]       = "#FF4A93B8",
+                    ["AccentColor"]         = "#FF4FA6D2",
+                    ["TextPrimary"]         = "#FFE6F1F8",
+                    ["TextSecondary"]       = "#FFB4CBDA",
+                    ["TextMuted"]           = "#FF8AA4B8",
+                    ["TextDim"]             = "#FF4A6276",
+                    ["ScrollBg"]            = "#FF16202A",
+                    ["ScrollThumb"]         = "#FF4C667E",
+                    ["ScrollThumbHover"]    = "#FF66829C",
+                    ["GridLineColor"]       = "#FF1C2935",
+                    ["RowHoverBg"]          = "#FF1C2A38",
+                    ["SplitterBg"]          = "#FF1A2632",
+                    ["ProgressBg"]          = "#FF1E2C3A",
                 },
             };
     }

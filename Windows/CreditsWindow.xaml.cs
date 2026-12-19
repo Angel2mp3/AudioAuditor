@@ -15,7 +15,7 @@ namespace AudioQualityChecker
 {
     /// <summary>
     /// Read-only "Open-Source Credits &amp; Licenses" viewer reached from Settings → About.
-    /// Lists the third-party libraries the desktop app ships with (see <see cref="OpenSourceCredit"/>).
+    /// Lists bundled components and optional open-source tools used by the desktop app.
     /// </summary>
     public partial class CreditsWindow : Window
     {
@@ -62,8 +62,40 @@ namespace AudioQualityChecker
 
         private void BuildCards()
         {
+            AddCategory(OpenSourceCreditCategory.BundledComponent, "Bundled components");
+            AddCategory(OpenSourceCreditCategory.OptionalDetectorPack, "Optional AI detector pack");
+            AddCategory(OpenSourceCreditCategory.OptionalExternalTool, "Optional external tools");
+        }
+
+        private void AddCategory(OpenSourceCreditCategory category, string title)
+        {
+            bool hasEntries = false;
             foreach (var credit in Credits)
+            {
+                if (credit.Category != category)
+                    continue;
+
+                if (!hasEntries)
+                {
+                    CreditsList.Items.Add(BuildCategoryHeading(title));
+                    hasEntries = true;
+                }
                 CreditsList.Items.Add(BuildCard(credit));
+            }
+        }
+
+        private FrameworkElement BuildCategoryHeading(string title)
+        {
+            var heading = new TextBlock
+            {
+                Text = title,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                FontFamily = new FontFamily("Segoe UI"),
+                Margin = new Thickness(2, 8, 0, 8),
+            };
+            heading.SetResourceReference(TextBlock.ForegroundProperty, "AccentColor");
+            return heading;
         }
 
         private FrameworkElement BuildCard(OpenSourceCredit credit)

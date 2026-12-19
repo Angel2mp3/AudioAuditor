@@ -21,6 +21,7 @@ namespace AudioQualityChecker.Services;
 public sealed class RipLogCheckService
 {
     private static string? _cachedCambiaPath;
+    private static bool _cachedCambiaIsBundled;
     private static bool _searched;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -32,7 +33,11 @@ public sealed class RipLogCheckService
     /// <summary>Locates cambia: bundled beside the app first, then on PATH. Null if unavailable.</summary>
     public static string? FindCambia()
     {
-        if (_searched) return _cachedCambiaPath;
+        if (_searched)
+            return _cachedCambiaPath != null
+                   && (!_cachedCambiaIsBundled || NativeToolVerification.VerifyCambia(_cachedCambiaPath))
+                ? _cachedCambiaPath
+                : null;
         _searched = true;
 
         string exe = OperatingSystem.IsWindows() ? "cambia.exe" : "cambia";
@@ -46,14 +51,20 @@ public sealed class RipLogCheckService
 
         foreach (var candidate in candidates)
         {
-            if (File.Exists(candidate))
+            if (File.Exists(candidate) && NativeToolVerification.VerifyCambia(candidate))
             {
                 _cachedCambiaPath = candidate;
+                _cachedCambiaIsBundled = true;
                 return _cachedCambiaPath;
             }
         }
 
-        if (CanRun(exe)) _cachedCambiaPath = exe;
+        string? pathExecutable = ExternalToolPath.FindOnPath(exe);
+        if (pathExecutable != null && CanRun(pathExecutable))
+        {
+            _cachedCambiaPath = pathExecutable;
+            _cachedCambiaIsBundled = false;
+        }
         return _cachedCambiaPath;
     }
 
@@ -73,7 +84,8 @@ public sealed class RipLogCheckService
                 CreateNoWindow = true
             });
             if (process == null) return false;
-            process.WaitForExit(4000);
+            var stdout = process.StandardOutput.ReadToEndAsync(); var stderr = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(4000)) { try { process.Kill(entireProcessTree: true); } catch { } return false; }
             return true;
         }
         catch
@@ -103,8 +115,10 @@ public sealed class RipLogCheckService
     /// <summary>Runs cambia against a single log file and projects the result.</summary>
     public static async Task<RipLogResult> CheckLogAsync(string logPath, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         string? cambia = FindCambia();
         if (cambia == null) return RipLogResult.MissingBinary(logPath);
+        bool bundled = _cachedCambiaIsBundled && string.Equals(_cachedCambiaPath, cambia, StringComparison.Ordinal);
 
         if (string.IsNullOrWhiteSpace(logPath) || !File.Exists(logPath))
             return RipLogResult.Unsupported(logPath, "Log file not found.");
@@ -112,26 +126,8 @@ public sealed class RipLogCheckService
         string stdout;
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = cambia,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            psi.ArgumentList.Add("-p");
-            psi.ArgumentList.Add(logPath);
-
-            using var process = new Process { StartInfo = psi };
-            process.Start();
-            // Drain both pipes concurrently — leaving stderr unread risks its buffer filling up and
-            // blocking cambia forever on a log that produces a lot of diagnostics.
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
-            var stderrTask = process.StandardError.ReadToEndAsync(ct);
-            await Task.WhenAll(stdoutTask, stderrTask);
-            stdout = await stdoutTask;
-            await process.WaitForExitAsync(ct);
+            stdout = await ExternalMediaTool.RunAsync(cambia, ["-p", logPath],
+                TimeSpan.FromMinutes(2), ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -145,6 +141,8 @@ public sealed class RipLogCheckService
         // cambia prints nothing for logs it can't recognise/parse.
         if (string.IsNullOrWhiteSpace(stdout))
             return RipLogResult.Unsupported(logPath, "Unrecognised or unsupported log format.");
+        if (bundled && !NativeToolVerification.VerifyCambia(cambia))
+            return RipLogResult.Unsupported(logPath, "cambia changed while the log was being checked. Run the check again.");
 
         return Parse(stdout, logPath);
     }
@@ -152,6 +150,7 @@ public sealed class RipLogCheckService
     /// <summary>Finds the first parseable log in a folder and checks it. Null result if none.</summary>
     public static async Task<RipLogResult?> CheckFolderAsync(string dir, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         foreach (var log in FindLogsInFolder(dir))
         {
             var result = await CheckLogAsync(log, ct);
@@ -165,14 +164,19 @@ public sealed class RipLogCheckService
     /// Used by the scan auto-detect to stamp every file in a folder from a single cambia run.
     /// Returns an empty map when cambia is unavailable.
     /// </summary>
-    public static async Task<Dictionary<string, RipLogResult>> CheckFoldersAsync(
-        IEnumerable<string> folders, CancellationToken ct = default)
+    public static Task<Dictionary<string, RipLogResult>> CheckFoldersAsync(
+        IEnumerable<string> folders, CancellationToken ct = default) =>
+        CheckFoldersAsync(folders, ct, null);
+
+    internal static async Task<Dictionary<string, RipLogResult>> CheckFoldersAsync(
+        IEnumerable<string> folders, CancellationToken ct, StringComparer? pathComparer)
     {
-        var map = new Dictionary<string, RipLogResult>(StringComparer.OrdinalIgnoreCase);
+        var comparer = pathComparer ?? (OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var map = new Dictionary<string, RipLogResult>(comparer);
         if (FindCambia() == null) return map;
 
         foreach (var folder in folders.Where(f => !string.IsNullOrWhiteSpace(f))
-                                       .Distinct(StringComparer.OrdinalIgnoreCase))
+                                       .Distinct(comparer))
         {
             ct.ThrowIfCancellationRequested();
             var result = await CheckFolderAsync(folder, ct);

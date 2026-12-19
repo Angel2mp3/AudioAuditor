@@ -46,7 +46,7 @@ namespace AudioQualityChecker
             var selected = FileGrid.SelectedItems.OfType<AudioFileInfo>()
                                 .Where(f => f.Status != AudioStatus.Corrupt).ToList();
             if (selected.Count == 0) return;
-            if (selected.Count == 1) { SaveSpectrogramForFile(selected[0]); return; }
+            if (selected.Count == 1) { SaveSpectrogramForFile(selected[0]).Observe(nameof(SaveSpectrogramForFile)); return; }
 
             // Multiple files — pick a folder
             var dlg = new OpenFolderDialog { Title = "Select folder for spectrograms" };
@@ -58,18 +58,20 @@ namespace AudioQualityChecker
         {
             if (e.ClickCount == 2 && _currentSpectrogramFile != null)
             {
-                SaveSpectrogramForFile(_currentSpectrogramFile);
+                e.Handled = true;
+                ExpandSpectrogram_Click(sender, e);
             }
         }
 
-        private void SaveSpectrogramForFile(AudioFileInfo file)
+        private async Task SaveSpectrogramForFile(AudioFileInfo file)
         {
+            var token = SpectrogramExportToken;
             if (file.Status == AudioStatus.Corrupt) return;
 
             var dialog = new SaveFileDialog
             {
                 Title = "Save Spectrogram",
-                FileName = $"{IOPath.GetFileNameWithoutExtension(file.FileName)}_spectrogram.png",
+                FileName = $"{SpectrogramFileStem(file)}_spectrogram.png",
                 Filter = "PNG Image|*.png",
                 DefaultExt = ".png"
             };
@@ -80,53 +82,62 @@ namespace AudioQualityChecker
                 {
                     int exportWidth  = Math.Clamp((int)(file.DurationSeconds * 60.0), 800, 16000);
                     int exportHeight = 800;
-                    var bitmap = RenderSpectrogramWithLabels(file, exportWidth, exportHeight,
-                        highFidelity: ThemeManager.SpectrogramHiFiMode,
-                        magmaColormap: ThemeManager.SpectrogramMagmaColormap);
+                    string audioPath = CueVirtualTracks.AudioPath(file);
+                    var sources = SpectrogramSourcePaths().Append(audioPath).ToArray();
+                    ExportService.ValidateDestination(dialog.FileName, sources);
+                    bool linear = _spectrogramLinearScale, hiFi = ThemeManager.SpectrogramHiFiMode, end = _spectrogramEndZoom;
+                    var options = ThemeManager.SpectrogramViewOptions.ForFile(file) with { Parallelism = ThemeManager.MaxConcurrency };
+                    var channel = _spectrogramChannel;
+                    var raw = await Task.Run(() => SpectrogramGenerator.GenerateChecked(audioPath, options, exportWidth, exportHeight,
+                        linear, channel, end ? 10 : 0, hiFi, token), token);
+                    if (_mainWindowClosed) return;
+                    var bitmap = RenderSpectrogramWithLabels(file, exportWidth, exportHeight, raw);
                     if (bitmap != null)
                     {
-                        using var stream = new FileStream(dialog.FileName, FileMode.Create);
-                        var encoder = new PngBitmapEncoder();
-                        encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                        encoder.Save(stream);
-                        StatusText.Text = $"Spectrogram saved: {dialog.FileName}";
+                        await Task.Run(() => SpectrogramImageFile.Save(bitmap, dialog.FileName, sources, token), token);
+                        if (!_mainWindowClosed) StatusText.Text = $"Spectrogram saved: {dialog.FileName}";
                     }
                     else
                     {
                         ErrorDialog.Show("Save Failed", "Could not generate spectrogram for this file.", this);
                     }
                 }
+                catch (OperationCanceledException) { }
                 catch (Exception ex)
                 {
-                    ErrorDialog.Show("Save Error", $"Error saving spectrogram:\n{ex.Message}", this);
+                    if (ThemeManager.CrashLoggingEnabled) LocalCrashLogger.Write(ex, "Spectrogram save");
+                    if (!_mainWindowClosed) ErrorDialog.Show("Save Error", $"Error saving spectrogram:\n{ex.Message}", this);
                 }
             }
         }
 
         /// <summary>
-        /// Renders a spectrogram with Hz labels and title baked into the image.
+        /// Renders a spectrogram with its title, axes and level legend baked into the image.
         /// If preGenerated is provided, uses it instead of generating a new spectrogram.
         /// </summary>
         private BitmapSource? RenderSpectrogramWithLabels(AudioFileInfo file, int spectWidth, int spectHeight,
-            BitmapSource? preGenerated = null, bool highFidelity = false, bool magmaColormap = false)
+            BitmapSource? preGenerated = null)
         {
-            var rawBitmap = preGenerated ?? SpectrogramGenerator.Generate(file.FilePath, spectWidth, spectHeight,
-                _spectrogramLinearScale, _spectrogramChannel, _spectrogramEndZoom ? 10 : 0,
-                highFidelity, magmaColormap, default);
+            var rawBitmap = preGenerated ?? SpectrogramGenerator.GenerateChecked(CueVirtualTracks.AudioPath(file), ThemeManager.SpectrogramViewOptions.ForFile(file),
+                spectWidth, spectHeight, _spectrogramLinearScale, _spectrogramChannel, _spectrogramEndZoom ? 10 : 0,
+                ThemeManager.SpectrogramHiFiMode, default);
             if (rawBitmap == null) return null;
 
+            var metadata = SpectrogramGenerator.GetMetadata(rawBitmap);
+            if (metadata == null) return null;
             int leftMargin  = 70;   // Hz labels
-            int rightMargin = 30;   // dB scale strip
+            int rightMargin = 84;   // dB scale strip
             int topMargin   = 28;   // Title bar
-            int bottomMargin = 4;
+            int bottomMargin = 24;  // Time axis
 
-            int rawW = rawBitmap.PixelWidth;
+            int rawW = spectWidth;
             int rawH = rawBitmap.PixelHeight;
 
             int totalWidth  = leftMargin + rawW + rightMargin;
             int totalHeight = topMargin + rawH + bottomMargin;
 
             var dv = new DrawingVisual();
+            RenderOptions.SetBitmapScalingMode(dv, BitmapScalingMode.NearestNeighbor);
             using (var dc = dv.RenderOpen())
             {
                 // Background
@@ -139,111 +150,29 @@ namespace AudioQualityChecker
                 string bitrateInfo = file.ReportedBitrate > 0 ? $"  —  {file.ReportedBitrate} kbps" : "";
                 string realBrInfo  = file.ActualBitrate > 0 ? $" (Real: {file.ActualBitrate} kbps)" : "";
                 var titleText = new FormattedText(
-                    $"{file.FileName}  —  {file.SampleRate:N0} Hz / {file.BitsPerSampleDisplay}  —  {file.Duration}{bitrateInfo}{realBrInfo}  —  {file.Status}",
+                    $"{file.FileName}  —  {metadata.SampleRate:N0} Hz / {file.BitsPerSampleDisplay}  —  {file.Duration}{bitrateInfo}{realBrInfo}  —  {file.Status}",
                     System.Globalization.CultureInfo.InvariantCulture,
                     FlowDirection.LeftToRight,
                     new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal),
-                    11, Brushes.White, 96);
+                    11, Brushes.White, 1);
+                titleText.MaxTextWidth = Math.Max(1, rawW - 8);
+                titleText.MaxLineCount = 1;
+                titleText.Trimming = TextTrimming.CharacterEllipsis;
                 dc.DrawText(titleText, new System.Windows.Point(leftMargin + 4, 6));
-
-                // Hz labels (5 labels)
-                int nyquist = file.SampleRate / 2;
-
-                string topHz, upperMidHz, midHz, lowerMidHz, botHz;
-
-                if (_spectrogramLinearScale)
-                {
-                    topHz = $"{nyquist:N0} Hz";
-                    upperMidHz = $"{(int)(nyquist * 0.75):N0} Hz";
-                    midHz = $"{(int)(nyquist * 0.50):N0} Hz";
-                    lowerMidHz = $"{(int)(nyquist * 0.25):N0} Hz";
-                    botHz = "0 Hz";
-                }
-                else
-                {
-                    double logMinF = Math.Log10(20.0);
-                    double logMaxF = Math.Log10(nyquist);
-                    double logRangeF = logMaxF - logMinF;
-
-                    topHz = $"{nyquist:N0} Hz";
-                    upperMidHz = $"{(int)Math.Pow(10, logMinF + 0.75 * logRangeF):N0} Hz";
-                    midHz = $"{(int)Math.Pow(10, logMinF + 0.5 * logRangeF):N0} Hz";
-                    lowerMidHz = $"{(int)Math.Pow(10, logMinF + 0.25 * logRangeF):N0} Hz";
-                    botHz = "20 Hz";
-                }
 
                 var labelBrush = new SolidColorBrush(Color.FromRgb(180, 180, 180));
                 labelBrush.Freeze();
-                var labelTypeFace = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-
-                var ftTop = new FormattedText(topHz, System.Globalization.CultureInfo.InvariantCulture,
-                    FlowDirection.LeftToRight, labelTypeFace, 11, labelBrush, 96);
-                dc.DrawText(ftTop, new System.Windows.Point(leftMargin - ftTop.Width - 6, topMargin + 2));
-
-                var ftUpperMid = new FormattedText(upperMidHz, System.Globalization.CultureInfo.InvariantCulture,
-                    FlowDirection.LeftToRight, labelTypeFace, 11, labelBrush, 96);
-                dc.DrawText(ftUpperMid, new System.Windows.Point(leftMargin - ftUpperMid.Width - 6, topMargin + rawH * 0.25 - ftUpperMid.Height / 2));
-
-                var ftMid = new FormattedText(midHz, System.Globalization.CultureInfo.InvariantCulture,
-                    FlowDirection.LeftToRight, labelTypeFace, 11, labelBrush, 96);
-                dc.DrawText(ftMid, new System.Windows.Point(leftMargin - ftMid.Width - 6, topMargin + rawH / 2 - ftMid.Height / 2));
-
-                var ftLowerMid = new FormattedText(lowerMidHz, System.Globalization.CultureInfo.InvariantCulture,
-                    FlowDirection.LeftToRight, labelTypeFace, 11, labelBrush, 96);
-                dc.DrawText(ftLowerMid, new System.Windows.Point(leftMargin - ftLowerMid.Width - 6, topMargin + rawH * 0.75 - ftLowerMid.Height / 2));
-
-                var ftBot = new FormattedText(botHz, System.Globalization.CultureInfo.InvariantCulture,
-                    FlowDirection.LeftToRight, labelTypeFace, 11, labelBrush, 96);
-                dc.DrawText(ftBot, new System.Windows.Point(leftMargin - ftBot.Width - 6, topMargin + rawH - ftBot.Height - 2));
-
-                // dB scale on the right margin (gradient strip + 4 labels)
-                int dbStripX = leftMargin + rawW + 2;
-                int dbStripW = 8;
-                for (int row = 0; row < rawH; row++)
-                {
-                    double t = 1.0 - (double)row / (rawH - 1);
-                    byte v = (byte)(t * 255);
-                    var dbBrush = new SolidColorBrush(Color.FromRgb(v, v, v));
-                    dc.DrawRectangle(dbBrush, null,
-                        new System.Windows.Rect(dbStripX, topMargin + row, dbStripW, 1));
-                }
-                string[] dbLabels = { "0", "-40", "-80", "-120" };
-                double[] dbPositions = { 0.0, 0.33, 0.67, 1.0 };
-                var dbTypeFace = labelTypeFace;
-                for (int di = 0; di < dbLabels.Length; di++)
-                {
-                    double py = topMargin + dbPositions[di] * rawH;
-                    var ft = new FormattedText(dbLabels[di], System.Globalization.CultureInfo.InvariantCulture,
-                        FlowDirection.LeftToRight, dbTypeFace, 9, labelBrush, 96);
-                    dc.DrawText(ft, new System.Windows.Point(dbStripX + dbStripW + 1, py - ft.Height / 2));
-                }
-
-                // HiFi mode: draw reference lines at 16k, 19k, 20k Hz (lossy artifact markers)
-                if (highFidelity && !_spectrogramLinearScale)
-                {
-                    var refPen = new Pen(new SolidColorBrush(Color.FromArgb(120, 255, 255, 255)), 1);
-                    var refHz = new[] { 16000, 19000, 20000 };
-                    double logMinRef = Math.Log10(20.0);
-                    double logMaxRef = Math.Log10(nyquist);
-                    double logRangeRef = logMaxRef - logMinRef;
-                    foreach (int hz in refHz)
-                    {
-                        if (hz > nyquist) continue;
-                        double t = (Math.Log10(hz) - logMinRef) / logRangeRef;
-                        double py = topMargin + (1.0 - t) * rawH;
-                        dc.DrawLine(refPen,
-                            new System.Windows.Point(leftMargin, py),
-                            new System.Windows.Point(leftMargin + rawW, py));
-                        var ftRef = new FormattedText($"{hz / 1000}k",
-                            System.Globalization.CultureInfo.InvariantCulture,
-                            FlowDirection.LeftToRight, labelTypeFace, 9,
-                            new SolidColorBrush(Color.FromArgb(180, 255, 255, 255)), 96);
-                        // rawW, not spectWidth: the generator caps its column count to what the
-                        // audio can actually fill, so the bitmap is usually narrower than requested
-                        // and a label placed off spectWidth lands in the dB strip or off the edge.
-                        dc.DrawText(ftRef, new System.Windows.Point(leftMargin + rawW - ftRef.Width - 2, py - ftRef.Height - 1));
-                    }
-                }
+                var plot = new Rect(leftMargin, topMargin, rawW, rawH);
+                SpectrogramAxes.DrawFrequencyAxis(dc, metadata, new Rect(0, topMargin, leftMargin, rawH), labelBrush, 1);
+                SpectrogramAxes.DrawTimeAxis(dc, new Rect(leftMargin, topMargin + rawH, rawW, bottomMargin),
+                    metadata.TimeAt(0), metadata.TimeAt(1), labelBrush, 1);
+                SpectrogramAxes.DrawLegend(dc, metadata, new Rect(leftMargin + rawW + 2, topMargin, rightMargin - 2, rawH), labelBrush, 1);
+                var referenceText = SpectrogramAxes.Label(metadata.IsSilent ? "No signal" : "dBFS", 9, labelBrush, 1);
+                dc.DrawText(referenceText, new Point(leftMargin + rawW + 2, 6));
+                if (ThemeManager.SpectrogramViewMarkers)
+                    SpectrogramAxes.DrawMarkers(dc, metadata, plot, 1);
+                if (ThemeManager.SpectrogramViewCutoff)
+                    SpectrogramAxes.DrawCutoff(dc, metadata, plot, file.EffectiveFrequency, file.CutoffDropDb, 1);
             }
 
             var rtb = new RenderTargetBitmap(totalWidth, totalHeight, 96, 96, PixelFormats.Pbgra32);
@@ -256,8 +185,23 @@ namespace AudioQualityChecker
         //  Save All Spectrograms
         // ═══════════════════════════════════════════
 
+        internal static Task RunSpectrogramExportWorkers(int total, int maxConcurrency, CancellationToken token,
+            Func<int, CancellationToken, ValueTask> render)
+            => Parallel.ForEachAsync(Enumerable.Range(0, total), new ParallelOptions
+            {
+                MaxDegreeOfParallelism = Math.Max(1, maxConcurrency / 2),
+                CancellationToken = token
+            }, render);
+
         private async void SaveAllSpectrograms_Click(object sender, RoutedEventArgs e)
         {
+            var token = SpectrogramExportToken;
+            bool renderLinear = _spectrogramLinearScale, renderEnd = _spectrogramEndZoom,
+                renderHiFi = ThemeManager.SpectrogramHiFiMode;
+            var renderOptions = ThemeManager.SpectrogramViewOptions;
+            var renderChannel = _spectrogramChannel;
+            var sources = SpectrogramSourcePaths();
+
             try
             {
                 if (_files.Count == 0)
@@ -279,10 +223,6 @@ namespace AudioQualityChecker
                 int completed = 0;
                 int failed = 0;
 
-                // Throttle to half the configured concurrency (spectrograms are memory-heavy)
-                int maxParallel = Math.Max(1, ThemeManager.MaxConcurrency / 2);
-                using var spectSemaphore = new SemaphoreSlim(maxParallel);
-
                 // Resolved up front, single-threaded. The old inline `while (File.Exists(...))`
                 // loop only worked because the export accidentally ran one file at a time; two
                 // workers checking the same name concurrently would both see it free and one
@@ -296,78 +236,55 @@ namespace AudioQualityChecker
                 _analysisStartTime = DateTime.UtcNow;
                 StatusText.Text = $"Saving spectrograms 0 / {total}...";
 
-                // Was a `foreach` that awaited the whole body before starting the next file, so the
-                // semaphore never held more than one permit and the export ran strictly serially no
-                // matter what the concurrency setting said.
-                var exportTasks = filesToProcess.Select(async (file, index) =>
+                await RunSpectrogramExportWorkers(total, ThemeManager.MaxConcurrency, token, async (index, workerToken) =>
                 {
-                    await spectSemaphore.WaitAsync();
                     try
                     {
-                        // Wait if memory usage exceeds configured limit
-                        await ThemeManager.WaitForMemoryAsync();
+                        await ThemeManager.WaitForMemoryAsync(workerToken);
 
                         string savePath = outputPaths[index];
-                        var fileRef = file;
+                        var file = filesToProcess[index];
 
-                        // Generate spectrogram on background thread (CPU-heavy)
-                        var rawBitmap = await Task.Run(() =>
+                        BitmapSource? rawBitmap;
+                        ThreadPriority priority = Thread.CurrentThread.Priority;
+                        Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                        try
                         {
-                            Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-                            try
-                            {
-                                return SpectrogramGenerator.Generate(fileRef.FilePath, 1800, 600,
-                                    _spectrogramLinearScale, _spectrogramChannel,
-                                    _spectrogramEndZoom ? 10 : 0,
-                                    ThemeManager.SpectrogramHiFiMode,
-                                    ThemeManager.SpectrogramMagmaColormap,
-                                    default);
-                            }
-                            finally { Thread.CurrentThread.Priority = ThreadPriority.Normal; }
-                        });
+                            rawBitmap = SpectrogramGenerator.GenerateChecked(CueVirtualTracks.AudioPath(file), renderOptions.ForFile(file),
+                                1800, 600, renderLinear, renderChannel, renderEnd ? 10 : 0, renderHiFi, workerToken);
+                        }
+                        finally { Thread.CurrentThread.Priority = priority; }
 
                         if (rawBitmap != null)
                         {
-                            // Render with labels on the UI thread (DrawingVisual requires STA).
-                            // Explicit marshal rather than relying on the await above resuming on
-                            // the dispatcher — that only holds while this runs from a UI context.
+                            // DrawingVisual requires STA.
                             var bitmap = await Dispatcher.InvokeAsync(
-                                () => RenderSpectrogramWithLabels(fileRef, 1800, 600, rawBitmap,
-                                    ThemeManager.SpectrogramHiFiMode, ThemeManager.SpectrogramMagmaColormap));
+                                () => RenderSpectrogramWithLabels(file, 1800, 600, rawBitmap), DispatcherPriority.Normal, workerToken)
+                                .Task.ConfigureAwait(false);
                             if (bitmap != null)
-                            {
-                                // Save to disk on background thread
-                                await Task.Run(() =>
-                                {
-                                    using var stream = new FileStream(savePath, FileMode.Create);
-                                    var encoder = new PngBitmapEncoder();
-                                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                                    encoder.Save(stream);
-                                });
-                            }
+                                SpectrogramImageFile.Save(bitmap, savePath, sources, workerToken);
                             else Interlocked.Increment(ref failed);
                         }
                         else Interlocked.Increment(ref failed);
                     }
-                    catch
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
                     {
+                        if (ThemeManager.CrashLoggingEnabled) LocalCrashLogger.Write(ex, "Spectrogram export");
                         Interlocked.Increment(ref failed);
                     }
-                    finally
-                    {
-                        spectSemaphore.Release();
-                    }
-
-                    var c = Interlocked.Increment(ref completed);
+                    Interlocked.Increment(ref completed);
                     await Dispatcher.InvokeAsync(() =>
                     {
+                        if (token.IsCancellationRequested || _mainWindowClosed) return;
+                        int c = Volatile.Read(ref completed);
                         AnalysisProgress.Value = c;
                         StatusText.Text = $"Saving spectrograms {c} / {total}...";
                         UpdateAnalysisEta(c, total);
                     });
                 });
 
-                await Task.WhenAll(exportTasks);
+                if (token.IsCancellationRequested || _mainWindowClosed) return;
 
                 AnalysisProgressPanel.Visibility = Visibility.Collapsed;
                 AnalysisEtaText.Text = "";
@@ -376,10 +293,13 @@ namespace AudioQualityChecker
                     : $"Saved {completed} spectrograms to {folder}";
                 StatusText.Text = msg;
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[SaveAllSpectrograms_Click] {ex}");
-                StatusText.Text = "Save failed.";
+                if (ThemeManager.CrashLoggingEnabled) LocalCrashLogger.Write(ex, "Spectrogram export");
+                if (_mainWindowClosed) return;
+                StatusText.Text = "Save failed: " + ex.Message;
                 AnalysisProgressPanel.Visibility = Visibility.Collapsed;
             }
         }
@@ -387,8 +307,7 @@ namespace AudioQualityChecker
         /// <summary>Public bridge used by SpectrogramViewWindow to render with labels.</summary>
         public BitmapSource? RenderSpectrogramForViewer(AudioFileInfo file, int w, int h,
             BitmapSource? preGenerated = null)
-            => RenderSpectrogramWithLabels(file, w, h, preGenerated,
-                ThemeManager.SpectrogramHiFiMode, ThemeManager.SpectrogramMagmaColormap);
+            => RenderSpectrogramWithLabels(file, w, h, preGenerated);
 
         public void ClearSpectrogramCache()
         {
@@ -405,7 +324,13 @@ namespace AudioQualityChecker
         private void ViewSpectrogram_Click(object sender, RoutedEventArgs e)
         {
             if (FileGrid.SelectedItem is AudioFileInfo file && file.Status != AudioStatus.Corrupt)
-                new SpectrogramViewWindow(file, this) { Owner = this }.Show();
+                SpectrogramViewWindow.ShowFor(file, this);
+        }
+
+        private void ExpandSpectrogram_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentSpectrogramFile is { Status: not AudioStatus.Corrupt } file)
+                SpectrogramViewWindow.ShowFor(file, this, _spectrogramChannel, _spectrogramLinearScale, _spectrogramEndZoom);
         }
 
         // ═══════════════════════════════════════════
@@ -425,7 +350,7 @@ namespace AudioQualityChecker
 
             foreach (var file in files)
             {
-                string stem = IOPath.GetFileNameWithoutExtension(file.FileName);
+                string stem = SpectrogramFileStem(file);
                 string candidate = IOPath.Combine(folder, $"{stem}_spectrogram.png");
                 int n = 1;
                 while (claimed.Contains(candidate) || File.Exists(candidate))
@@ -440,6 +365,13 @@ namespace AudioQualityChecker
 
         private async Task SaveSpectrogramsToFolderAsync(List<AudioFileInfo> files, string folder)
         {
+            var token = SpectrogramExportToken;
+            bool renderLinear = _spectrogramLinearScale, renderEnd = _spectrogramEndZoom,
+                renderHiFi = ThemeManager.SpectrogramHiFiMode;
+            var renderOptions = ThemeManager.SpectrogramViewOptions;
+            var renderChannel = _spectrogramChannel;
+            var sources = SpectrogramSourcePaths();
+
             int total = files.Count;
             int completed = 0;
             int failed = 0;
@@ -459,48 +391,46 @@ namespace AudioQualityChecker
 
             var tasks = files.Select(async (file, index) =>
             {
-                await sem.WaitAsync();
+                await sem.WaitAsync(token);
                 try
                 {
-                    await ThemeManager.WaitForMemoryAsync();
+                    await ThemeManager.WaitForMemoryAsync(token);
                     int exportWidth  = Math.Clamp((int)(file.DurationSeconds * 60.0), 800, 16000);
                     int exportHeight = 800;
                     string outPath = outputPaths[index];
 
-                    var raw = await Task.Run(() => SpectrogramGenerator.Generate(
-                        file.FilePath, exportWidth, exportHeight,
-                        _spectrogramLinearScale, _spectrogramChannel,
-                        _spectrogramEndZoom ? 10 : 0,
-                        ThemeManager.SpectrogramHiFiMode, ThemeManager.SpectrogramMagmaColormap, default));
+                    var raw = await Task.Run(() => SpectrogramGenerator.GenerateChecked(
+                        CueVirtualTracks.AudioPath(file), renderOptions.ForFile(file), exportWidth, exportHeight,
+                        renderLinear, renderChannel,
+                        renderEnd ? 10 : 0,
+                        renderHiFi, token), token);
 
                     if (raw != null)
                     {
                         // DrawingVisual requires STA — marshal explicitly rather than assuming the
                         // await above resumed on the dispatcher.
                         var bitmap = await Dispatcher.InvokeAsync(() =>
-                            RenderSpectrogramWithLabels(file, exportWidth, exportHeight, raw,
-                                ThemeManager.SpectrogramHiFiMode, ThemeManager.SpectrogramMagmaColormap));
+                            RenderSpectrogramWithLabels(file, exportWidth, exportHeight, raw));
                         if (bitmap != null)
                         {
                             string save = outPath;
                             await Task.Run(() =>
                             {
-                                using var stream = new FileStream(save, FileMode.Create);
-                                var enc = new PngBitmapEncoder();
-                                enc.Frames.Add(BitmapFrame.Create(bitmap));
-                                enc.Save(stream);
+                                SpectrogramImageFile.Save(bitmap, save, sources, token);
                             });
                         }
                         else Interlocked.Increment(ref failed);
                     }
                     else Interlocked.Increment(ref failed);
                 }
-                catch { Interlocked.Increment(ref failed); }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex) { Interlocked.Increment(ref failed); if (ThemeManager.CrashLoggingEnabled) LocalCrashLogger.Write(ex, "Spectrogram export"); }
                 finally { sem.Release(); }
 
                 int c = Interlocked.Increment(ref completed);
                 await Dispatcher.InvokeAsync(() =>
                 {
+                    if (token.IsCancellationRequested || _mainWindowClosed) return;
                     AnalysisProgress.Value = c;
                     StatusText.Text = $"Saving spectrograms {c} / {total}...";
                     UpdateAnalysisEta(c, total);
@@ -508,6 +438,7 @@ namespace AudioQualityChecker
             });
 
             await Task.WhenAll(tasks);
+            if (token.IsCancellationRequested || _mainWindowClosed) return;
             AnalysisProgressPanel.Visibility = Visibility.Collapsed;
             AnalysisEtaText.Text = "";
             StatusText.Text = failed > 0

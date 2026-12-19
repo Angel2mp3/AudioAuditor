@@ -1,6 +1,8 @@
 ﻿<Window x:Class="AudioQualityChecker.SpectrogramViewWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:AudioQualityChecker"
+        xmlns:services="clr-namespace:AudioQualityChecker.Services"
         Title="Spectrogram View"
         Height="650" Width="1000"
         MinHeight="400" MinWidth="600"
@@ -78,6 +80,163 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style TargetType="ComboBox">
+            <Setter Property="Background" Value="{DynamicResource InputBg}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource ButtonBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton"
+                                          Background="{TemplateBinding Background}"
+                                          BorderBrush="{TemplateBinding BorderBrush}"
+                                          BorderThickness="{TemplateBinding BorderThickness}"
+                                          Focusable="False"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                          ClickMode="Press">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="toggleBorder"
+                                                Background="{TemplateBinding Background}"
+                                                BorderBrush="{TemplateBinding BorderBrush}"
+                                                BorderThickness="{TemplateBinding BorderThickness}"
+                                                CornerRadius="3" Padding="6,4">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="16"/>
+                                                </Grid.ColumnDefinitions>
+                                                <ContentPresenter Grid.Column="0"/>
+                                                <TextBlock Grid.Column="1" Text="&#xE70D;"
+                                                           FontFamily="Segoe MDL2 Assets" FontSize="9"
+                                                           Foreground="{DynamicResource TextMuted}"
+                                                           VerticalAlignment="Center"
+                                                           HorizontalAlignment="Center"/>
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="toggleBorder" Property="Background"
+                                                        Value="{DynamicResource ButtonHover}"/>
+                                                <Setter TargetName="toggleBorder" Property="BorderBrush"
+                                                        Value="{DynamicResource AccentColor}"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="ContentSite"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              HorizontalAlignment="Left" VerticalAlignment="Center"
+                                              Margin="8,4,24,4" IsHitTestVisible="False"/>
+                            <Popup services:DropdownDismissal.ToggleOnAnchorClick="True" x:Name="Popup" Placement="Bottom"
+                                   IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   AllowsTransparency="True" Focusable="False"
+                                   PopupAnimation="Slide">
+                                <Grid x:Name="DropDown"
+                                      MinWidth="{TemplateBinding ActualWidth}"
+                                      MaxHeight="300">
+                                    <Border x:Name="DropDownBorder"
+                                            Background="{DynamicResource GlassFloatingBg}"
+                                            BorderBrush="{DynamicResource GlassBorderBrush}"
+                                            BorderThickness="1" CornerRadius="3"
+                                            Margin="0,1,0,0" Padding="2">
+                                        <ScrollViewer SnapsToDevicePixels="True">
+                                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                        </ScrollViewer>
+                                    </Border>
+                                </Grid>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ComboBoxItem">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                Padding="{TemplateBinding Padding}" CornerRadius="3" Margin="1">
+                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{DynamicResource RowHoverBg}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{DynamicResource SelectionBg}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SpectRangeSlider" TargetType="Slider">
+            <Setter Property="IsMoveToPointEnabled" Value="True"/>
+            <Setter Property="Width" Value="110"/>
+            <Setter Property="SmallChange" Value="1"/>
+            <Setter Property="LargeChange" Value="10"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid Background="Transparent">
+                            <Border Height="4" VerticalAlignment="Center"
+                                    Background="{DynamicResource ScrollBg}" CornerRadius="2"/>
+                            <Track x:Name="PART_Track">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="Slider.DecreaseLarge" IsTabStop="False"
+                                                  Focusable="False" OverridesDefaultStyle="True">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="4" VerticalAlignment="Center"
+                                                        Background="{DynamicResource AccentColor}"
+                                                        CornerRadius="2"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="Slider.IncreaseLarge" IsTabStop="False"
+                                                  Focusable="False" OverridesDefaultStyle="True">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Background="Transparent"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb OverridesDefaultStyle="True" Cursor="Hand">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Ellipse Width="12" Height="12"
+                                                         Fill="{DynamicResource AccentColor}"
+                                                         Stroke="{DynamicResource ButtonBorder}"
+                                                         StrokeThickness="1"/>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Border CornerRadius="10" Background="{DynamicResource GlassOverlayBg}"
@@ -95,12 +254,19 @@
                 <Grid>
                     <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}"
                                FontWeight="SemiBold" FontSize="14"
-                               FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center" Margin="16,0,0,0"
+                               FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center" Margin="16,0,84,0"
+                               TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource TextPrimary}"/>
-                    <Button Content="✕" HorizontalAlignment="Right" VerticalAlignment="Center"
-                            Margin="0,0,8,0" Click="Close_Click" Cursor="Hand"
-                            Background="Transparent" BorderBrush="Transparent"
-                            Foreground="{DynamicResource TextMuted}" FontSize="16" Padding="8,2"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0">
+                        <Button x:Name="BtnMaximize" Content="&#xE922;" Click="Maximize_Click" Cursor="Hand"
+                                ToolTip="Fill the screen"
+                                Background="Transparent" BorderBrush="Transparent"
+                                FontFamily="Segoe MDL2 Assets"
+                                Foreground="{DynamicResource TextMuted}" FontSize="12" Padding="8,4"/>
+                        <Button Content="✕" Click="Close_Click" Cursor="Hand"
+                                Background="Transparent" BorderBrush="Transparent"
+                                Foreground="{DynamicResource TextMuted}" FontSize="16" Padding="8,2"/>
+                    </StackPanel>
                 </Grid>
             </Border>
 
@@ -109,45 +275,101 @@
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
                     <TextBlock x:Name="LoadingText" Text="Generating spectrogram..."
                                Foreground="{DynamicResource TextSecondary}" FontSize="16" FontFamily="{DynamicResource AppFontFamily}"
-                               HorizontalAlignment="Center" Margin="0,0,0,12"/>
-                    <ProgressBar IsIndeterminate="True" Width="240" Height="6"
+                               HorizontalAlignment="Center" Margin="0,0,0,12" TextWrapping="Wrap" TextAlignment="Center"/>
+                    <ProgressBar x:Name="LoadingProgress" IsIndeterminate="True" Maximum="1" Width="240" Height="6"
                                  Background="{DynamicResource ScrollBg}" Foreground="{DynamicResource AccentColor}"/>
                 </StackPanel>
             </Grid>
 
-            <!-- Scrollable spectrogram image -->
-            <ScrollViewer Grid.Row="1" x:Name="SpectViewer"
-                          HorizontalScrollBarVisibility="Auto"
-                          VerticalScrollBarVisibility="Auto"
-                          Background="{DynamicResource InputBg}"
-                          Visibility="Collapsed">
-                <Image x:Name="SpectImage" Stretch="None"
-                       HorizontalAlignment="Left" VerticalAlignment="Top"/>
-            </ScrollViewer>
+            <!-- Plot with fixed axes -->
+            <Grid x:Name="PlotHost" Grid.Row="1" Background="{DynamicResource InputBg}" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="66"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="56"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="24"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <local:SpectrogramSurface x:Name="FrequencyAxis" Grid.Row="0" Grid.Column="0"/>
+                <Grid x:Name="Plot" Grid.Row="0" Grid.Column="1" Background="Black" ClipToBounds="True" Cursor="Cross"
+                      SizeChanged="Plot_SizeChanged" MouseMove="Plot_MouseMove" MouseLeave="Plot_MouseLeave"
+                      MouseLeftButtonDown="Plot_MouseLeftButtonDown" PreviewMouseWheel="Plot_PreviewMouseWheel">
+                    <Canvas>
+                        <Image x:Name="SpectImage" Stretch="Fill"/>
+                    </Canvas>
+                    <local:SpectrogramSurface x:Name="PlotOverlay" IsHitTestVisible="False"/>
+                </Grid>
+                <local:SpectrogramSurface x:Name="LevelLegend" Grid.Row="0" Grid.Column="2"/>
+                <local:SpectrogramSurface x:Name="TimeAxis" Grid.Row="1" Grid.Column="1"/>
+                <ScrollBar x:Name="PanBar" Grid.Row="2" Grid.Column="1" Orientation="Horizontal"
+                           Visibility="Collapsed" Minimum="0" Scroll="PanBar_Scroll"/>
+            </Grid>
 
             <!-- Bottom toolbar -->
             <Border Grid.Row="2" Background="{DynamicResource GlassToolbarBg}" Padding="10,6"
                     CornerRadius="0,0,10,10">
-                <DockPanel>
-                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                <StackPanel>
+                    <WrapPanel>
                         <Button x:Name="BtnSave" Content="Save as PNG..."
-                                Click="Save_Click" Margin="0,0,8,0"
+                                Click="Save_Click" Margin="0,0,8,4"
                                 Style="{StaticResource SpectToolbarButton}"/>
-
-                        <ToggleButton x:Name="BtnChannel" Content="Mono" Click="Channel_Click"
-                                      Margin="0,0,4,0" Style="{StaticResource SpectToolbarToggle}"/>
-
-                        <ToggleButton x:Name="BtnScale" Content="Log" Click="Scale_Click"
-                                      Margin="0,0,4,0" Style="{StaticResource SpectToolbarToggle}"/>
-
-                        <ToggleButton x:Name="BtnZoom" Content="Full" Click="Zoom_Click"
-                                      Margin="0,0,8,0" Style="{StaticResource SpectToolbarToggle}"/>
-                    </StackPanel>
-
+                        <Button x:Name="BtnFit" Content="Fit" Click="Fit_Click" Margin="0,0,4,4"
+                                ToolTip="Show the whole recording. Ctrl+wheel zooms, the wheel pans."
+                                Style="{StaticResource SpectToolbarButton}"/>
+                        <Button x:Name="BtnActualSize" Content="100%" Click="ActualSize_Click" Margin="0,0,8,4"
+                                ToolTip="One image pixel per screen pixel across time"
+                                Style="{StaticResource SpectToolbarButton}"/>
+                        <ComboBox x:Name="ChannelCombo" Width="82" Margin="0,0,4,4" ToolTip="Channel"
+                                  SelectionChanged="ChannelCombo_Changed"/>
+                        <ToggleButton x:Name="BtnScale" Content="Log" Checked="Scale_Toggled" Unchecked="Scale_Toggled"
+                                      Margin="0,0,4,4" Style="{StaticResource SpectToolbarToggle}"/>
+                        <ToggleButton x:Name="BtnZoom" Content="Full" Checked="Zoom_Toggled" Unchecked="Zoom_Toggled"
+                                      ToolTip="Whole recording, or only its last 10 seconds"
+                                      Margin="0,0,4,4" Style="{StaticResource SpectToolbarToggle}"/>
+                        <ToggleButton x:Name="BtnHiFi" Content="HiFi" Checked="HiFi_Toggled" Unchecked="HiFi_Toggled"
+                                      ToolTip="16384-point FFT: sharper frequency detail, slower to render"
+                                      Margin="0,0,8,4" Style="{StaticResource SpectToolbarToggle}"/>
+                        <ComboBox x:Name="ColormapCombo" Width="96" Margin="0,0,4,4" ToolTip="Colors"
+                                  SelectionChanged="ColormapCombo_Changed"/>
+                        <ComboBox x:Name="WindowCombo" Width="128" Margin="0,0,4,4"
+                                  ToolTip="Analysis window. Kaiser keeps the area above a lossy cutoff the cleanest. Hann gives the narrowest tones."
+                                  SelectionChanged="WindowCombo_Changed"/>
+                        <ToggleButton x:Name="BtnMarkers" Content="16/19/20k" Checked="Markers_Toggled" Unchecked="Markers_Toggled"
+                                      ToolTip="Lines at common lossy encoder cutoffs"
+                                      Margin="0,0,4,4" Style="{StaticResource SpectToolbarToggle}"/>
+                        <ToggleButton x:Name="BtnCutoff" Content="Cutoff" Checked="Cutoff_Toggled" Unchecked="Cutoff_Toggled"
+                                      ToolTip="Line at the frequency the scan measured for this file"
+                                      Margin="0,0,0,4" Style="{StaticResource SpectToolbarToggle}"/>
+                    </WrapPanel>
+                    <WrapPanel>
+                        <TextBlock Text="Floor" Foreground="{DynamicResource TextSecondary}" FontSize="12" VerticalAlignment="Center"
+                                   FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,6,4"/>
+                        <Slider x:Name="FloorSlider" Style="{StaticResource SpectRangeSlider}" Minimum="-200" Maximum="-10"
+                                ToolTip="Levels at or below this are the darkest color"
+                                ValueChanged="Range_ValueChanged" Margin="0,0,6,4"/>
+                        <TextBlock x:Name="FloorText" Width="58" Foreground="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center"
+                                   FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,8,4"/>
+                        <TextBlock Text="Ceiling" Foreground="{DynamicResource TextSecondary}" FontSize="12" VerticalAlignment="Center"
+                                   FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,6,4"/>
+                        <Slider x:Name="CeilingSlider" Style="{StaticResource SpectRangeSlider}" Minimum="-190" Maximum="0"
+                                ToolTip="Levels at or above this are the brightest color"
+                                ValueChanged="Range_ValueChanged" Margin="0,0,6,4"/>
+                        <TextBlock x:Name="CeilingText" Width="58" Foreground="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center"
+                                   FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,8,4"/>
+                        <Button x:Name="BtnAutoRange" Content="Auto" Click="AutoRange_Click" Margin="0,0,4,4"
+                                ToolTip="Fit the range to this recording's loudest level"
+                                Style="{StaticResource SpectToolbarButton}"/>
+                        <Button x:Name="BtnResetRange" Content="Reset" Click="ResetRange_Click" Margin="0,0,0,4"
+                                ToolTip="Back to -130 to 0 dBFS"
+                                Style="{StaticResource SpectToolbarButton}"/>
+                    </WrapPanel>
                     <TextBlock x:Name="StatusLabel" Text="" Foreground="{DynamicResource TextMuted}"
-                               FontFamily="{DynamicResource AppFontFamily}" FontSize="11" VerticalAlignment="Center"
-                               DockPanel.Dock="Left" Margin="4,0,0,0"/>
-                </DockPanel>
+                               FontFamily="{DynamicResource AppFontFamily}" FontSize="11"
+                               TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
             </Border>
         </Grid>
     </Border>

@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Controls;
+using System.Windows.Media;
 
 namespace AudioQualityChecker
 {
@@ -11,6 +13,19 @@ namespace AudioQualityChecker
     /// </summary>
     public static class WindowExtensions
     {
+        internal static double MenuHeight(Visual target)
+        {
+            var point = target.PointToScreen(new Point());
+            var area = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)point.X, (int)point.Y)).WorkingArea;
+            var transform = PresentationSource.FromVisual(target)?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+            return Math.Max(80, transform.Transform(new Vector(0, area.Height)).Y - 16);
+        }
+
+        internal static void ConstrainToWorkArea(this ContextMenu menu)
+        {
+            if (menu.PlacementTarget is Visual target) menu.MaxHeight = MenuHeight(target);
+        }
+
         /// <summary>
         /// Starts a title-bar drag without risking the classic WPF crash.
         ///
@@ -28,6 +43,42 @@ namespace AudioQualityChecker
             if (Mouse.LeftButton != MouseButtonState.Pressed) return;
             try { window.DragMove(); }
             catch (InvalidOperationException) { /* button released mid-call — nothing to drag */ }
+        }
+
+        /// <summary>
+        /// Lets the user drag the edges and corners of a borderless window. WindowStyle="None" with
+        /// AllowsTransparency has no native resize border, so this answers WM_NCHITTEST instead.
+        /// Call from the constructor, before the window has a handle.
+        /// </summary>
+        internal static void EnableEdgeResize(this Window window, double border = 6)
+        {
+            const int WM_NCHITTEST = 0x0084;
+            const int HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14,
+                HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
+
+            IntPtr Hook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+            {
+                if (msg != WM_NCHITTEST) return IntPtr.Zero;
+                long packed = lParam.ToInt64();
+                // Both words are signed: monitors left of or above the primary have negative coordinates.
+                var point = window.PointFromScreen(new Point((short)(packed & 0xFFFF), (short)((packed >> 16) & 0xFFFF)));
+                bool left = point.X <= border, right = point.X >= window.ActualWidth - border;
+                bool top = point.Y <= border, bottom = point.Y >= window.ActualHeight - border;
+                int hit = top && left ? HTTOPLEFT
+                    : top && right ? HTTOPRIGHT
+                    : bottom && left ? HTBOTTOMLEFT
+                    : bottom && right ? HTBOTTOMRIGHT
+                    : left ? HTLEFT
+                    : right ? HTRIGHT
+                    : top ? HTTOP
+                    : bottom ? HTBOTTOM
+                    : 0;
+                if (hit == 0) return IntPtr.Zero;
+                handled = true;
+                return new IntPtr(hit);
+            }
+
+            window.SourceInitialized += (_, _) => (PresentationSource.FromVisual(window) as System.Windows.Interop.HwndSource)?.AddHook(Hook);
         }
 
         /// <summary>
@@ -53,12 +104,18 @@ namespace AudioQualityChecker
                 // Resume on the UI context only when a handler needs to touch UI state.
                 await task.ConfigureAwait(continueOnCapturedContext: onError != null);
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 Debug.WriteLine($"{operation} failed: {ex}");
+                if (Services.ThemeManager.CrashLoggingEnabled) Services.LocalCrashLogger.Write(ex, operation);
                 if (onError == null) return;
                 try { onError(ex); }
-                catch (Exception inner) { Debug.WriteLine($"{operation} error handler failed: {inner}"); }
+                catch (Exception inner)
+                {
+                    Debug.WriteLine($"{operation} error handler failed: {inner}");
+                    if (Services.ThemeManager.CrashLoggingEnabled) Services.LocalCrashLogger.Write(inner, operation + " error handler");
+                }
             }
         }
     }

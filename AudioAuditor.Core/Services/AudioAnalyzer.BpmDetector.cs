@@ -12,13 +12,119 @@ using TagLib;
 namespace AudioQualityChecker.Services
 {
     public static partial class AudioAnalyzer
-    {        /// <summary>
-        /// Detects BPM using multi-band onset detection + autocorrelation with
-        /// harmonic/subharmonic disambiguation. Analyzes up to 60 seconds of audio,
-        /// skipping the first 10 seconds to avoid sparse intros.
-        /// </summary>
-        private static int DetectBpm(string filePath)
+    {
+        /// <summary>Computes the original multi-band onset flux with two rotating spectra.</summary>
+        internal static double[] ComputeBpmSpectralFlux(float[] mono, int sampleRate, CancellationToken ct = default)
+            => ComputeBpmSpectralFluxAtHop(mono, sampleRate, 512, ct);
+
+        internal static double[] ComputeBpmSpectralFluxAtHop(float[] mono, int sampleRate, int hopSize, CancellationToken ct = default)
+            => ComputeBpmSpectralFluxAtHop(mono.AsSpan(), sampleRate, hopSize, ct);
+
+        internal static double[] ComputeBpmSpectralFluxAtHop(ReadOnlySpan<float> mono, int sampleRate, int hopSize, CancellationToken ct = default)
         {
+            ct.ThrowIfCancellationRequested();
+            if (DspBackend.Value is { } backend)
+            {
+                try
+                {
+                    if (backend.TryBpmFlux(mono, sampleRate, hopSize, ct) is { } accelerated) return accelerated;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { /* The unchanged input remains available for the CPU retry. */ }
+            }
+            const int fftLen = 1024, specLen = fftLen / 2;
+            int numFrames = (mono.Length - fftLen) / hopSize;
+            if (numFrames < 2) return Array.Empty<double>();
+            // Define frequency bands (bin indices): sub-bass/kick, bass, low-mid, mid
+            int BinForFreq(double freq) => (int)Math.Round(freq * fftLen / sampleRate);
+            int bandKickLo = BinForFreq(30), bandKickHi = BinForFreq(200);
+            int bandBassLo = BinForFreq(200), bandBassHi = BinForFreq(500);
+            int bandMidLo = BinForFreq(500), bandMidHi = BinForFreq(4000);
+            int bandHiLo = BinForFreq(4000), bandHiHi = Math.Min(BinForFreq(12000), specLen - 1);
+
+            // Hanning window
+            double[] window = BpmHann;
+
+            double[] onset = new double[numFrames - 1];
+            double[] real = new double[fftLen];
+            double[] imag = new double[fftLen];
+            double[] previous = new double[specLen];
+            double[] current = new double[specLen];
+            for (int f = 0; f < numFrames; f++)
+            {
+                if ((f & 31) == 0) ct.ThrowIfCancellationRequested();
+                int start = f * hopSize;
+                Array.Clear(imag);
+                for (int i = 0; i < fftLen; i++) real[i] = mono[start + i] * window[i];
+                BpmFft(real, imag);
+                BpmMagnitudes(real, imag, current);
+                if (f > 0)
+                {
+                    double fluxKick = 0, fluxBass = 0, fluxMid = 0, fluxHi = 0;
+                    for (int b = bandKickLo; b <= bandKickHi && b < specLen; b++)
+                        fluxKick += Math.Max(0, current[b] - previous[b]);
+                    for (int b = bandBassLo; b <= bandBassHi && b < specLen; b++)
+                        fluxBass += Math.Max(0, current[b] - previous[b]);
+                    for (int b = bandMidLo; b <= bandMidHi && b < specLen; b++)
+                        fluxMid += Math.Max(0, current[b] - previous[b]);
+                    for (int b = bandHiLo; b <= bandHiHi && b < specLen; b++)
+                        fluxHi += Math.Max(0, current[b] - previous[b]);
+                    onset[f - 1] = fluxKick * 3.0 + fluxBass * 2.0 + fluxMid * 1.0 + fluxHi * 0.5;
+                }
+                (previous, current) = (current, previous);
+            }
+
+            return onset;
+        }
+
+        // Converter-backed decoders keep their original single-read behavior.
+        internal static float[] ReadBpmMono(ISampleProvider samples, int maxFrames, bool chunked, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            int channels = samples.WaveFormat.Channels;
+            if (!chunked)
+            {
+                var raw = new float[maxFrames * channels];
+                int read = samples.Read(raw, 0, raw.Length);
+                ct.ThrowIfCancellationRequested();
+                var result = new float[read / channels];
+                for (int i = 0; i < result.Length; i++)
+                {
+                    float sum = 0;
+                    for (int ch = 0; ch < channels; ch++) sum += raw[i * channels + ch];
+                    result[i] = sum / channels;
+                }
+                return result;
+            }
+
+            var mono = new float[maxFrames];
+            var buffer = new float[4096 * channels];
+            int frames = 0;
+            while (frames < maxFrames)
+            {
+                ct.ThrowIfCancellationRequested();
+                int requested = Math.Min(4096, maxFrames - frames) * channels;
+                int read = samples.Read(buffer, 0, requested);
+                ct.ThrowIfCancellationRequested();
+                int count = read / channels;
+                for (int i = 0; i < count; i++)
+                {
+                    float sum = 0;
+                    for (int ch = 0; ch < channels; ch++) sum += buffer[i * channels + ch];
+                    mono[frames + i] = sum / channels;
+                }
+                frames += count;
+                // AudioFileReader fills the request unless it reaches the end of the stream.
+                if (read < requested) break;
+            }
+            if (frames != mono.Length) Array.Resize(ref mono, frames);
+            return mono;
+        }
+
+        /// <summary>Detects BPM from up to 60 seconds, skipping the first 10 seconds.</summary>
+        private static int DetectBpm(string filePath, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
             ISampleProvider? sampleReader = null;
             IDisposable? readerDisposable = null;
 
@@ -46,7 +152,7 @@ namespace AudioQualityChecker.Services
                     channels = sc.WaveFormat.Channels;
 #else
                     // On cross-platform, re-try via the full OpenAudioFile chain
-                    var (reader, samples, fmt) = OpenAudioFile(filePath);
+                    var (reader, samples, fmt) = OpenAudioFile(filePath, ct);
                     sampleReader = samples;
                     readerDisposable = reader;
                     sampleRate = fmt.SampleRate;
@@ -69,6 +175,7 @@ namespace AudioQualityChecker.Services
                     int toSkip = skipSamples;
                     while (toSkip > 0)
                     {
+                        ct.ThrowIfCancellationRequested();
                         int chunk = Math.Min(toSkip, skipBuf.Length);
                         int got = sampleReader.Read(skipBuf, 0, chunk);
                         if (got <= 0) break;
@@ -76,25 +183,13 @@ namespace AudioQualityChecker.Services
                     }
                 }
 
-                int monoSamples = sampleRate * 60;
-                int rawToRead = monoSamples * channels;
-                float[] rawBuf = new float[rawToRead];
-                int rawRead = sampleReader.Read(rawBuf, 0, rawToRead);
+                float[] mono = ReadBpmMono(sampleReader, sampleRate * 60,
+                    readerDisposable is AudioFileReader && channels > 1, ct);
                 readerDisposable.Dispose();
                 readerDisposable = null;
 
-                if (rawRead < sampleRate * channels * 4) return 0; // need >= 4s
-
-                // Convert to mono
-                int monoCount = rawRead / channels;
-                float[] mono = new float[monoCount];
-                for (int i = 0; i < monoCount; i++)
-                {
-                    float sum = 0;
-                    for (int ch = 0; ch < channels; ch++)
-                        sum += rawBuf[i * channels + ch];
-                    mono[i] = sum / channels;
-                }
+                int monoCount = mono.Length;
+                if (monoCount < sampleRate * 4) return 0; // need >= 4s
 
                 // ── Multi-band spectral flux onset detection ──
                 // Use short FFT frames for time resolution
@@ -106,56 +201,7 @@ namespace AudioQualityChecker.Services
                 int specLen = fftLen / 2;
                 double hopDuration = (double)hopSize / sampleRate;
 
-                // Define frequency bands (bin indices): sub-bass/kick, bass, low-mid, mid
-                int BinForFreq(double freq) => (int)Math.Round(freq * fftLen / sampleRate);
-                int bandKickLo = BinForFreq(30), bandKickHi = BinForFreq(200);
-                int bandBassLo = BinForFreq(200), bandBassHi = BinForFreq(500);
-                int bandMidLo = BinForFreq(500), bandMidHi = BinForFreq(4000);
-                int bandHiLo = BinForFreq(4000), bandHiHi = Math.Min(BinForFreq(12000), specLen - 1);
-
-                // Hanning window
-                double[] window = new double[fftLen];
-                for (int i = 0; i < fftLen; i++)
-                    window[i] = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * i / (fftLen - 1)));
-
-                // Compute spectral magnitude for each frame
-                double[][] specMag = new double[numFrames][];
-                for (int f = 0; f < numFrames; f++)
-                {
-                    int start = f * hopSize;
-                    double[] real = new double[fftLen];
-                    double[] imag = new double[fftLen];
-                    for (int i = 0; i < fftLen; i++)
-                        real[i] = mono[start + i] * window[i];
-                    FFT(real, imag);
-                    double[] mag = new double[specLen];
-                    for (int i = 0; i < specLen; i++)
-                        mag[i] = Math.Sqrt(real[i] * real[i] + imag[i] * imag[i]);
-                    specMag[f] = mag;
-                }
-
-                // Compute spectral flux (onset strength) per band, then combine
-                double[] onset = new double[numFrames - 1];
-                double[] prevMag = specMag[0];
-                for (int f = 1; f < numFrames; f++)
-                {
-                    double[] curMag = specMag[f];
-
-                    // Spectral flux: sum of positive differences per band (weighted)
-                    double fluxKick = 0, fluxBass = 0, fluxMid = 0, fluxHi = 0;
-                    for (int b = bandKickLo; b <= bandKickHi && b < specLen; b++)
-                        fluxKick += Math.Max(0, curMag[b] - prevMag[b]);
-                    for (int b = bandBassLo; b <= bandBassHi && b < specLen; b++)
-                        fluxBass += Math.Max(0, curMag[b] - prevMag[b]);
-                    for (int b = bandMidLo; b <= bandMidHi && b < specLen; b++)
-                        fluxMid += Math.Max(0, curMag[b] - prevMag[b]);
-                    for (int b = bandHiLo; b <= bandHiHi && b < specLen; b++)
-                        fluxHi += Math.Max(0, curMag[b] - prevMag[b]);
-
-                    // Weight kick/bass bands higher — they carry the beat in most music
-                    onset[f - 1] = fluxKick * 3.0 + fluxBass * 2.0 + fluxMid * 1.0 + fluxHi * 0.5;
-                    prevMag = curMag;
-                }
+                double[] onset = ComputeBpmSpectralFlux(mono, sampleRate, ct);
 
                 // Normalize onset signal
                 double maxOnset = 0;
@@ -198,6 +244,7 @@ namespace AudioQualityChecker.Services
 
                 for (int lag = minLag; lag <= maxLag; lag++)
                 {
+                    ct.ThrowIfCancellationRequested();
                     double sum = 0;
                     int count = onset.Length - lag;
                     for (int i = 0; i < count; i++)
@@ -282,6 +329,7 @@ namespace AudioQualityChecker.Services
 
                 return (bestBpm >= 50 && bestBpm <= 220) ? bestBpm : 0;
             }
+            catch (OperationCanceledException) { throw; }
             catch
             {
                 return 0;

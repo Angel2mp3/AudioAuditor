@@ -14,9 +14,37 @@ namespace AudioQualityChecker
     {
         private readonly HashSet<string> _sessionHiddenColumns = new(StringComparer.OrdinalIgnoreCase);
 
-        private DateTime _lastHorizontalScrollTime = DateTime.MinValue;
         private double _fileGridHorizontalScrollAnchorOffset;
         private bool _fileGridRestoringHorizontalScrollAnchor;
+        private DispatcherOperation? _fileGridAnchorCorrection;
+        private ScrollViewer? _fileGridScrollViewer;
+        private DispatcherOperation? _fileGridEndCorrection;
+        private bool _fileGridAtVerticalEnd;
+        private bool _fileGridCompletingEndScroll;
+        private bool _fileGridInitialExtentReady;
+        private DispatcherOperation? _fileGridInitialExtentUpdate;
+
+        private void FileGrid_Loaded(object sender, RoutedEventArgs e) => QueueInitialGridExtent();
+
+        private void FileGrid_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (e.NewValue is true) QueueInitialGridExtent();
+        }
+
+        private void QueueInitialGridExtent()
+        {
+            if (_fileGridInitialExtentReady || _fileGridInitialExtentUpdate?.Status == DispatcherOperationStatus.Pending) return;
+            _fileGridInitialExtentUpdate = Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_mainWindowClosed || !FileGrid.IsVisible || FileGrid.ActualWidth <= 0) return;
+                _fileGridInitialExtentReady = true;
+                if (!FileGrid.EnableColumnVirtualization) return;
+                // Invalidate WPF's empty first-layout column cache after the viewport is measured.
+                // Restore virtualization before layout to avoid an all-column measure.
+                FileGrid.SetCurrentValue(DataGrid.EnableColumnVirtualizationProperty, false);
+                FileGrid.SetCurrentValue(DataGrid.EnableColumnVirtualizationProperty, true);
+            }), DispatcherPriority.Loaded);
+        }
 
         private DispatcherTimer? _columnLayoutSaveTimer;
 
@@ -127,6 +155,11 @@ namespace AudioQualityChecker
                 if (indexSep <= 0) continue;
 
                 string header = entry[..indexSep];
+                if (ThemeManager.NormalizeColumnHeader(header).Equals("Detected BR", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!header.Equals("Detected BR", StringComparison.OrdinalIgnoreCase) && layoutMap.ContainsKey("Detected BR")) continue;
+                    header = "Detected BR";
+                }
                 if (int.TryParse(entry[(indexSep + 1)..widthSep], NumberStyles.Integer, CultureInfo.InvariantCulture, out int di) &&
                     double.TryParse(entry[(widthSep + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out double w))
                 {
@@ -155,17 +188,33 @@ namespace AudioQualityChecker
             try
             {
                 var layoutMap = ParseColumnLayout(ThemeManager.ColumnLayout);
+                RemoveRetiredEightDLayout(layoutMap);
                 if (layoutMap.Count == 0) return;
+                bool legacyBpm = !layoutMap.ContainsKey("Reported BPM") && layoutMap.ContainsKey("BPM");
+                if (legacyBpm) layoutMap["Reported BPM"] = layoutMap["BPM"];
 
                 foreach (var col in FileGrid.Columns)
                 {
                     string header = col.Header?.ToString() ?? "";
-                    if (layoutMap.TryGetValue(header, out var info))
+                    if (layoutMap.TryGetValue(header, out var info)
+                        || ThemeManager.NormalizeColumnHeader(header) == "TrueHD" &&
+                            (layoutMap.TryGetValue("TrueHD", out info) || layoutMap.TryGetValue("TrueHD / Atmos", out info)
+                                || layoutMap.TryGetValue("TrueHD / MLP", out info)))
                     {
                         if (info.DisplayIndex >= 0 && info.DisplayIndex < FileGrid.Columns.Count)
                             col.DisplayIndex = info.DisplayIndex;
                         if (info.Width > 10)
                             col.Width = new DataGridLength(info.Width);
+                    }
+                }
+                if (legacyBpm && !layoutMap.ContainsKey("Detected BPM"))
+                {
+                    var reported = FileGrid.Columns.FirstOrDefault(column => Equals(column.Header, "Reported BPM"));
+                    var detected = FileGrid.Columns.FirstOrDefault(column => Equals(column.Header, "Detected BPM"));
+                    if (reported != null && detected != null)
+                    {
+                        int target = reported.DisplayIndex + (detected.DisplayIndex > reported.DisplayIndex ? 1 : 0);
+                        detected.DisplayIndex = Math.Min(FileGrid.Columns.Count - 1, target);
                     }
                 }
             }
@@ -251,49 +300,58 @@ namespace AudioQualityChecker
 
         private void ScrollFileGridHorizontally(ScrollViewer scrollViewer, double delta)
         {
-            double verticalOffset = scrollViewer.VerticalOffset;
-            _fileGridHorizontalScrollAnchorOffset = verticalOffset;
+            _fileGridHorizontalScrollAnchorOffset = scrollViewer.VerticalOffset;
             scrollViewer.ScrollToHorizontalOffset(scrollViewer.HorizontalOffset + delta);
-            _lastHorizontalScrollTime = DateTime.UtcNow;
-
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                if ((DateTime.UtcNow - _lastHorizontalScrollTime).TotalMilliseconds <= 350 &&
-                    Math.Abs(scrollViewer.VerticalOffset - verticalOffset) > 0.01)
-                {
-                    scrollViewer.ScrollToVerticalOffset(verticalOffset);
-                }
-            }), DispatcherPriority.Background);
         }
 
         private void FileGrid_ScrollChanged(object sender, ScrollChangedEventArgs e)
         {
-            if (_fileGridRestoringHorizontalScrollAnchor)
-                return;
+            _fileGridScrollViewer ??= FindVisualChild<ScrollViewer>(FileGrid);
+            if (_fileGridRestoringHorizontalScrollAnchor || !ReferenceEquals(e.OriginalSource, _fileGridScrollViewer)) return;
+            var scrollViewer = _fileGridScrollViewer;
+            if (scrollViewer == null) return;
+            bool wasAtEnd = _fileGridAtVerticalEnd;
+            _fileGridAtVerticalEnd = scrollViewer.ScrollableHeight > 0 && scrollViewer.ScrollableHeight - scrollViewer.VerticalOffset < .5;
 
-            // Drive the anchor logic off the scroll deltas directly rather than off the
-            // Shift+wheel timestamp, so dragging the *horizontal scrollbar* is covered too.
-            // (The old time-gate only fired within 450ms of a Shift+scroll wheel gesture, so
-            // scrollbar-drag horizontal scrolling re-introduced the vertical-jitter bug.)
-            if (Math.Abs(e.HorizontalChange) > 0.01)
+            // Extent corrections can accompany horizontal layout. A real vertical movement,
+            // including one coalesced with a horizontal command, must become the new anchor.
+            if (Math.Abs(e.HorizontalChange) > 0.01 && Math.Abs(e.ExtentHeightChange) > 0.01
+                && Math.Abs(e.VerticalChange) <= Math.Abs(e.ExtentHeightChange) + .01)
             {
-                // A horizontal scroll happened from *any* source. Virtualization sometimes
-                // nudges the vertical offset along with it — snap that drift back to the anchor.
-                var scrollViewer = e.OriginalSource as ScrollViewer ?? FindVisualChild<ScrollViewer>(FileGrid);
-                if (scrollViewer == null)
-                    return;
-
                 if (Math.Abs(scrollViewer.VerticalOffset - _fileGridHorizontalScrollAnchorOffset) > 0.01)
                     RestoreFileGridVerticalOffsetDuringHorizontalGesture(scrollViewer);
             }
             else if (Math.Abs(e.VerticalChange) > 0.01)
             {
-                // Genuine pure-vertical scroll — the user actually wants to move vertically,
-                // so accept the new position as the anchor to hold during future h-scrolls.
-                var scrollViewer = e.OriginalSource as ScrollViewer ?? FindVisualChild<ScrollViewer>(FileGrid);
-                if (scrollViewer != null)
-                    _fileGridHorizontalScrollAnchorOffset = scrollViewer.VerticalOffset;
+                _fileGridAnchorCorrection?.Abort();
+                _fileGridRestoringHorizontalScrollAnchor = false;
+                _fileGridHorizontalScrollAnchorOffset = scrollViewer.VerticalOffset;
             }
+
+            // The other scrollbar and newly measured groups can grow the extent during an
+            // end-scroll. Complete that same gesture against the final layout extent.
+            double previousEnd = Math.Max(0, e.ExtentHeight - e.ExtentHeightChange - e.ViewportHeight + e.ViewportHeightChange);
+            if (!_fileGridCompletingEndScroll && scrollViewer.ScrollableHeight - scrollViewer.VerticalOffset > .5
+                && (previousEnd > 0 && Math.Abs(e.VerticalOffset - previousEnd) < .5
+                    || wasAtEnd && e.VerticalChange < 0 && -e.VerticalChange <= FileGrid.RowHeight + 1))
+            {
+                _fileGridEndCorrection?.Abort();
+                _fileGridCompletingEndScroll = true;
+                _fileGridEndCorrection = Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    scrollViewer.ScrollToBottom();
+                    Dispatcher.BeginInvoke(new Action(() => _fileGridCompletingEndScroll = false), DispatcherPriority.ContextIdle);
+                }), DispatcherPriority.Loaded);
+            }
+        }
+
+        private void AcceptFileGridVerticalInput()
+        {
+            _fileGridAtVerticalEnd = false;
+            _fileGridEndCorrection?.Abort();
+            _fileGridCompletingEndScroll = false;
+            _fileGridAnchorCorrection?.Abort();
+            _fileGridRestoringHorizontalScrollAnchor = false;
         }
 
         private void RestoreFileGridVerticalOffsetDuringHorizontalGesture(ScrollViewer scrollViewer)
@@ -303,10 +361,12 @@ namespace AudioQualityChecker
 
             _fileGridRestoringHorizontalScrollAnchor = true;
             scrollViewer.ScrollToVerticalOffset(_fileGridHorizontalScrollAnchorOffset);
-            Dispatcher.BeginInvoke(new Action(() =>
+            _fileGridAnchorCorrection?.Abort();
+            _fileGridAnchorCorrection = Dispatcher.BeginInvoke(new Action(() =>
             {
                 _fileGridRestoringHorizontalScrollAnchor = false;
-            }), DispatcherPriority.Background);
+                _fileGridHorizontalScrollAnchorOffset = scrollViewer.VerticalOffset;
+            }), DispatcherPriority.Render);
         }
     }
 }

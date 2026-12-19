@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -23,6 +24,8 @@ namespace AudioQualityChecker
         private bool _coverRemoved;
         private byte[]? _newCoverData;
         private string? _newCoverMime;
+        private bool _metadataWriteInProgress;
+        internal Func<Action, Task> MetadataWriteRunner { get; set; } = Task.Run;
 
         /// <summary>Set to true when metadata was saved so the caller can refresh.</summary>
         public bool MetadataChanged { get; private set; }
@@ -158,6 +161,7 @@ namespace AudioQualityChecker
         protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
         {
             base.OnClosing(e);
+            if (_metadataWriteInProgress) { e.Cancel = true; return; }
             if (e.Cancel || !HasUnsavedEdits()) return;
 
             bool discard = ErrorDialog.Confirm("Discard Changes",
@@ -206,7 +210,7 @@ namespace AudioQualityChecker
 
                 if (dialog.ShowDialog() == true)
                 {
-                    File.WriteAllBytes(dialog.FileName, data);
+                    Services.ExportService.WriteAllBytes(dialog.FileName, data, new[] { _filePath });
                     StatusText.Text = "Cover saved successfully.";
                 }
             }
@@ -292,17 +296,24 @@ namespace AudioQualityChecker
             catch { }
         }
 
-        private void StripAllMetadata_Click(object sender, RoutedEventArgs e)
+        private async void StripAllMetadata_Click(object sender, RoutedEventArgs e)
         {
+            if (_metadataWriteInProgress) return;
             bool result = ErrorDialog.Confirm("Strip All Metadata",
                 "This will remove ALL metadata tags from the file including title, artist, album, cover art, and any other embedded tags.\n\nA backup copy is saved next to the file first — use Metadata → Restore from backup to undo this. Continue?",
                 this, severity: AlertSeverity.Warning);
 
-            if (!result) return;
+            if (result) await StripMetadataAsync();
+        }
 
+        internal async Task StripMetadataAsync()
+        {
+            if (_metadataWriteInProgress) return;
             try
             {
-                Services.MetadataEditService.StripAll(_filePath);
+                SetMetadataWriteInProgress(true);
+                StatusText.Text = "Removing metadata...";
+                await MetadataWriteRunner(() => Services.MetadataEditService.StripAll(_filePath));
 
                 MetadataChanged = true;
 
@@ -338,10 +349,14 @@ namespace AudioQualityChecker
             {
                 StatusText.Text = $"Error: {ex.Message}";
             }
+            finally { SetMetadataWriteInProgress(false); }
         }
 
-        private void Save_Click(object sender, RoutedEventArgs e)
+        private async void Save_Click(object sender, RoutedEventArgs e) => await SaveMetadataAsync();
+
+        internal async Task SaveMetadataAsync()
         {
+            if (_metadataWriteInProgress) return;
             try
             {
                 var tags = new Services.EditableTags
@@ -368,8 +383,10 @@ namespace AudioQualityChecker
                     ? new Services.CoverArt(_newCoverData, _newCoverMime ?? "image/jpeg")
                     : null;
 
-                Services.MetadataEditService.Write(_filePath, tags, change, newCover,
-                    createBackup: ChkBackups.IsChecked == true);
+                bool backup = ChkBackups.IsChecked == true;
+                SetMetadataWriteInProgress(true);
+                StatusText.Text = "Saving metadata...";
+                await MetadataWriteRunner(() => Services.MetadataEditService.Write(_filePath, tags, change, newCover, backup));
                 MetadataChanged = true;
 
                 // Mirror onto the in-memory row so the grid matches without a re-scan. Album was
@@ -394,6 +411,15 @@ namespace AudioQualityChecker
             {
                 StatusText.Text = $"Error saving: {ex.Message}";
             }
+            finally { SetMetadataWriteInProgress(false); }
+        }
+
+        private void SetMetadataWriteInProgress(bool busy)
+        {
+            _metadataWriteInProgress = busy;
+            MetadataFields.IsEnabled = !busy;
+            SaveButton.IsEnabled = !busy;
+            ChkBackups.IsEnabled = !busy;
         }
     }
 }

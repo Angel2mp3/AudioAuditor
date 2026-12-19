@@ -79,13 +79,24 @@ public sealed record CustomThemeDefinition
         VisualizerColors = ["#3C46B6", "#5865F2", "#8C96FF"]
     };
 
+    /// <summary>
+    /// A custom theme may not take a built-in theme's name: it would replace that theme in the
+    /// Windows build, where it then could not be deleted, while the other builds ignored it.
+    /// Such names, from the editor or an imported file, get " (Custom)" appended.
+    /// </summary>
+    private static string SafeName(string? name)
+    {
+        string trimmed = string.IsNullOrWhiteSpace(name) ? "Custom Theme" : name.Trim();
+        return AudioQualityChecker.Theming.ThemePalettes.IsBuiltIn(trimmed) ? trimmed + " (Custom)" : trimmed;
+    }
+
     public CustomThemeDefinition Sanitize()
     {
         var fallback = CreateDefault();
         return this with
         {
             SchemaVersion = SchemaVersion <= 0 ? 1 : SchemaVersion,
-            Name = string.IsNullOrWhiteSpace(Name) ? "Custom Theme" : Name.Trim(),
+            Name = SafeName(Name),
             BaseTheme = string.IsNullOrWhiteSpace(BaseTheme) ? "Blurple" : BaseTheme.Trim(),
             WindowBackground = ColorOr(WindowBackground, fallback.WindowBackground),
             PanelBackground = ColorOr(PanelBackground, fallback.PanelBackground),

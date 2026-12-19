@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -44,7 +45,7 @@ namespace AudioQualityChecker.CLI
                 // How the shell hands over `analyze <dir>\My Music\Some Artist - A Title.flac -v`.
                 var rejoined = RejoinArgs(new[]
                 {
-                    "analyze", Path.Combine(dir, "My"), "Music\\Some", "Artist", "-", "A", "Title.flac", "-v"
+                    "analyze", Path.Combine(dir, "My"), Path.Combine("Music", "Some"), "Artist", "-", "A", "Title.flac", "-v"
                 });
 
                 if (rejoined.Length != 3)
@@ -67,6 +68,12 @@ namespace AudioQualityChecker.CLI
 
         static int RunSelfCheck(string[] args)
         {
+            if (args.Contains("--help"))
+            {
+                WriteHelp("USAGE: audioauditorcli selfcheck\n\nRun built-in assertions for this build. Exit 0 on success, 1 on failure.");
+                return 0;
+            }
+            if (args.Length > 0) return Error($"Unknown selfcheck option: {args[0]}");
             var failures = new List<string>(AudioQualityChecker.Services.SelfChecks.RunAll());
             try { ArgParsingSelfCheck(); }
             catch (Exception ex) { failures.Add($"ArgParsing: {ex.Message}"); }
@@ -87,40 +94,207 @@ namespace AudioQualityChecker.CLI
             return 1;
         }
 
+        /// <summary>
+        /// Calibration harness for the MDCT frame-alignment check.
+        ///
+        /// The firing threshold in <c>AudioAnalyzer.Quality.cs</c> is borrowed from an independent
+        /// implementation whose hole-density definition is not identical to ours, so it does not
+        /// transfer for free. This prints the raw ratio for every file in a folder so the bar can be
+        /// set above what genuine audio actually measures HERE, rather than trusted on faith.
+        ///
+        /// Point it at known-genuine music to find the false-positive ceiling, then at deliberate
+        /// transcodes of the same files to confirm there is daylight between them. Both halves are
+        /// needed: a corpus that only ever scores 1.2 proves nothing on its own — a detector that
+        /// always returns 1.2 would look identical.
+        /// </summary>
+        static int RunMdctScan(string[] args)
+        {
+            if (args.Length == 0 || args.Contains("--help"))
+            {
+                WriteHelp(@"
+USAGE: audioauditorcli mdct-scan <folder-or-file> [--no-recursive]
+                                 [--hole-factor <n>]
+
+Measures the MDCT frame-alignment peak ratio for every file and reports the
+distribution. Genuine lossless has no preferred alignment and sits near 1.
+
+Files that fail the full-band gate are skipped: the spectral-cutoff rules
+already judge those, so they are not what this threshold is calibrated on.
+
+Run it twice — once on known-genuine files, once on transcodes of the same
+files — and set the firing bar in the gap between the two.
+
+  --hole-factor <n>  Sensitivity of the hole test (default 2.0). Higher counts
+                     more coefficients as holes, which raises the transcode
+                     readings AND the genuine baseline. Tune for the widest gap
+                     between the two corpora, not the biggest single number.");
+                return args.Length == 0 ? 1 : 0;
+            }
+
+            bool recursive = true;
+            var paths = new List<string>();
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                switch (args[i])
+                {
+                    case "--no-recursive":
+                        recursive = false;
+                        break;
+
+                    // Calibration knob. Higher counts more bins as holes: more sensitive, but it
+                    // lifts the genuine baseline too, so the value worth having is the one that
+                    // maximises the GAP between genuine and transcoded, not either number alone.
+                    case "--hole-factor" when i + 1 < args.Length:
+                        if (double.TryParse(args[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture,
+                                out double factor) && factor > 0)
+                        {
+                            MdctAlignmentDetector.HoleThresholdFactor = factor;
+                            Console.WriteLine(
+                                $"Hole threshold factor: {factor.ToString("F2", CultureInfo.InvariantCulture)} " +
+                                $"(default {MdctAlignmentDetector.DefaultHoleThresholdFactor.ToString("F2", CultureInfo.InvariantCulture)})");
+                        }
+                        else
+                        {
+                            return Error($"Invalid --hole-factor value: {args[i + 1]}");
+                        }
+                        i++;
+                        break;
+
+                    default:
+                        if (!args[i].StartsWith("--")) paths.Add(args[i]);
+                        else return Error($"Unknown or incomplete option: {args[i]}");
+                        break;
+                }
+            }
+
+            var files = CollectFiles(paths, recursive);
+            if (files.Count == 0)
+                return Error("No supported audio files found.");
+
+            var settings = CreateAnalysisSettingsSnapshot() with { EnableMdctAlignmentCheck = true };
+
+            Console.WriteLine($"Measuring {files.Count:N0} {Noun(files.Count, "file")}...");
+            Console.WriteLine();
+
+            var measured = new List<double>();
+            int skipped = 0;
+
+            foreach (string file in files)
+            {
+                var info = AnalyzeFileWithTimeout(file, settings, CancellationToken.None, out bool completed);
+                string name = Path.GetFileName(file);
+
+                if (!completed || info.MdctPeakRatio <= 0)
+                {
+                    skipped++;
+                    Console.WriteLine($"  {"-",8}  {name}  (not measured)");
+                    continue;
+                }
+
+                measured.Add(info.MdctPeakRatio);
+                Console.WriteLine(
+                    $"  {info.MdctPeakRatio,8:F3}  {info.Status,-7}  {name}  [{info.MdctHypothesis} @ {info.MdctBestOffset}]");
+            }
+
+            Console.WriteLine();
+            if (measured.Count == 0)
+            {
+                Console.WriteLine($"  Nothing measured ({skipped} skipped).");
+                return 0;
+            }
+
+            measured.Sort();
+            double median = measured[measured.Count / 2];
+            Console.WriteLine($"  measured : {measured.Count}   skipped: {skipped}");
+            Console.WriteLine($"  median   : {median:F3}");
+            Console.WriteLine($"  max      : {measured[^1]:F3}");
+            Console.WriteLine($"  min      : {measured[0]:F3}");
+            return 0;
+        }
+
         static int RunCredits(string[] args)
         {
             if (args.Contains("--help"))
             {
-                Console.WriteLine(@"
-USAGE: audioauditorcli credits
+                WriteHelp(@"
+USAGE: audioauditorcli credits [--list-notices | --license <filename>]
 
-Show the open-source libraries AudioAuditor ships with, their authors,
-licenses, and project links. Covers the whole project, so some entries
+Show the open-source components and optional tools AudioAuditor uses, with their
+authors, licenses, and project links. Covers the whole project, so some entries
 (WPF, Discord Rich Presence) belong to the Windows GUI rather than the CLI.
+
+  --list-notices        List bundled license and notice filenames
+  --license <filename>  Print a bundled license or notice in full
+
+EXAMPLE: audioauditorcli credits --license TrueHD-LICENSE.txt
 ");
                 return 0;
             }
 
+            var assembly = typeof(Program).Assembly;
+            var notices = assembly.GetManifestResourceNames()
+                .Where(name => name.StartsWith("Notices.", StringComparison.Ordinal))
+                .Select(name => name["Notices.".Length..])
+                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
+            if (args.SequenceEqual(new[] { "--list-notices" }))
+            {
+                foreach (string notice in notices) Console.WriteLine(notice);
+                return 0;
+            }
+            if (args.Length == 2 && args[0] == "--license")
+            {
+                string? filename = notices.FirstOrDefault(name => string.Equals(name, args[1], StringComparison.OrdinalIgnoreCase));
+                if (filename == null) return Error("Unknown bundled notice. Use credits --list-notices for filenames.");
+                using var stream = assembly.GetManifestResourceStream("Notices." + filename)!;
+                using var reader = new StreamReader(stream);
+                Console.Write(reader.ReadToEnd());
+                return 0;
+            }
+            if (args.Length != 0) return Error("Usage: credits [--list-notices | --license <filename>]");
+
             Console.WriteLine();
             Console.WriteLine("  Open-Source Credits & Licenses");
             Console.WriteLine("  ───────────────────────────────");
-            Console.WriteLine("  Everything AudioAuditor ships, across both the CLI and the Windows GUI.");
+            Console.WriteLine("  AudioAuditor is free software under GPL-3.0-only and comes without warranty.");
+            Console.WriteLine("  Run credits --license GPL-3.0.txt for the terms of use and redistribution.");
+            Console.WriteLine("  Bundled components and supported optional tools across the project.");
+            Console.WriteLine("  Read full license text: credits --list-notices, then credits --license <filename>.");
             Console.WriteLine();
 
-            foreach (var credit in OpenSourceCredit.All)
+            var groups = new[]
             {
-                SetColor(ConsoleColor.Cyan);
-                Console.Write($"  {credit.Name}");
-                ResetColor();
-                SetColor(ConsoleColor.DarkGray);
-                Console.WriteLine($"  [{credit.License}]");
-                ResetColor();
-                Console.WriteLine($"    by {credit.By}");
-                Console.WriteLine($"    {credit.Usage}");
-                SetColor(ConsoleColor.DarkCyan);
-                Console.WriteLine($"    {credit.Url}");
+                (OpenSourceCreditCategory.BundledComponent, "Bundled components"),
+                (OpenSourceCreditCategory.OptionalDetectorPack, "Optional AI detector pack"),
+                (OpenSourceCreditCategory.OptionalExternalTool, "Optional external tools")
+            };
+
+            foreach (var group in groups)
+            {
+                SetColor(ConsoleColor.Yellow);
+                Console.WriteLine($"  {group.Item2}");
                 ResetColor();
                 Console.WriteLine();
+
+                foreach (var credit in OpenSourceCredit.All)
+                {
+                    if (credit.Category != group.Item1)
+                        continue;
+
+                    SetColor(ConsoleColor.Cyan);
+                    Console.Write($"  {credit.Name}");
+                    ResetColor();
+                    SetColor(ConsoleColor.DarkGray);
+                    Console.WriteLine($"  [{credit.License}]");
+                    ResetColor();
+                    Console.WriteLine($"    by {credit.By}");
+                    Console.WriteLine($"    {credit.Usage}");
+                    SetColor(ConsoleColor.DarkCyan);
+                    Console.WriteLine($"    {credit.Url}");
+                    Console.WriteLine($"    Notice: {credit.NoticeFile}");
+                    ResetColor();
+                    Console.WriteLine();
+                }
             }
 
             return 0;
@@ -132,17 +306,20 @@ licenses, and project links. Covers the whole project, so some entries
 
         static async Task<int> RunCheckLog(string[] args)
         {
+            foreach (string arg in args)
+                if (arg.StartsWith("-") && arg is not ("--json" or "--help"))
+                    return Error($"Unknown option: {arg}");
             var paths = args.Where(a => !a.StartsWith("-")).ToArray();
             if (paths.Length == 0 || args.Contains("--help"))
             {
-                Console.WriteLine(@"
+                WriteHelp(@"
 USAGE: audioauditorcli checklog <log-or-folder> [options]
 
-Score a CD ripping log (EAC / XLD / whipper) using the bundled cambia checker.
+Score a CD ripping log (EAC / XLD / whipper) using an installed cambia checker.
 Pass a .log file, or a folder to check the first rip log found inside it.
 
 OPTIONS:
-  --json            Output the raw cambia JSON instead of a formatted report
+  --json            Output one JSON array with a result for each input
   --help            Show this help
 
 ALIASES: riplog
@@ -154,6 +331,7 @@ ALIASES: riplog
                 return Error("cambia was not found. It ships with the Windows build under third-party/cambia/.");
 
             bool json = args.Contains("--json");
+            var jsonResults = json ? new List<RipLogResult>(paths.Length) : null;
             int worst = 0;
 
             foreach (var path in paths)
@@ -164,26 +342,26 @@ ALIASES: riplog
                 else
                     result = await RipLogCheckService.CheckLogAsync(path);
 
+                if (jsonResults != null)
+                {
+                    jsonResults.Add(result ?? RipLogResult.Unsupported(path, "No rip log found."));
+                    continue;
+                }
+
                 if (result == null)
                 {
                     SetColor(ConsoleColor.DarkGray);
-                    Console.WriteLine($"  {path}: no rip log found");
+                    Console.WriteLine($"  {TerminalFrame.HumanText(path)}: no rip log found");
                     ResetColor();
                     continue;
                 }
 
-                if (json)
-                {
-                    Console.WriteLine(JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true }));
-                    continue;
-                }
-
                 Console.WriteLine();
-                Console.WriteLine($"  {Path.GetFileName(result.SourceFile)}");
+                Console.WriteLine($"  {TerminalFrame.HumanText(Path.GetFileName(result.SourceFile))}");
                 if (!result.IsParsed)
                 {
                     SetColor(ConsoleColor.Yellow);
-                    Console.WriteLine($"    {result.Error}");
+                    Console.WriteLine($"    {TerminalFrame.HumanText(result.Error)}");
                     ResetColor();
                     worst = Math.Max(worst, 1);
                     continue;
@@ -199,9 +377,9 @@ ALIASES: riplog
                 Console.WriteLine($"    Score: {result.Score}/100  ({result.Verdict})");
                 ResetColor();
                 if (!string.IsNullOrEmpty(result.Ripper))
-                    Console.WriteLine($"    Ripper: {result.Ripper} {result.RipperVersion}".TrimEnd());
+                    Console.WriteLine(TerminalFrame.HumanText($"    Ripper: {result.Ripper} {result.RipperVersion}".TrimEnd()));
                 if (!string.IsNullOrEmpty(result.Drive))
-                    Console.WriteLine($"    Drive: {result.Drive}");
+                    Console.WriteLine($"    Drive: {TerminalFrame.HumanText(result.Drive)}");
 
                 if (result.Deductions.Count > 0)
                 {
@@ -215,7 +393,7 @@ ALIASES: riplog
                             _ => ConsoleColor.Green
                         };
                         SetColor(c);
-                        Console.WriteLine($"      [{d.Score}] {d.Message}");
+                        Console.WriteLine($"      [{d.Score}] {TerminalFrame.HumanText(d.Message)}");
                         ResetColor();
                     }
                 }
@@ -223,6 +401,8 @@ ALIASES: riplog
                 if (result.Verdict == "Bad") worst = Math.Max(worst, 1);
             }
 
+            if (jsonResults != null)
+                WriteMachineOutput(writer => writer.WriteLine(JsonSerializer.Serialize(jsonResults, new JsonSerializerOptions { WriteIndented = true })));
             return worst;
         }
 
@@ -232,31 +412,60 @@ ALIASES: riplog
 
         static async Task<int> RunAnalyze(string[] args)
         {
+            using var namedOptions = UseNamedOptions("scan", ref args);
+            if (!_cliCacheEnabled && args.Contains("--changed") && !args.Contains("--help"))
+                return Error("--changed needs the scan cache. Add --cache for this command.");
+            if (!args.Contains("--help") && args.Any(a => a.Equals("--jsonl", StringComparison.OrdinalIgnoreCase)
+                || a.Equals("--checkpoint", StringComparison.OrdinalIgnoreCase) || a.Equals("--resume", StringComparison.OrdinalIgnoreCase)
+                || a.Equals("--openai", StringComparison.OrdinalIgnoreCase) || a.Equals("--resemble", StringComparison.OrdinalIgnoreCase)))
+                return await RunStreamingAnalyze(args);
             // `find . -name '*.flac' | audioauditorcli analyze` — a documented startup tip — passes
             // no arguments at all; the paths arrive on stdin and are read further down. Printing
             // help for an empty argv made that unreachable and left the stdin reader as dead code.
             if ((args.Length == 0 && !Console.IsInputRedirected) || args.Contains("--help"))
             {
-                Console.WriteLine(@"
-USAGE: audioauditorcli analyze <path> [options]
+                WriteHelp(@"
+USAGE: audioauditorcli scan <path> [options]
 
 Analyze audio files for quality (fake lossless, clipping, MQA, AI detection).
 
 OPTIONS:
+  --profile <name>  Use a saved scan profile; explicit scan options override it
+  --view <name>     Use a saved display view
+  --truehd-track <n>         Select a TrueHD/MLP container track by stream index
+  --truehd-presentation <n>  Select presentation 0–3 (default: highest available)
   --verbose, -v     Show detailed per-file analysis
   --status <s>      Filter output by status: real, fake, unknown, corrupt, optimized
+  --filter <query>  Show only matching files. Words match the name, artist, title, album
+                    or folder; also status:fake, ext:mp3, folder:live, is:clip and the
+                    flags ai, clip, stereo, silence, error, mqa, hdcd, cue, flagged
+  --sort <key>      Order files in each folder: name (default), cutoff, bitrate, status
+  --columns <list>  Pick the listing's columns: format, bitrate, cutoff, lufs, lra, plr, tp,
+                    dr, bpm, rg, defects, integrity, riplog, flags. Measured values get a column
+                    automatically when this is not given
+  --fail-on <list>  Exit 3 when any scanned file matches: fake, corrupt, unknown,
+                    optimized, real, or a flag such as clip, ai, flagged. Checked before
+                    --status and --filter, so hiding rows never hides a failure
   --threads <n>     Max parallel threads (default: auto)
   --cpu <mode>      CPU preset: auto, low (2), medium (4), high (8), max (16)
-  --memory <mb>     Memory limit in MB (512-8192), or preset: auto, low, medium, high, max
+  --memory <mb>     Memory threshold in MB (512-8192), or preset: auto, low, medium, high, max
+                    Analysis requests a short cleanup at the threshold and may exceed it.
   --recursive, -r   Recurse into subdirectories (default for folders)
   --no-recursive    Do not recurse into subdirectories
   --json            Output results as JSON
+  --jsonl           Stream one completed result per line, then a summary (diagnostics on stderr)
+  --checkpoint <p>  Create a resumable scan journal without overwriting an existing file
+  --resume <p>      Resume a journal and output the full report, reusing unchanged results
+  --strict          Exit 2 if any input is skipped or fails analysis (default: exit 0)
+  --changed         Rescan only files that are new, modified or checked under older rules,
+                    list just those, and summarize what changed since your last scan
   --rip-log         Score the EAC/XLD/whipper log next to the files and show a Rip Log
                     column. One cambia run per folder; silently skipped if cambia
                     isn't bundled with this build.
 
   UTILITY:
   --no-config       Ignore saved CLI config defaults for this run
+  --defaults        Ignore the analysis settings saved in the desktop app for this run
   --no-update-check Skip background update check
   --no-tips         Disable random scan tips
   --no-fun          Disable scan annotations, tips, and completion messages
@@ -266,14 +475,30 @@ OPTIONS:
   ANALYSIS TOGGLES:
   Fast scan is the default. Full-track detectors are opt-in.
   --thorough        Enable silence, DR, true peak, LUFS, and BPM analysis
+                    and check up to 12 regions with the local AI detector pack
   --silence         Enable silence detection
   --dynamic-range   Enable dynamic range measurement
   --true-peak       Enable true peak measurement
   --lufs            Enable integrated LUFS measurement
+  --hdcd            Detect HDCD in 16-bit CD-format files (needs FFmpeg)
+  --8d              Detect 8D mixes (a stereo image circling the listener)
+  --no-resolution   Skip the bit-depth and hi-res evidence check
+  --flag-hi-res-upsample
+                    Flag likely 44.1/48 kHz upsampling as FAKE (default)
+  --no-flag-hi-res-upsample
+                    Keep likely hi-res upsampling separate from FAKE
   --bpm             Enable BPM detection
+  --integrity       Verify the complete audio stream (slower; format-dependent checks)
+  --defects         Scan for suspected audio defects (separate from corruption checks)
+  --no-defects      Disable audio defect scanning
+  --defect-sensitivity <conservative|sensitive>  Detection preset (default: conservative)
+  --no-integrity    Disable deep integrity verification
   --experimental-ai Enable experimental spectral AI detection (off by default)
-  --shlabs          Enable SH Labs AI detection (uses quota: 15/day, 100/month)
-  --no-ai           Disable the standard AI watermark detector
+  --cosmic          Also check each file with COSMIC (cosmic.audio). Uploads the
+                    audio; needs a COSMIC API key in COSMIC_API_KEY or saved in
+                    the app. Each new recording uses a check or credit.
+  --ai              Enable local AI provenance and watermark checks (off by default)
+  --no-ai           Disable local AI provenance and metadata checks
   --always-full     Always run a full-file pass even when detectors are off
   --cutoff-allow <hz> Don't flag as fake when frequency cutoff >= this Hz (default 19600)
   --no-cutoff-allow Turn off the frequency-cutoff allowance
@@ -285,134 +510,164 @@ OPTIONS:
   --no-true-peak    Disable true peak measurement
   --no-lufs         Disable integrated LUFS measurement
   --no-bpm          Disable BPM detection
-  --fast            Force fast scan by disabling full-track detectors
+  --fast            Disable full-track measurements and skip local neural AI models
+
+REMOTE VERIFICATION (explicitly authorize uploads for this run):
+  --openai          Upload supported audio segments to OpenAI for provenance checks
+                    (OPENAI_API_KEY or saved key; not eligible for zero retention)
+  --resemble        Upload full recordings directly to Resemble Detect + Watermark
+                    (RESEMBLE_API_KEY or saved key; requests zero retention;
+                    both checks may be billed; cancellation may not stop charges)
+Provider flags must be repeated on resume and are never enabled by saved CLI defaults.
+
+EXIT CODES:
+  0 finished   1 no input or no audio found   2 incomplete with --strict
+  3 a file matched --fail-on   130 cancelled
 ");
                 return 0;
             }
 
-            bool verbose = false;
+            bool verbose = false, changedOnly = false;
             var cf = CommonFlags.Default();
             bool json = false;
             var analysisSettings = CreateAnalysisSettingsSnapshot();
-            bool shLabs = false;
+            bool cosmic = false;
 
             for (int i = 0; i < args.Length; i++)
             {
-                if (TryParseCommonFlag(args, ref i, ref cf, out var err))
+                if (TryParseOutputFlag(args, ref i, ref cf, out var outputError) || TryParseCommonFlag(args, ref i, ref cf, out outputError))
                 {
-                    if (err != null) return Error(err);
+                    if (outputError != null) return Error(outputError);
                     continue;
                 }
-                if (TryApplyAnalysisToggle(args[i], ref analysisSettings, out bool enableShLabs))
+                if (TryParseDefectSensitivity(args, ref i, ref analysisSettings, out var defectError))
                 {
-                    shLabs |= enableShLabs;
+                    if (defectError != null) return Error(defectError);
+                    continue;
+                }
+                if (TryApplyAnalysisToggle(args[i], ref analysisSettings, out bool enableCosmic))
+                {
+                    cosmic |= enableCosmic;
                     continue;
                 }
                 switch (args[i].ToLowerInvariant())
                 {
                     case "--verbose" or "-v": verbose = true; break;
                     case "--json": json = true; break;
+                    case "--changed": changedOnly = true; break;
                     case "--cutoff-allow" when i + 1 < args.Length:
                         if (int.TryParse(args[++i], out int caHz))
                             analysisSettings = analysisSettings with { FrequencyCutoffAllowEnabled = true, FrequencyCutoffAllowHz = caHz };
                         else return Error($"Invalid value for --cutoff-allow: {args[i]}");
                         break;
+                    default: return Error($"Unknown or incomplete option: {args[i]}");
                 }
             }
 
             if (cf.Paths.Count == 0 && Console.IsInputRedirected)
             {
-                const int MaxStdinPaths = 50_000;
-                string? line;
-                while ((line = Console.ReadLine()) != null && cf.Paths.Count < MaxStdinPaths)
-                {
-                    line = line.Trim().Trim('"');
-                    if (!string.IsNullOrEmpty(line))
-                        cf.Paths.Add(line);
-                }
+                if (!ReadStdinPaths(cf.Paths)) return Error("Too many input paths on stdin (maximum 50000).");
             }
 
             if (cf.Paths.Count == 0)
                 return Error("No input path specified.");
+            if (ApplyListingOptions(cf) is { } listingError) return Error(listingError);
 
-            var files = CollectFiles(cf.Paths, cf.Recursive);
+            var files = CollectFiles(cf.Paths, cf.Recursive, out bool discoveryIncomplete, out _, allowCue: true);
             if (files.Count == 0)
+            {
+                if (cf.Strict && discoveryIncomplete)
+                {
+                    if (json) PrintJson(new List<AudioFileInfo>());
+                    return 2;
+                }
                 return Error("No supported audio files found.");
+            }
 
             if (!json)
             {
-                Console.WriteLine($"Analyzing {files.Count} file(s) with {cf.Threads} thread(s)...");
+                int shownThreads = Math.Min(cf.Threads, Math.Max(1, files.Count));
+                Console.WriteLine($"Analyzing {files.Count:N0} {Noun(files.Count, "file")} with {shownThreads:N0} {Noun(shownThreads, "thread")}...");
                 if (cf.MemoryLimitMb > 0)
-                    Console.WriteLine($"Memory limit: {cf.MemoryLimitMb} MB");
+                    Console.WriteLine($"Memory threshold: {cf.MemoryLimitMb} MB");
                 Console.WriteLine();
             }
 
-            ScanCacheService.EnsureLoaded();
-            var results = AnalyzeFiles(files, analysisSettings, cf.Threads, !json, cf.MemoryLimitMb, out bool userStopped);
+            LoadCliCache();
+            // Taken before the scan: a lookup evicts a modified file's entry, and with it the old verdict.
+            var before = changedOnly ? ClassifyAgainstCache(files, analysisSettings.CacheFingerprint) : null;
+            var scanHeader = ScanHeader(cf, analysisSettings, cosmic);
+            if (!json) RememberScan(scanHeader, cf);
+            using var recovery = !json && files.Count > 0 && AutomaticRecovery(args) ? AutomaticCheckpoint.Create(scanHeader) : null;
+            using var cancellation = new CommandCancellation();
+            using var providerCache = cosmic && _cliCacheEnabled ? new ScanProviderEvidenceCache() : null;
+            string providerFingerprint = analysisSettings.CacheFingerprint;
+            var checkpointStats = new ConcurrentDictionary<string, (long Length, DateTime Written)>(PathComparer);
+            var results = AnalyzeFiles(files, analysisSettings, cf.Threads, !json, cf.MemoryLimitMb, out bool userStopped,
+                recovery == null && !cosmic ? null : (row, size, written) =>
+                { checkpointStats[row.FilePath] = (size, written); recovery?.AppendLocal(row, size, written); },
+                cancellation.Token);
 
-            // Run SH Labs AI detection if requested (async, rate-limited)
-            if (shLabs)
+            int StopScan()
             {
-                var (daily, monthly) = SHLabsDetectionService.GetQuota();
-                int filesToScan = Math.Min(results.Count, Math.Min(daily, monthly));
-                if (filesToScan > 0)
-                {
-                    if (!json)
-                    {
-                        Console.WriteLine($"\nRunning SH Labs AI detection ({filesToScan}/{results.Count} files, quota: {daily}/day, {monthly}/month)...");
-                    }
-                    int scanned = 0;
-                    foreach (var r in results)
-                    {
-                        if (scanned >= filesToScan) break;
-                        try
-                        {
-                            var shResult = await SHLabsDetectionService.AnalyzeAsync(r.FilePath);
-                            if (shResult != null)
-                            {
-                                r.SHLabsScanned = true;
-                                r.SHLabsPrediction = shResult.Prediction;
-                                r.SHLabsProbability = shResult.Probability;
-                                r.SHLabsConfidence = shResult.Confidence;
-                                r.SHLabsAiType = shResult.MostLikelyAiType;
-                                scanned++;
-                                if (!json)
-                                    WriteProgress($"  [{scanned}/{filesToScan}] {scanned * 100 / filesToScan}%");
-                            }
-                        }
-                        catch { }
-                    }
-                    if (!json) Console.WriteLine();
-                }
-                else if (!json)
-                {
-                    Console.WriteLine($"\nSH Labs: No quota remaining (daily: {daily}, monthly: {monthly}). Skipping.");
-                }
+                // Completed work stays reusable even when the result can no longer be delivered.
+                SaveCliCache();
+                if (json) PrintJson(results);
+                else PrintAnalysisResults(results, verbose, cf.Paths);
+                Console.Error.WriteLine("Cancelled.");
+                return 130;
             }
 
-            await BackfillRipLogsAsync(results, cf.RipLog, json);
-
-            // Apply status filter
-            if (cf.StatusFilter != null)
+            if (userStopped || cancellation.Token.IsCancellationRequested) return StopScan();
+            try
             {
-                var filterStatus = ParseStatus(cf.StatusFilter);
-                if (filterStatus.HasValue)
-                    results = results.Where(r => r.Status == filterStatus.Value).ToList();
+                if (cosmic) await RunCosmicAsync(results, json, cancellation.Token, row =>
+                    new(checkpointStats.TryGetValue(row.FilePath, out var stat) && stat.Length >= 0
+                        ? new AudioFileStamp(row.FilePath, stat.Length, stat.Written) : null, providerFingerprint, providerCache));
+                await BackfillRipLogsAsync(results, cf.RipLog, json, cancellation.Token);
+                cancellation.Token.ThrowIfCancellationRequested();
             }
+            catch (OperationCanceledException) when (cancellation.Token.IsCancellationRequested) { return StopScan(); }
+
+            if (recovery != null)
+            {
+                foreach (var row in results)
+                {
+                    if (checkpointStats.TryGetValue(row.FilePath, out var stat)) recovery.Append(row, stat.Length, stat.Written);
+                }
+                recovery.Finish(!discoveryIncomplete && !RequestedDefectsIncomplete(analysisSettings, results)
+                    && !HasIncompleteEvidence(results) && results.All(r => string.IsNullOrEmpty(r.ErrorMessage)));
+            }
+            int exitCode = ScanExitCode(cf.Strict, discoveryIncomplete || RequestedDefectsIncomplete(analysisSettings, results), results, cf.FailOn);
+            if (before != null)
+                return ReportChanges(results, before, cf, verbose, json, exitCode);
+            results = results.SelectMany(ExpandCliCueRows).ToList();
+            results = ApplyResultFilters(results, cf, ResultRoots(cf.Paths, results));
 
             if (json)
             {
-                PrintJson(results);
+                // A failed write must reach the error exit, but the analysis itself is still reusable.
+                try { PrintJson(results); }
+                catch (IOException) { SaveCliCache(); CleanupTempDirs(); throw; }
+            }
+            else if (results.Count == 0 && (cf.Filter != null || cf.StatusFilter != null))
+            {
+                RememberSession(results, ResultRoots(cf.Paths, results), new List<AudioFileInfo>());
+                Console.WriteLine();
+                ColorWriteLine(ConsoleColor.DarkGray, "  No files matched --status or --filter.");
             }
             else
             {
-                PrintAnalysisResults(results, verbose);
+                PrintAnalysisResults(results, verbose, cf.Paths);
                 if (!userStopped) PrintCompletionMessage();
+                if (_interactiveSession && CanUseLiveTerminal() && results.Count > 0)
+                    ColorWriteLine(ConsoleColor.DarkGray, "  Type browse to explore these results full-screen.");
             }
 
-            ScanCacheService.SaveToDisk();
+            SaveCliCache();
             CleanupTempDirs();
-            return 0;
+            if (!json && _ui.BrowseAfterScan && CanUseLiveTerminal() && results.Count > 0) RunBrowseCurrent([]);
+            return exitCode;
         }
 
         /// <summary>
@@ -420,7 +675,7 @@ OPTIONS:
         /// backfill (Windows/Refresh.cs BackfillRipLogsAsync). cambia is run once per distinct
         /// folder, not once per file. No-op when the flag is off or the binary isn't bundled.
         /// </summary>
-        static async Task BackfillRipLogsAsync(IReadOnlyList<AudioFileInfo> results, bool enabled, bool quiet)
+        static async Task BackfillRipLogsAsync(IReadOnlyList<AudioFileInfo> results, bool enabled, bool quiet, CancellationToken ct = default)
         {
             if (!enabled || results.Count == 0) return;
             if (!RipLogCheckService.IsAvailable)
@@ -431,12 +686,13 @@ OPTIONS:
 
             var folders = results.Select(r => r.FolderPath)
                                  .Where(s => !string.IsNullOrEmpty(s))
-                                 .Distinct(StringComparer.OrdinalIgnoreCase)
+                                 .Distinct(PathComparer)
                                  .ToList();
             if (folders.Count == 0) return;
 
             Dictionary<string, RipLogResult> map;
-            try { map = await RipLogCheckService.CheckFoldersAsync(folders); }
+            try { map = await RipLogCheckService.CheckFoldersAsync(folders, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { return; }
 
             foreach (var r in results)
@@ -450,9 +706,20 @@ OPTIONS:
 
         static int RunExport(string[] args)
         {
+            using var cancellation = new CommandCancellation();
+            return RunExport(args, cancellation.Token);
+        }
+
+        /// <param name="beforeExport">Runs after analysis, immediately before the report is written;
+        /// lets tests cancel deterministically between those stages.</param>
+        static int RunExport(string[] args, CancellationToken cancellationToken, Action? beforeExport = null)
+        {
+            using var namedOptions = UseNamedOptions("export", ref args);
+            if (!args.Contains("--help") && args.Any(a => a.Equals("--from-report", StringComparison.OrdinalIgnoreCase)))
+                return RunReport(args);
             if (args.Length == 0 || args.Contains("--help"))
             {
-                Console.WriteLine(@"
+                WriteHelp(@"
 USAGE: audioauditorcli export <path> -o <output> [options]
 
 Analyze and export results to a file.
@@ -460,14 +727,26 @@ Analyze and export results to a file.
 OPTIONS:
   -o, --output <file>   Output file path (required)
   --format <fmt>        Export format: csv, txt, pdf, xlsx, docx (auto-detected from extension)
+  --from-report <file>  Re-export saved results without scanning source audio
   --status <s>          Filter results: real, fake, unknown, corrupt, optimized
+  --filter <query>      Export only matching files (same terms as scan --filter)
+  --sort <key>          Row order: name, cutoff, bitrate, status (default: scan order)
+  --columns <list>      Main report columns, in order, by header (""File Name"", ""LUFS"") or
+                        short name (name, path, bitrate, cutoff, tp, dr, rg, defects, riplog,
+                        ai). Other results still follow as detail fields
+  --fail-on <list>      Exit 3 when any scanned file matches (same terms as scan --fail-on)
   --threads <n>         Max parallel threads (default: auto)
   --cpu <mode>          CPU preset: auto, low (2), medium (4), high (8), max (16)
-  --memory <mb>         Memory limit in MB (512-8192), or preset: auto, low, medium, high, max
+  --memory <mb>         Memory threshold in MB (512-8192), or preset: auto, low, medium, high, max
+                        Analysis requests a short cleanup at the threshold and may exceed it.
   --recursive, -r       Recurse into subdirectories (default)
   --no-recursive        Do not recurse
+  --strict              Exit 2 if any input is skipped or fails analysis (default: exit 0)
   --rip-log             Fill the Rip Log Score column from the EAC/XLD/whipper log
                         next to the files (one cambia run per folder)
+
+Every scan analysis toggle also works here (--thorough, --lufs, --bpm, --dynamic-range,
+--true-peak, --defects and the rest; see scan --help). COSMIC and remote checks do not.
 ");
                 return 0;
             }
@@ -475,79 +754,113 @@ OPTIONS:
             string? output = null;
             string? format = null;
             var cf = CommonFlags.Default();
+            var analysisSettings = CreateAnalysisSettingsSnapshot();
 
             for (int i = 0; i < args.Length; i++)
             {
-                if (TryParseCommonFlag(args, ref i, ref cf, out var err))
+                if (TryParseOutputFlag(args, ref i, ref cf, out var outputError) || TryParseCommonFlag(args, ref i, ref cf, out outputError))
                 {
-                    if (err != null) return Error(err);
+                    if (outputError != null) return Error(outputError);
+                    continue;
+                }
+                if (TryParseDefectSensitivity(args, ref i, ref analysisSettings, out var defectError))
+                {
+                    if (defectError != null) return Error(defectError);
+                    continue;
+                }
+                if (TryApplyAnalysisToggle(args[i], ref analysisSettings, out bool remoteRequested))
+                {
+                    if (remoteRequested) return Error("Use analyze or info for COSMIC verification.");
                     continue;
                 }
                 switch (args[i].ToLowerInvariant())
                 {
                     case "-o" or "--output" when i + 1 < args.Length: output = args[++i]; break;
                     case "--format" when i + 1 < args.Length: format = args[++i].ToLowerInvariant(); break;
+                    case "--cutoff-allow" when i + 1 < args.Length:
+                        if (int.TryParse(args[++i], out int hz))
+                            analysisSettings = analysisSettings with { FrequencyCutoffAllowEnabled = true, FrequencyCutoffAllowHz = hz };
+                        else return Error($"Invalid value for --cutoff-allow: {args[i]}");
+                        break;
+                    default: return Error($"Unknown or incomplete option: {args[i]}");
                 }
             }
 
             if (cf.Paths.Count == 0 && Console.IsInputRedirected)
             {
-                const int MaxStdinPaths = 50_000;
-                string? line;
-                while ((line = Console.ReadLine()) != null && cf.Paths.Count < MaxStdinPaths)
-                {
-                    line = line.Trim().Trim('"');
-                    if (!string.IsNullOrEmpty(line))
-                        cf.Paths.Add(line);
-                }
+                if (!ReadStdinPaths(cf.Paths)) return Error("Too many input paths on stdin (maximum 50000).");
             }
 
             if (cf.Paths.Count == 0)
                 return Error("No input path specified.");
             if (string.IsNullOrEmpty(output))
                 return Error("No output file specified. Use -o <file>.");
+            if (format != null && format is not ("csv" or "txt" or "pdf" or "xlsx" or "docx"))
+                return Error($"Unknown export format: {format}");
 
             // Auto-detect format from extension if not specified
             if (format == null)
             {
                 format = Path.GetExtension(output).TrimStart('.').ToLowerInvariant();
-                if (string.IsNullOrEmpty(format)) format = "csv";
+                if (string.IsNullOrEmpty(format))
+                    format = (_guiAnalysisSettingsIgnored || _guiOptions == null ? null : SharedAnalysisPreferences.ExportFormat(_guiOptions)) ?? "csv";
             }
+            if (format is not ("csv" or "txt" or "pdf" or "xlsx" or "docx"))
+                return Error($"Unknown export format: {format}");
+            var exportColumns = ResolveExportColumns(cf.Columns, out string? columnError);
+            if (columnError != null) return Error(columnError);
 
-            var files = CollectFiles(cf.Paths, cf.Recursive);
-            if (files.Count == 0)
-                return Error("No supported audio files found.");
-
-            Console.WriteLine($"Analyzing {files.Count} file(s)...");
-            var results = AnalyzeFiles(files, CreateAnalysisSettingsSnapshot(), cf.Threads, true, cf.MemoryLimitMb, out _);
-
-            BackfillRipLogsAsync(results, cf.RipLog, quiet: false).GetAwaiter().GetResult();
-
-            // Apply status filter
-            if (cf.StatusFilter != null)
-            {
-                var filterStatus = ParseStatus(cf.StatusFilter);
-                if (filterStatus.HasValue)
-                    results = results.Where(r => r.Status == filterStatus.Value).ToList();
-            }
-
-            ScanCacheService.EnsureLoaded();
-            Console.WriteLine($"Exporting to {output} ({format})...");
-
+            var files = CollectFiles(cf.Paths, cf.Recursive, out bool discoveryIncomplete, out var inputFiles, allowCue: true);
             try
             {
-                string outputPath = Path.GetFullPath(output);
-                ExportService.Export(results, outputPath, columns: null, format: format);
+                // Protect archives and every discovered input, including rows later filtered out.
+                ExportService.ValidateDestination(output, files.Concat(inputFiles).Concat(cf.Paths.Where(File.Exists)));
+            }
+            catch (Exception ex) { return Error(ex.Message); }
+            if (files.Count == 0)
+                return cf.Strict && discoveryIncomplete ? 2 : Error("No supported audio files found.");
+
+            Console.WriteLine($"Analyzing {files.Count:N0} {Noun(files.Count, "file")}...");
+            LoadCliCache();
+            var results = AnalyzeFiles(files, analysisSettings, cf.Threads, true, cf.MemoryLimitMb, out bool userStopped,
+                cancellationToken: cancellationToken);
+
+            // Completed analysis stays reusable, and the existing report is left untouched.
+            int CancelExport()
+            {
+                SaveCliCache();
+                CleanupTempDirs();
+                Console.Error.WriteLine("Cancelled. Completed analysis was kept; the existing report was not changed.");
+                return 130;
+            }
+            if (userStopped || cancellationToken.IsCancellationRequested) return CancelExport();
+
+            int exitCode;
+            string outputPath = Path.GetFullPath(output);
+            try
+            {
+                BackfillRipLogsAsync(results, cf.RipLog, quiet: false, cancellationToken).GetAwaiter().GetResult();
+                exitCode = ScanExitCode(cf.Strict, discoveryIncomplete || RequestedDefectsIncomplete(analysisSettings, results), results, cf.FailOn);
+                results = results.SelectMany(ExpandCliCueRows).ToList();
+                results = ApplyResultFilters(results, cf, ResultRoots(cf.Paths, results));
+                Console.WriteLine($"Exporting to {outputPath} ({format})...");
+                beforeExport?.Invoke();
+                ExportService.Export(results, outputPath, columns: exportColumns, format: format, cancellationToken);
+                RememberReport(outputPath);
                 Console.WriteLine($"Exported {results.Count} results to {outputPath}");
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return CancelExport();
             }
             catch (Exception ex)
             {
                 return Error($"Export failed: {ex.Message}");
             }
 
-            ScanCacheService.SaveToDisk();
+            SaveCliCache();
             CleanupTempDirs();
-            return 0;
+            return exitCode;
         }
 
         // ═══════════════════════════════════════════
@@ -556,9 +869,14 @@ OPTIONS:
 
         static int RunMetadata(string[] args)
         {
+            if (args.Length > 0 && args[0].Equals("save-cover", StringComparison.OrdinalIgnoreCase)) return RunSaveCover(args.Skip(1).ToArray());
+            if (args.Length > 0 && args[0].Equals("strip", StringComparison.OrdinalIgnoreCase) && (args.Length > 2 || args.Contains("--help")))
+                return RunMetadataWorkflow("strip", args.Skip(1).ToArray()).GetAwaiter().GetResult();
+            if (args.Length > 0 && args[0].ToLowerInvariant() is "clean" or "import" or "copy" or "transfer" or "write-analysis" or "batch")
+                return RunMetadataWorkflow(args[0].ToLowerInvariant(), args.Skip(1).ToArray()).GetAwaiter().GetResult();
             if (args.Length == 0 || args.Contains("--help"))
             {
-                Console.WriteLine(@"
+                WriteHelp(@"
 USAGE: audioauditorcli metadata <action> <file> [options]
 
 View or edit audio file metadata.
@@ -568,9 +886,18 @@ ACTIONS:
   set <file> [options]     Set metadata fields
   enrich <path> [options]  Auto-fill missing tags from online sources (MusicBrainz, Cover Art)
   remove-cover <file>      Remove embedded album cover
+  save-cover <file> -o <image> Save embedded cover bytes without changing the audio
   strip <file>             Remove ALL metadata tags
   backups <path>           List the .audioauditor-backup-* copies taken before past edits
   restore <path> [options] Put a file back from its backup copy
+  clean <path> [options]   Preview/remove source and sponsor junk from tags
+  import <path> [options]  Apply a tracklist, CSV/TSV or Field: value text file
+  copy <path> [options]    Copy shared tags and optional cover from a master file
+  transfer <path> [options] Match/copy tags from another folder
+  write-analysis <path> [options] Write selected measured fields as tags
+  batch <path> [options]  Manual batch edit, track numbering and cover actions
+
+Use metadata <action> --help for these preview-first workflows.
 
 RESTORE OPTIONS:
   --newest                 Restore the most recent backup (default: the oldest, i.e. the original)
@@ -619,13 +946,20 @@ SET OPTIONS:
   --comment <text>         Set comment
   --lyrics <text>          Set lyrics
   --cover <image-path>     Set album cover from image file
+
+SET/ENRICH EXIT CODES: 0 complete, 1 invalid input, 2 incomplete, 130 cancelled.
 ");
                 return 0;
             }
 
+            // A bare file reads as "show", like info <file>.
+            if (args.Length == 1 && File.Exists(args[0]))
+                args = new[] { "show", args[0] };
             string action = args[0].ToLowerInvariant();
+            if (action is not ("show" or "set" or "enrich" or "remove-cover" or "strip" or "backups" or "restore"))
+                return Error($"Unknown metadata action: {args[0]}. Use metadata --help.");
             if (args.Length < 2)
-                return Error("File path required.");
+                return Error($"File path required: metadata {action} <file>.");
 
             string filePath = Path.GetFullPath(args[1]);
 
@@ -637,6 +971,13 @@ SET OPTIONS:
             // needs undoing, and that is never one file.
             if (action is "backups" or "restore")
                 return RunMetadataRestore(filePath, action == "backups", args.Skip(2).ToArray());
+
+            if (action is "show" or "remove-cover" or "strip" && args.Length > 2)
+                return Error($"Unknown metadata option: {args[2]}");
+
+            if (action is "set" or "remove-cover" or "strip"
+                && (IsExtractedScanPath(filePath) || File.Exists(filePath) && ArchiveExtensions.Contains(Path.GetExtension(filePath))))
+                return Error("Use original audio files for metadata changes.");
 
             // For 'set' action, support directories for batch editing
             if (action == "set" && Directory.Exists(filePath))
@@ -654,28 +995,37 @@ SET OPTIONS:
                         default: metaArgs.Add(args[i]); break;
                     }
                 }
-                var files = CollectFiles(new List<string> { filePath }, recursive);
-                if (files.Count == 0)
-                    return Error("No supported audio files found.");
-                Console.WriteLine($"{(dryRun ? "[DRY RUN] " : "")}Batch metadata set for {files.Count} file(s)...");
+                var editArgs = metaArgs.ToArray();
+                if (ParseMetadataSetOptions(editArgs, out var edits) != 0) return 1;
+                var paths = new List<string> { filePath };
+                var files = CollectFiles(paths, recursive, out bool incomplete, out _, allowArchives: false);
+                if (files.Count == 0) return NoWritableAudio(paths, incomplete);
+                using var cancellation = new CommandCancellation();
+                Console.WriteLine($"{(dryRun ? "[DRY RUN] " : "")}Batch metadata set for {files.Count:N0} {Noun(files.Count, "file")}...");
                 int success = 0;
                 for (int i = 0; i < files.Count; i++)
                 {
-                    WriteProgress($"  [{i + 1}/{files.Count}] {Path.GetFileName(files[i])}");
+                    if (cancellation.Token.IsCancellationRequested) break;
+                    WriteProgress($"  [{i + 1}/{files.Count}] {TerminalFrame.HumanText(Path.GetFileName(files[i]))}");
                     if (dryRun)
                     {
                         Console.WriteLine();
-                        PrintDryRunChanges(files[i], metaArgs.ToArray());
+                        PrintDryRunChanges(files[i], editArgs);
                         success++;
                     }
                     else
                     {
-                        int r = MetadataSet(files[i], metaArgs.ToArray());
+                        int r = MetadataSet(files[i], edits, cancellation.Token);
                         if (r == 0) success++;
                     }
                 }
-                Console.WriteLine($"\n  {success}/{files.Count} file(s) updated.");
-                return 0;
+                Console.WriteLine($"\n  {success}/{files.Count} {Noun(files.Count, "file")} {(dryRun ? "previewed" : "updated")}.");
+                if (cancellation.Token.IsCancellationRequested)
+                {
+                    Console.Error.WriteLine("Cancelled. Completed metadata writes were kept.");
+                    return 130;
+                }
+                return incomplete || success < files.Count ? 2 : 0;
             }
 
             if (!File.Exists(filePath))
@@ -684,18 +1034,27 @@ SET OPTIONS:
             // Single-file dry-run for set
             if (action == "set")
             {
-                bool dryRun = args.Skip(2).Any(a => a.Equals("--dry-run", StringComparison.OrdinalIgnoreCase));
+                var editArgs = args.Skip(2).Where(a => !a.Equals("--dry-run", StringComparison.OrdinalIgnoreCase)).ToArray();
+                bool dryRun = editArgs.Length != args.Length - 2;
+                if (ParseMetadataSetOptions(editArgs, out var edits) != 0) return 1;
                 if (dryRun)
                 {
-                    PrintDryRunChanges(filePath, args.Skip(2).Where(a => !a.Equals("--dry-run", StringComparison.OrdinalIgnoreCase)).ToArray());
+                    PrintDryRunChanges(filePath, editArgs);
                     return 0;
                 }
+                using var cancellation = new CommandCancellation();
+                int result = MetadataSet(filePath, edits, cancellation.Token);
+                if (cancellation.Token.IsCancellationRequested)
+                {
+                    Console.Error.WriteLine("Cancelled.");
+                    return 130;
+                }
+                return result;
             }
 
             return action switch
             {
                 "show" => MetadataShow(filePath),
-                "set" => MetadataSet(filePath, args.Skip(2).ToArray()),
                 "remove-cover" => MetadataRemoveCover(filePath),
                 "strip" => MetadataStrip(filePath),
                 _ => Error($"Unknown metadata action: {action}")
@@ -710,23 +1069,23 @@ SET OPTIONS:
                 var tag = tagFile.Tag;
                 var props = tagFile.Properties;
 
-                Console.WriteLine($"File:          {Path.GetFileName(filePath)}");
-                Console.WriteLine($"Title:         {tag.Title ?? "(none)"}");
-                Console.WriteLine($"Artist:        {tag.FirstPerformer ?? "(none)"}");
-                Console.WriteLine($"Album:         {tag.Album ?? "(none)"}");
-                Console.WriteLine($"Album Artist:  {tag.FirstAlbumArtist ?? "(none)"}");
+                Console.WriteLine($"File:          {TerminalFrame.HumanText(Path.GetFileName(filePath))}");
+                Console.WriteLine($"Title:         {TerminalFrame.HumanText(tag.Title ?? "(none)")}");
+                Console.WriteLine($"Artist:        {TerminalFrame.HumanText(tag.FirstPerformer ?? "(none)")}");
+                Console.WriteLine($"Album:         {TerminalFrame.HumanText(tag.Album ?? "(none)")}");
+                Console.WriteLine($"Album Artist:  {TerminalFrame.HumanText(tag.FirstAlbumArtist ?? "(none)")}");
                 Console.WriteLine($"Year:          {(tag.Year > 0 ? tag.Year.ToString() : "(none)")}");
                 Console.WriteLine($"Track:         {(tag.Track > 0 ? tag.Track.ToString() : "(none)")}");
                 Console.WriteLine($"Disc:          {(tag.Disc > 0 ? tag.Disc.ToString() : "(none)")}");
-                Console.WriteLine($"Genre:         {tag.FirstGenre ?? "(none)"}");
-                Console.WriteLine($"Composer:      {tag.FirstComposer ?? "(none)"}");
-                Console.WriteLine($"Comment:       {tag.Comment ?? "(none)"}");
-                Console.WriteLine($"Conductor:     {tag.Conductor ?? "(none)"}");
-                Console.WriteLine($"Grouping:      {tag.Grouping ?? "(none)"}");
-                Console.WriteLine($"Copyright:     {tag.Copyright ?? "(none)"}");
+                Console.WriteLine($"Genre:         {TerminalFrame.HumanText(tag.FirstGenre ?? "(none)")}");
+                Console.WriteLine($"Composer:      {TerminalFrame.HumanText(tag.FirstComposer ?? "(none)")}");
+                Console.WriteLine($"Comment:       {TerminalFrame.HumanText(tag.Comment ?? "(none)")}");
+                Console.WriteLine($"Conductor:     {TerminalFrame.HumanText(tag.Conductor ?? "(none)")}");
+                Console.WriteLine($"Grouping:      {TerminalFrame.HumanText(tag.Grouping ?? "(none)")}");
+                Console.WriteLine($"Copyright:     {TerminalFrame.HumanText(tag.Copyright ?? "(none)")}");
                 Console.WriteLine($"BPM:           {(tag.BeatsPerMinute > 0 ? tag.BeatsPerMinute.ToString() : "(none)")}");
                 Console.WriteLine($"Album Cover:   {(tag.Pictures?.Length > 0 ? $"Yes ({tag.Pictures[0].Data.Count:N0} bytes)" : "No")}");
-                Console.WriteLine($"Lyrics:        {(string.IsNullOrEmpty(tag.Lyrics) ? "(none)" : tag.Lyrics.Length > 80 ? tag.Lyrics[..77] + "..." : tag.Lyrics)}");
+                Console.WriteLine($"Lyrics:        {(string.IsNullOrEmpty(tag.Lyrics) ? "(none)" : Ellipsize(tag.Lyrics, 80))}");
                 Console.WriteLine();
                 Console.WriteLine($"Sample Rate:   {props.AudioSampleRate:N0} Hz");
                 Console.WriteLine($"Bit Depth:     {props.BitsPerSample}-bit");
@@ -736,67 +1095,79 @@ SET OPTIONS:
             }
             catch (Exception ex)
             {
-                return Error($"Cannot read metadata: {ex.Message}");
+                return Error($"Cannot read metadata: {TerminalFrame.HumanText(ex.Message)}");
             }
 
             return 0;
         }
 
-        static int MetadataSet(string filePath, string[] args)
+        static int ParseMetadataSetOptions(string[] args, out List<Action<TagLib.Tag>> edits)
         {
+            edits = new();
             try
             {
-                using var tagFile = TagLib.File.Create(filePath);
-                var tag = tagFile.Tag;
-                bool changed = false;
-
-                for (int i = 0; i < args.Length; i++)
+                for (int i = 0; i < args.Length; i += 2)
                 {
-                    if (i + 1 >= args.Length) break;
+                    if (i + 1 >= args.Length) return Error($"Missing value for {args[i]}.");
                     string value = args[i + 1];
 
                     switch (args[i].ToLowerInvariant())
                     {
-                        case "--title": tag.Title = value; changed = true; i++; break;
-                        case "--artist": tag.Performers = new[] { value }; changed = true; i++; break;
-                        case "--album": tag.Album = value; changed = true; i++; break;
-                        case "--album-artist": tag.AlbumArtists = new[] { value }; changed = true; i++; break;
-                        case "--year" when uint.TryParse(value, out uint y): tag.Year = y; changed = true; i++; break;
-                        case "--track" when uint.TryParse(value, out uint t): tag.Track = t; changed = true; i++; break;
-                        case "--disc" when uint.TryParse(value, out uint d): tag.Disc = d; changed = true; i++; break;
-                        case "--track-count" when uint.TryParse(value, out uint tc): tag.TrackCount = tc; changed = true; i++; break;
-                        case "--disc-count" when uint.TryParse(value, out uint dc): tag.DiscCount = dc; changed = true; i++; break;
-                        case "--genre": tag.Genres = new[] { value }; changed = true; i++; break;
-                        case "--bpm" when uint.TryParse(value, out uint bpm): tag.BeatsPerMinute = bpm; changed = true; i++; break;
-                        case "--composer": tag.Composers = new[] { value }; changed = true; i++; break;
-                        case "--conductor": tag.Conductor = value; changed = true; i++; break;
-                        case "--grouping": tag.Grouping = value; changed = true; i++; break;
-                        case "--copyright": tag.Copyright = value; changed = true; i++; break;
-                        case "--comment": tag.Comment = value; changed = true; i++; break;
-                        case "--lyrics": tag.Lyrics = value; changed = true; i++; break;
+                        case "--title": edits.Add(tag => tag.Title = value); break;
+                        case "--artist": edits.Add(tag => tag.Performers = new[] { value }); break;
+                        case "--album": edits.Add(tag => tag.Album = value); break;
+                        case "--album-artist": edits.Add(tag => tag.AlbumArtists = new[] { value }); break;
+                        case "--year" when uint.TryParse(value, out uint y): edits.Add(tag => tag.Year = y); break;
+                        case "--track" when uint.TryParse(value, out uint t): edits.Add(tag => tag.Track = t); break;
+                        case "--disc" when uint.TryParse(value, out uint d): edits.Add(tag => tag.Disc = d); break;
+                        case "--track-count" when uint.TryParse(value, out uint tc): edits.Add(tag => tag.TrackCount = tc); break;
+                        case "--disc-count" when uint.TryParse(value, out uint dc): edits.Add(tag => tag.DiscCount = dc); break;
+                        case "--genre": edits.Add(tag => tag.Genres = new[] { value }); break;
+                        case "--bpm" when uint.TryParse(value, out uint bpm): edits.Add(tag => tag.BeatsPerMinute = bpm); break;
+                        case "--composer": edits.Add(tag => tag.Composers = new[] { value }); break;
+                        case "--conductor": edits.Add(tag => tag.Conductor = value); break;
+                        case "--grouping": edits.Add(tag => tag.Grouping = value); break;
+                        case "--copyright": edits.Add(tag => tag.Copyright = value); break;
+                        case "--comment": edits.Add(tag => tag.Comment = value); break;
+                        case "--lyrics": edits.Add(tag => tag.Lyrics = value); break;
                         case "--cover":
                             string coverPath = Path.GetFullPath(value);
                             if (!File.Exists(coverPath))
                             {
-                                Console.Error.WriteLine($"Cover image not found: {coverPath}");
-                                break;
+                                return Error($"Cover image not found: {coverPath}");
                             }
                             var coverData = File.ReadAllBytes(coverPath);
                             string ext = Path.GetExtension(coverPath).ToLowerInvariant();
                             string mime = ext switch { ".png" => "image/png", ".bmp" => "image/bmp", ".gif" => "image/gif", _ => "image/jpeg" };
-                            tag.Pictures = new TagLib.IPicture[]
+                            edits.Add(tag => tag.Pictures = new TagLib.IPicture[]
                             {
                                 new TagLib.Picture(new TagLib.ByteVector(coverData)) { Type = TagLib.PictureType.FrontCover, MimeType = mime }
-                            };
-                            changed = true;
-                            i++;
+                            });
                             break;
+                        case "--year" or "--track" or "--disc" or "--track-count" or "--disc-count" or "--bpm":
+                            return Error($"Invalid value for {args[i]}: {value}");
+                        default: return Error($"Unknown metadata option: {args[i]}");
                     }
                 }
+                return 0;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return Error(ex.Message);
+            }
+        }
 
-                if (changed)
+        static int MetadataSet(string filePath, IReadOnlyList<Action<TagLib.Tag>> edits, CancellationToken ct)
+        {
+            try
+            {
+                if (ct.IsCancellationRequested) return 130;
+                if (edits.Count > 0)
                 {
-                    tagFile.Save();
+                    MetadataWriteTransaction.Edit(filePath, false, file =>
+                    {
+                        foreach (var edit in edits) edit(file.Tag);
+                    }, ct);
                     Console.WriteLine("Metadata updated successfully.");
                 }
                 else
@@ -804,9 +1175,11 @@ SET OPTIONS:
                     Console.WriteLine("No changes specified.");
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return 130; }
             catch (Exception ex)
             {
-                return Error($"Failed to set metadata: {ex.Message}");
+                Error($"Failed to set metadata for {TerminalFrame.HumanText(filePath)}: {TerminalFrame.HumanText(ex.Message)}");
+                return 2;
             }
 
             return 0;
@@ -816,9 +1189,7 @@ SET OPTIONS:
         {
             try
             {
-                using var tagFile = TagLib.File.Create(filePath);
-                tagFile.Tag.Pictures = Array.Empty<TagLib.IPicture>();
-                tagFile.Save();
+                MetadataWriteTransaction.Edit(filePath, false, file => file.Tag.Pictures = Array.Empty<TagLib.IPicture>());
                 Console.WriteLine("Album cover removed.");
             }
             catch (Exception ex)
@@ -832,9 +1203,7 @@ SET OPTIONS:
         {
             try
             {
-                using var tagFile = TagLib.File.Create(filePath);
-                tagFile.RemoveTags(TagLib.TagTypes.AllTags);
-                tagFile.Save();
+                MetadataEditService.StripAll(filePath, createBackup: false);
                 Console.WriteLine("All metadata stripped.");
             }
             catch (Exception ex)
@@ -849,7 +1218,7 @@ SET OPTIONS:
             SetColor(ConsoleColor.DarkGray);
             Console.Write("  [DRY RUN] ");
             ResetColor();
-            Console.Write(Path.GetFileName(filePath) + ": ");
+            Console.Write(TerminalFrame.HumanText(Path.GetFileName(filePath)) + ": ");
             var changes = new List<string>();
             for (int i = 0; i < args.Length - 1; i++)
             {
@@ -860,7 +1229,7 @@ SET OPTIONS:
                     i++;
                 }
             }
-            Console.WriteLine(changes.Count > 0 ? string.Join(", ", changes) : "(no changes)");
+            Console.WriteLine(changes.Count > 0 ? TerminalFrame.HumanText(string.Join(", ", changes)) : "(no changes)");
         }
 
         // ═══════════════════════════════════════════
@@ -871,21 +1240,34 @@ SET OPTIONS:
         {
             if (args.Length == 0 || args.Contains("--help"))
             {
-                Console.WriteLine(@"
+                WriteHelp(@"
 USAGE: audioauditorcli info <file> [options]
 
 Show detailed analysis for a single audio file.
 
 OPTIONS:
-  --thorough         Enable silence, DR, true peak, LUFS, and BPM analysis
+  --thorough         Enable silence, DR, true peak, LUFS, and BPM analysis,
+                     plus up to 12 local neural AI regions
   --silence          Enable silence detection
   --dynamic-range    Enable dynamic range measurement
   --true-peak        Enable true peak measurement
   --lufs             Enable LUFS measurement
+  --hdcd             Detect HDCD in 16-bit CD-format files (needs FFmpeg)
+  --8d               Detect 8D mixes (a stereo image circling the listener)
+  --no-resolution    Skip the bit-depth and hi-res evidence check
+  --flag-hi-res-upsample
+                     Flag likely 44.1/48 kHz upsampling as FAKE (default)
+  --no-flag-hi-res-upsample
+                     Keep likely hi-res upsampling separate from FAKE
+  --defects          Scan for suspected audio defects
+  --no-defects       Disable audio defect scanning
+  --defect-sensitivity <conservative|sensitive>  Choose the defect detection preset
   --bpm              Enable BPM detection
   --experimental-ai  Enable experimental spectral AI detection
-  --shlabs           Enable SH Labs AI detection
-  --no-ai            Disable the standard AI watermark detector
+  --cosmic           Also check the file with COSMIC (uploads it; needs a
+                     COSMIC API key in COSMIC_API_KEY or saved in the app)
+  --ai               Enable local AI provenance and watermark checks (off by default)
+  --no-ai            Disable local AI provenance and metadata checks
   --always-full      Always run a full-file pass even when detectors are off
   --cutoff-allow <hz> Don't flag as fake when frequency cutoff >= this Hz (default 19600)
   --no-cutoff-allow  Turn off the frequency-cutoff allowance
@@ -897,19 +1279,34 @@ OPTIONS:
   --no-true-peak     Disable true peak measurement
   --no-lufs          Disable LUFS measurement
   --no-bpm           Disable BPM detection
-  --fast             Force fast scan by disabling full-track detectors
+  --fast             Disable full-track measurements and skip local neural AI models
+
+REMOTE VERIFICATION (explicitly authorize uploads for this run):
+  --openai           Authorize OpenAI segment uploads (OPENAI_API_KEY or saved key;
+                     not eligible for zero retention)
+  --resemble         Authorize full-file Resemble Detect + Watermark uploads
+                     (RESEMBLE_API_KEY or saved key; requests zero retention;
+                     both checks may be billed; cancellation may not stop charges)
 ");
                 return 0;
             }
 
             var analysisSettings = CreateAnalysisSettingsSnapshot();
-            bool shLabs = false;
+            bool cosmic = false;
+            bool openAi = false, resemble = false;
             string? fileArg = null;
             for (int i = 0; i < args.Length; i++)
             {
-                if (TryApplyAnalysisToggle(args[i], ref analysisSettings, out bool enableShLabs))
+                if (args[i].Equals("--openai", StringComparison.OrdinalIgnoreCase)) { openAi = true; continue; }
+                if (args[i].Equals("--resemble", StringComparison.OrdinalIgnoreCase)) { resemble = true; continue; }
+                if (TryParseDefectSensitivity(args, ref i, ref analysisSettings, out var defectError))
                 {
-                    shLabs |= enableShLabs;
+                    if (defectError != null) return Error(defectError);
+                    continue;
+                }
+                if (TryApplyAnalysisToggle(args[i], ref analysisSettings, out bool enableCosmic))
+                {
+                    cosmic |= enableCosmic;
                     continue;
                 }
                 if (args[i].Equals("--cutoff-allow", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
@@ -921,6 +1318,7 @@ OPTIONS:
                 }
                 if (!args[i].StartsWith("-") && fileArg == null)
                     fileArg = args[i];
+                else return Error($"Unknown or incomplete option: {args[i]}");
             }
 
             if (fileArg == null)
@@ -929,52 +1327,104 @@ OPTIONS:
             if (!File.Exists(filePath))
                 return Error($"File not found: {filePath}");
 
-            Console.WriteLine($"Analyzing: {Path.GetFileName(filePath)}...\n");
-
-            var result = AnalyzeFileWithTimeout(filePath, analysisSettings, CancellationToken.None, out _);
-
-            // Run SH Labs if requested
-            if (shLabs)
+            if (!TryCreateRemoteVerifiers(openAi, resemble, out var verifiers, out string providerError)) return Error(providerError);
+            using var cancellation = new CancellationTokenSource();
+            ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; cancellation.Cancel(); };
+            Console.CancelKeyPress += cancel;
+            try
             {
-                var (daily, monthly) = SHLabsDetectionService.GetQuota();
-                if (daily > 0 && monthly > 0)
-                {
-                    Console.WriteLine("Running SH Labs AI detection...");
-                    try
-                    {
-                        var shResult = await SHLabsDetectionService.AnalyzeAsync(result.FilePath);
-                        if (shResult != null)
-                        {
-                            result.SHLabsScanned = true;
-                            result.SHLabsPrediction = shResult.Prediction;
-                            result.SHLabsProbability = shResult.Probability;
-                            result.SHLabsConfidence = shResult.Confidence;
-                            result.SHLabsAiType = shResult.MostLikelyAiType;
-                        }
-                    }
-                    catch { }
-                    Console.WriteLine();
-                }
-                else
-                {
-                    Console.WriteLine($"SH Labs: No quota remaining (daily: {daily}, monthly: {monthly}).\n");
-                }
+
+            Console.WriteLine($"Analyzing: {TerminalFrame.HumanText(Path.GetFileName(filePath))}...\n");
+
+            var result = AnalyzeFileWithTimeout(filePath, analysisSettings, cancellation.Token, out _);
+            await VerifyRequestedProvidersAsync(result, verifiers, cancellation.Token);
+
+            if (cosmic)
+            {
+                await RunCosmicAsync(new List<AudioFileInfo> { result }, json: false, cancellation.Token);
+                Console.WriteLine();
             }
 
             PrintDetailedInfo(result);
             return 0;
+            }
+            finally { Console.CancelKeyPress -= cancel; }
         }
 
-        static bool TryApplyAnalysisToggle(string arg, ref AnalysisSettingsSnapshot settings, out bool enableShLabs)
+        /// <summary>
+        /// Checks <paramref name="results"/> with COSMIC, three at a time (the most analyses a paid
+        /// account may have waiting). Typing --cosmic is the consent to upload; the key comes from
+        /// COSMIC_API_KEY or, failing that, the one saved in the app.
+        /// </summary>
+        static async Task RunCosmicAsync(List<AudioFileInfo> results, bool json, CancellationToken cancellationToken = default,
+            Func<AudioFileInfo, ScanProviderContext>? scanContext = null)
         {
-            enableShLabs = false;
+            bool offline = AudioAuditorSettings.OfflineMode;
+            if (offline) Console.Error.WriteLine("COSMIC verification is disabled in Offline Mode.");
+            string key = "";
+            if (!offline)
+            {
+                key = Environment.GetEnvironmentVariable("COSMIC_API_KEY") ?? "";
+                if (string.IsNullOrWhiteSpace(key))
+                    key = CredentialStore.Load().GetValueOrDefault(CosmicDetectionService.CredentialKey, "");
+            }
+            bool missingKey = string.IsNullOrWhiteSpace(key);
+            if (!offline && missingKey)
+                Console.Error.WriteLine("COSMIC: no API key. Set COSMIC_API_KEY, or save a key in the app's Settings > Analysis > AI Detection. Get one at cosmic.audio.");
+
+            var targets = results.Where(r => CosmicDetectionService.AcceptsExtension(r.FilePath)
+                && (scanContext == null || !TryReuseScanProvider(r, scanContext(r), CosmicDetectionService.DetectorId))).ToList();
+            if (targets.Count == 0) return;
+            bool unavailable = offline || missingKey;
+            if (!json && !unavailable)
+                Console.WriteLine($"\nChecking {targets.Count:N0} {Noun(targets.Count, "file")} with COSMIC (uploading to cosmic.audio)...");
+
+            // The service returns a typed unavailable result for either early-exit condition. Running
+            // that no-network path keeps strict status, JSON evidence, and checkpoints truthful.
+            var service = new CosmicDetectionService(() => key);
+            int done = 0;
+            await Parallel.ForEachAsync(targets, new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = cancellationToken }, async (r, token) =>
+            {
+                if (scanContext != null)
+                    await CheckScanProviderAsync(r, scanContext(r), CosmicDetectionService.DetectorId,
+                        ct => service.AnalyzeAsync(r.FilePath, r.DurationSeconds, ct), token);
+                else
+                    r.AiEvidenceReport.Replace(await service.AnalyzeAsync(r.FilePath, r.DurationSeconds, token));
+                int n = Interlocked.Increment(ref done);
+                if (!json && !unavailable) WriteProgress($"  [{n}/{targets.Count}] {n * 100 / targets.Count}%");
+            });
+            if (!json && !unavailable) Console.WriteLine();
+        }
+
+        static bool TryApplyAnalysisToggle(string arg, ref AnalysisSettingsSnapshot settings, out bool enableCosmic)
+        {
+            enableCosmic = false;
             switch (arg.ToLowerInvariant())
             {
+                case "--defects":
+                    settings = settings with { EnableAudioDefects = true };
+                    return true;
+                case "--no-defects":
+                    settings = settings with { EnableAudioDefects = false };
+                    return true;
+                case "--integrity":
+                    settings = settings with { EnableIntegrityVerification = true };
+                    return true;
+                case "--no-integrity":
+                    settings = settings with { EnableIntegrityVerification = false };
+                    return true;
+                case "--ai":
+                    settings = settings with { EnableDefaultAiDetection = true };
+                    return true;
                 case "--experimental-ai":
                     settings = settings with { EnableExperimentalAi = true };
                     return true;
+                case "--cosmic":
+                    enableCosmic = true;
+                    return true;
                 case "--shlabs":
-                    enableShLabs = true;
+                    // Accepted so existing scripts don't break, but it does nothing now.
+                    Console.Error.WriteLine("--shlabs is no longer supported. Use --cosmic (needs a COSMIC API key).");
                     return true;
                 case "--silence":
                     settings = settings with { EnableSilenceDetection = true };
@@ -994,6 +1444,8 @@ OPTIONS:
                 case "--thorough":
                     settings = settings with
                     {
+                        EnableDefaultAiDetection = true,
+                        AiDetectionMode = AiDetectionMode.Thorough,
                         EnableSilenceDetection = true,
                         EnableDynamicRange = true,
                         EnableTruePeak = true,
@@ -1006,6 +1458,30 @@ OPTIONS:
                     return true;
                 case "--no-mqa":
                     settings = settings with { EnableMqaDetection = false };
+                    return true;
+                case "--hdcd":
+                    settings = settings with { EnableHdcdDetection = true };
+                    return true;
+                case "--no-hdcd":
+                    settings = settings with { EnableHdcdDetection = false };
+                    return true;
+                case "--8d":
+                    settings = settings with { Enable8DDetection = true };
+                    return true;
+                case "--no-8d":
+                    settings = settings with { Enable8DDetection = false };
+                    return true;
+                case "--resolution":
+                    settings = settings with { EnableBitDepthAnalysis = true };
+                    return true;
+                case "--no-resolution":
+                    settings = settings with { EnableBitDepthAnalysis = false };
+                    return true;
+                case "--flag-hi-res-upsample":
+                    settings = settings with { FlagHiResUpsamplingAsFake = true };
+                    return true;
+                case "--no-flag-hi-res-upsample":
+                    settings = settings with { FlagHiResUpsamplingAsFake = false };
                     return true;
                 case "--no-silence":
                     settings = settings with { EnableSilenceDetection = false };
@@ -1037,11 +1513,16 @@ OPTIONS:
                 case "--fast":
                     settings = settings with
                     {
+                        AiDetectionMode = AiDetectionMode.Fast,
+                        EnableAudioDefects = false,
                         EnableDynamicRange = false,
                         EnableTruePeak = false,
                         EnableLufs = false,
                         EnableSilenceDetection = false,
-                        EnableBpmDetection = false
+                        EnableBpmDetection = false,
+                        EnableBitDepthAnalysis = false,
+                        EnableHdcdDetection = false,
+                        Enable8DDetection = false
                     };
                     return true;
                 default:

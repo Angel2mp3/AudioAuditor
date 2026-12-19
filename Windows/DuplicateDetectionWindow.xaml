@@ -11,7 +11,7 @@
         AllowsTransparency="True">
 
     <Border CornerRadius="10" Background="{DynamicResource WindowBg}"
-            BorderBrush="{DynamicResource Border}" BorderThickness="1">
+            BorderBrush="{DynamicResource BorderColor}" BorderThickness="1">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="40"/>
@@ -38,20 +38,25 @@
             <StackPanel Grid.Row="1" Margin="16,8,16,0" Orientation="Horizontal">
                 <Button x:Name="BtnScan" Content="Scan for Duplicates" Click="Scan_Click" Cursor="Hand"
                         Padding="14,6" Background="{DynamicResource AccentColor}" Foreground="White"
-                        BorderBrush="Transparent" FontWeight="SemiBold" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"/>
+                        BorderBrush="Transparent" FontWeight="SemiBold" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
+                        ToolTip="Groups files with matching tags, or the same size and duration."/>
+                <Button x:Name="BtnAudioScan" Content="Match by Audio" Click="AudioScan_Click" Cursor="Hand" Margin="8,0,0,0"
+                        Padding="14,6" Background="{DynamicResource ButtonBg}" Foreground="{DynamicResource TextPrimary}"
+                        BorderBrush="{DynamicResource BorderColor}" FontWeight="SemiBold" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"
+                        ToolTip="Compares audio fingerprints, so the same recording matches across formats, bitrates and tags. Uses fpcalc (Chromaprint); results are remembered for unchanged files."/>
                 <TextBlock x:Name="ProgressText" Foreground="{DynamicResource TextMuted}" FontSize="12"
                            FontFamily="{DynamicResource AppFontFamily}" VerticalAlignment="Center" Margin="12,0,0,0"/>
             </StackPanel>
 
             <!-- Results -->
-            <Border Grid.Row="2" Margin="16,10,16,0" BorderBrush="{DynamicResource Border}" BorderThickness="1"
+            <Border Grid.Row="2" Margin="16,10,16,0" BorderBrush="{DynamicResource BorderColor}" BorderThickness="1"
                     CornerRadius="4" Background="{DynamicResource InputBg}">
                 <TreeView x:Name="ResultTree" Background="Transparent" BorderThickness="0"
                           Foreground="{DynamicResource TextPrimary}" FontSize="12" FontFamily="{DynamicResource AppFontFamily}"/>
             </Border>
 
             <!-- Summary -->
-            <TextBlock Grid.Row="3" x:Name="SummaryText" Foreground="{DynamicResource TextMuted}" FontSize="12"
+            <TextBlock Grid.Row="3" x:Name="SummaryText" Foreground="{DynamicResource TextMuted}" FontSize="12" TextWrapping="Wrap"
                        FontFamily="{DynamicResource AppFontFamily}" Margin="16,8,16,14"/>
         </Grid>
     </Border>

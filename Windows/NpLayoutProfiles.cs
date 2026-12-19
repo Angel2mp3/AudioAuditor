@@ -98,10 +98,10 @@ namespace AudioQualityChecker
             // Per-context size/offset bundle for the current state
             NpLoadActiveLayoutProfile(fs, _npVisualizerEnabled);
 
-            // Reflect into the popup sliders if it's open, then apply visuals
-            if (NpLayoutPopup?.IsOpen == true)
-                NpSeedLayoutSliders(fs);
-            NpApplyFullscreenScaling(fs);
+            // Reflect into the menu's sliders if it's open, then apply visuals
+            if (NpMenuOpen)
+                NpSeedLayoutSliders();
+            NpApplyLayoutSizes();
             NpApplyCoverGlowScale();
             NpApplyCoverShape();
             NpApplyFocusedLyricsEffects();
@@ -123,7 +123,8 @@ namespace AudioQualityChecker
                 confirmLabel: "Delete",
                 onConfirm: () =>
                 {
-                    NpLayoutProfileStore.DeleteProfile(name);
+                    try { NpLayoutProfileStore.DeleteProfile(name); }
+                    catch (Exception ex) { ShowThemedNotice("Couldn't delete profile", ex.Message); return; }
                     NpRefreshLayoutProfilesList();
                     ShowThemedNotice("Profile deleted", $"“{name}” was removed.");
                 });
@@ -132,14 +133,16 @@ namespace AudioQualityChecker
         private void NpLayoutProfileMoveUp_Click(object sender, RoutedEventArgs e)
         {
             if (sender is not Button btn || btn.Tag is not string name) return;
-            NpLayoutProfileStore.MoveProfile(name, -1);
+            try { NpLayoutProfileStore.MoveProfile(name, -1); }
+            catch (Exception ex) { ShowThemedNotice("Couldn't move profile", ex.Message); return; }
             NpRefreshLayoutProfilesList();
         }
 
         private void NpLayoutProfileMoveDown_Click(object sender, RoutedEventArgs e)
         {
             if (sender is not Button btn || btn.Tag is not string name) return;
-            NpLayoutProfileStore.MoveProfile(name, +1);
+            try { NpLayoutProfileStore.MoveProfile(name, +1); }
+            catch (Exception ex) { ShowThemedNotice("Couldn't move profile", ex.Message); return; }
             NpRefreshLayoutProfilesList();
         }
 

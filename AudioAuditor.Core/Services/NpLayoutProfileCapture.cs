@@ -21,7 +21,7 @@ namespace AudioQualityChecker.Services
             "NpBackgroundHorizontalPosition", "NpBackgroundVerticalPosition",
             "NpBackgroundZoom", "NpBackgroundBlur", "NpBackgroundBrightness",
             // Bottom-bar button arrangement
-            "NpButtonOrder", "NpButtonHidden",
+            "NpButtonOrder", "NpButtonHidden", "NpTransportOrder", "NpToolbarPreset",
             // Windowed (viz off)
             "NpCoverSize", "NpTitleSize", "NpSubTextSize", "NpLyricsSize", "NpVizSize",
             "NpLyricsOffsetX", "NpCoverOffsetX", "NpCoverOffsetY", "NpTitleOffsetX",
@@ -65,6 +65,9 @@ namespace AudioQualityChecker.Services
         public static void Apply(NpLayoutProfile profile)
         {
             if (profile?.Values == null) return;
+            // Old profiles contain complete arrangements but no preset marker.
+            if (!profile.Values.ContainsKey("NpToolbarPreset"))
+                NowPlayingSettings.NpToolbarPreset = "Custom";
             foreach (var key in ProfileKeys)
             {
                 if (!profile.Values.TryGetValue(key, out var raw)) continue;

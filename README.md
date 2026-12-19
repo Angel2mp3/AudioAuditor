@@ -11,13 +11,24 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/.NET-8.0-512BD5?style=round" alt=".NET 8"/>
-  <img src="https://img.shields.io/badge/License-Apache%202.0-89276f?style=round" alt="Apache 2.0 License"/>
+  <img src="https://img.shields.io/badge/.NET-10.0-512BD5?style=round" alt=".NET 10"/>
+  <img src="https://img.shields.io/badge/License-GPLv3-89276f?style=round" alt="GPL-3.0-only"/>
   <br/>
-  <a href="https://github.com/Angel2mp3/AudioAuditor/releases"><img src="https://img.shields.io/github/downloads/Angel2mp3/AudioAuditor/total?style=round&color=4F50C6" alt="Downloads"/></a>
-  <a href="https://ko-fi.com/angelsoftware"><img src="https://img.shields.io/badge/Support-Ko--fi-f26b2e?style=round&logo=ko-fi&logoColor=white" alt="Support on Ko-fi"/></a>
-  <a href="https://github.com/Angel2mp3/AudioAuditor"><img src="https://img.shields.io/badge/GUI-Windows-0060BF?style=round" alt="GUI: Windows"/></a>
-  <a href="https://github.com/Angel2mp3/AudioAuditor/tree/main/AudioAuditorCLI"><img src="https://img.shields.io/badge/CLI-Windows%20%2B%20Linux-1B1C31?style=round" alt="CLI: Windows + Linux"/></a>
+  <a href="https://github.com/Angel2mp3/AudioAuditor/releases">
+    <img src="assets/downloads.svg" alt="Downloads"/>
+  </a>
+  <a href="https://ko-fi.com/angelsoftware">
+    <img src="https://img.shields.io/badge/Support-Ko--fi-f26b2e?style=round&logo=ko-fi&logoColor=white" alt="Support on Ko-fi"/>
+  </a>
+  <a href="https://github.com/Angel2mp3/AudioAuditor">
+    <img src="https://img.shields.io/badge/GUI-Windows-0060BF?style=round" alt="GUI: Windows"/>
+  </a>
+  <a href="https://github.com/Angel2mp3/AudioAuditor/releases">
+    <img src="https://img.shields.io/badge/GUI-Linux%20Beta-4f50c6?style=round" alt="GUI: Linux Beta"/>
+  </a>
+  <a href="https://github.com/Angel2mp3/AudioAuditor/tree/main/AudioAuditorCLI">
+    <img src="https://img.shields.io/badge/CLI-Windows%20%2B%20Linux-1B1C31?style=round" alt="CLI: Windows + Linux"/>
+  </a>
 </p>
 
 <br/>
@@ -27,9 +38,15 @@
 </p>
 
 <p align="center">
-  <a href="https://www.softpedia.com/get/Multimedia/Audio/AudioAuditor.shtml" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/Softpedia-5%2F5%20editorial%20review-00205C?style=round" alt="Softpedia — 5/5 Editorial Review"/></a>
-  <a href="https://bedroomproducersblog.com/2026/07/28/audioauditor/" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/BPB-Featured%20article-33373A?style=round" alt="Bedroom Producers Blog — Featured Article"/></a>
-  <a href="https://fmhy.net/audio#spectrum-analyzers" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/FMHY-Curated%20listing-6B65AE?style=round" alt="FMHY — Curated Listing"/></a>
+  <a href="https://www.softpedia.com/get/Multimedia/Audio/AudioAuditor.shtml" target="_blank" rel="noopener noreferrer">
+    <img src="https://img.shields.io/badge/Softpedia-5%2F5%20editorial%20review-00205C?style=round" alt="Softpedia — 5/5 Editorial Review"/>
+  </a>
+  <a href="https://bedroomproducersblog.com/2026/07/28/audioauditor/" target="_blank" rel="noopener noreferrer">
+    <img src="https://img.shields.io/badge/BPB-Featured%20article-33373A?style=round" alt="Bedroom Producers Blog — Featured Article"/>
+  </a>
+  <a href="https://fmhy.net/audio#spectrum-analyzers" target="_blank" rel="noopener noreferrer">
+    <img src="https://img.shields.io/badge/FMHY-Curated%20listing-6B65AE?style=round" alt="FMHY — Curated Listing"/>
+  </a>
 </p>
 
 <p align="center">
@@ -40,7 +57,7 @@
 
 ---
 
-> 🛡️ **Official downloads only:** [audioauditor.org](https://audioauditor.org/) and [GitHub](https://github.com/Angel2mp3/AudioAuditor). Any other source is unofficial and may contain malware.
+> **Official downloads:** [audioauditor.org](https://audioauditor.org/) and [GitHub releases](https://github.com/Angel2mp3/AudioAuditor/releases). Compare the file’s SHA-256 hash with the matching `.sha256` file on GitHub. Forks and source builds are welcome.
 
 ---
 
@@ -48,7 +65,7 @@
 
 <p align="center">
   <a href="#overview"><kbd>Overview</kbd></a>
-  <a href="#screenshots"><kbd>Screenshots</kbd></a>
+  <a href="#whats-improved-in-v30"><kbd>New in v3.0</kbd></a>
   <a href="#features"><kbd>Features</kbd></a>
   <a href="#getting-started"><kbd>Getting Started</kbd></a>
   <a href="#usage"><kbd>Usage</kbd></a>
@@ -68,292 +85,143 @@
 
 ## Overview
 
-**AudioAuditor** is a feature-rich audio analysis app for Windows that analyzes your audio files to detect **fake lossless**, verify **true quality**, identify **clipping**, detect **MQA encoding**, detect **AI-generated audio**, estimate **effective frequency cutoffs**, and much more — all wrapped in a sleek, themeable interface with a built-in audio player, equalizer, spatial audio, spectrogram viewer, and real-time visualizer.
+**AudioAuditor** is an audio analysis app for Windows, with a desktop beta for Linux, that checks for **suspected lossy-to-lossless transcodes**, **clipping**, **MQA encoding**, and **supported AI provenance and watermark signals**, estimates **frequency cutoffs**, and displays audio measurements and metadata. It includes a themeable interface, audio player, equalizer, spatial audio, spectrogram viewer, and real-time visualizer.
 
 Whether you're an audiophile verifying your FLAC collection, a music producer checking masters, or just curious about the true quality of your library, AudioAuditor gives you the data you need at a glance.
 
 ---
 
-## Screenshots
+## What's improved in v3.0?
 
-<p align="center">
-  <img width="1599" height="867" alt="AudioAuditor main window using the blurple theme" src="https://github.com/user-attachments/assets/f3ff6ceb-bea6-483f-8d38-53395e0dbfe0" />
-  <br/>
-  <img width="1599" height="867" alt="AudioAuditor main window using the amethyst theme" src="https://github.com/user-attachments/assets/ae5a5a01-ebad-453d-9bed-a105de3be576" />
-  <img width="1483" height="762" alt="AudioAuditor CLI running a scan" src="https://github.com/user-attachments/assets/4efa884a-0e9e-4ed6-a90e-4505baa33c50" />
+v3.0 makes large libraries easier to work with, brings COSMIC into the AI checks, and adds more ways to inspect and play your audio. Results are easier to review, and everyday tasks do less repeated work.
 
-</p>
+- **Linux desktop beta:** the desktop app is available for Linux x64 and ARM64 as an AppImage, a .deb package or a .tar.xz archive, with the same analysis engine and settings as Windows. A macOS desktop build is not released yet.
+- **Smoother everyday use:** start supported tracks sooner, switch songs with less repeated work, and spend less time opening Settings or preparing large imports.
+- **COSMIC AI detection:** add an optional check for AI-generated music using a personal COSMIC API key, with upload approval and account-based allowance or billing.
+- **More audio formats:** scan, play and convert TrueHD/MLP, inspect Dolby Digital Plus and Atmos information, identify AAC profiles such as xHE-AAC, IAMF, MPEG-H and OptimFROG files, and choose tracks and presentations. Some formats need the optional tools.
+- **Clearer audio checks:** compare tagged BPM with an independent estimate, check for file damage, spot padded 24-bit and upsampled hi-res files, detect HDCD, and see the evidence and limits behind quality and AI results.
+- **Easier library tools:** reopen saved reports, export without blocking the window, and use expanded CLI commands with resumable scans. Setup guides and folder summaries make the new options easier to find.
+- **Faster, clearer scans:** every check is labelled quick, moderate, slow or very slow, long scans offer to skip the slower checks for that scan only, and the spectrogram and visualizer are no longer drawn while Now Playing or a minimized window hides them.
+- **A better spectrogram:** a redesigned large viewer with fitted axes and a level readout, a Look menu and Expand button on the small view, dBFS levels, more color maps and windows, and a cutoff line that shows the evidence behind a verdict.
+
+The [release highlights and three measured performance improvements](CHANGELOG.md#measured-performance-improvements) include measurement conditions and workload limits. Expand the changelog sections for the detailed changes.
 
 ---
 
 ## Features
 
-### Core Analysis
-- **Fake Lossless Detection** — Identifies files that claim to be high-quality but are actually upsampled from lower bitrate sources by analyzing spectral content and effective frequency cutoff
-- **Spectral Frequency Analysis** — FFT-based spectral analysis (4096-point, Hanning-windowed) determines the true effective frequency ceiling of your audio
-- **Clipping Detection** — Digital clipping scan with percentage and sample-count reporting; thorough mode detects clipping even when audio has been scaled down by up to 0.5 dB, reported as "SCALED (dB, %)"
-- **MQA Detection** — Identifies MQA and MQA Studio encoded files, reports original sample rate and encoder info
-- **AI-Generated Audio Detection** — Scans metadata tags, raw byte patterns, and content provenance markers (C2PA) to identify AI-generated music from 20 named services including Suno, Udio, AIVA, Boomy, Stable Audio, Riffusion, ElevenLabs, and Google Lyria. Features confidence scoring weighted by evidence strength, false-positive filtering against known DAWs/encoders, AI watermark detection (AudioSeal, SynthID, WavMark), experimental spectral analysis (7 checks), and SH Labs API integration. The AI column reflects results from **all** enabled detection sources — standard, experimental, and SH Labs — and names which tier of evidence the verdict rests on
-- **Optimizer Detection** — Detects files that have been processed through audio "optimizers"
-- **BPM Detection** — Algorithmic beat detection with tag-based BPM fallback
-- **Replay Gain** — Extracts and displays Replay Gain metadata from tags
-- **Comprehensive Metadata** — Artist, title, sample rate, bit depth, channels, duration, file size, and bitrate (reported vs. actual)
-- **Fake Stereo Detection** — Detects mono-duplicated or artificially widened stereo files incorrectly labeled as stereo
-- **True Peak Measurement** — Inter-sample true peak level (dBTP) using 4× oversampling, displayed in a dedicated column
-- **LUFS Measurement** — Integrated loudness (LUFS / LKFS) per ITU-R BS.1770 with K-weighting
-- **Rip/Encode Quality Detection** — Detects bad rips by analyzing zero-sector gaps, clicks/pops, stuck samples, and bit truncation. Opt-in via Settings → Analysis
-- **Silence Detection** — Detects excessive silence gaps with configurable threshold (default 500 ms) and edge skip zone to avoid false positives on intros/outros
-- **Frequency Cutoff Allow** — Files whose cutoff meets or exceeds a configurable Hz threshold (default 19,600 Hz) are not flagged as low-quality upconverts
-- **Always Full Analysis** — Force a complete sample pass even when individual detectors are disabled
-- **AcoustID Fingerprinting** — Identify unknown tracks via audio fingerprint against the AcoustID/MusicBrainz database; auto-downloads fpcalc
-- **Improved Bitrate Analysis** — Avoids simplistic "320 kbps" labeling for files with steep lowpass filters using a band-energy-drop method; lossless formats (FLAC/WAV/AIFF/APE/WV) report their actual file data rate instead of a lossy-equivalent estimate
-- **Custom FLAC Decoder** — Managed FLAC decoder handles files that NAudio cannot decode natively, ensuring full analysis and playback coverage
-- **Full Metadata Editor** - Full menu for editing, adding, or removing metadata in an audio file, including search buttons to auto-search for the metadata for you
-- **Update Checker** — Optionally silently checks for updates in the background each time the program starts
+This is the short tour. The [full feature reference](FEATURES.md) lists every option, and the in-app **Guide** explains what each result means and where it can mislead you.
+
+### Checks and measurements
+
+Quality and format checks run on every scan. Everything else is optional, so you pay only for what you switch on.
+
+- **Quality verdict** — A frequency-cutoff analysis flags files whose spectrum looks like a lossy source saved as lossless (FAKE), with REAL, UNKNOWN, OPTIMIZED and CORRUPTED as the other outcomes. It is evidence, not proof: band-limited masters can look suspicious too. An optional deep transcode check (MDCT frame alignment) looks for traces a cutoff cannot see, and never marks a file FAKE by itself.
+- **Measurements** — Clipping (including peaks scaled down afterwards), true peak, integrated loudness (LUFS), dynamic range, silence and gaps, reported versus detected BPM, Replay Gain, fake stereo, bit depth and hi-res evidence, MQA, HDCD and "8D" mixes.
+- **Strict hi-res verdict** — **Flag likely hi-res upsampling as FAKE** treats a steep 44.1/48 kHz source-limit wall in a higher-rate lossless file as FAKE. It is on by default; turn it off to keep this evidence separate in Resolution. Change it in Settings → Analysis, first-run setup, or the V3 upgrade guide, then reanalyze affected files.
+- **Integrity and defects** — Optional deep integrity verification reads files end to end. The audio defect scanner looks for clicks, dropouts, stuck samples and abrupt cuts and lets you review them on a waveform.
+- **AI evidence (beta)** — Content Credentials, decoded watermarks from an optional local detector pack, metadata markers, experimental acoustic checks, and opt-in online providers, each reported separately instead of as one percentage.
+- **Identification and logs** — AcoustID fingerprinting, and scoring of EAC, XLD and whipper rip logs through the optional cambia tool.
+
+### How long a scan takes
+
+Scan speed depends mostly on which checks are on, then on how many files you add. Each optional check adds work for every track, so a big library multiplies it. These labels come from timing each check on its own over a mix of lossless files on one computer; they show the order of cost, not a promise of seconds.
+
+| Cost | Checks |
+|---|---|
+| **Quick** | Clipping, fake stereo, MQA, bit depth and hi-res, HDCD, silence, dynamic range, 8D, experimental spectral AI |
+| **Moderate** | Integrated loudness (LUFS), true peak |
+| **Slow** | BPM, deep transcode check (MDCT) |
+| **Very slow** | Deep integrity verification, audio defects |
+| **Varies** | Local AI models (depends on what is installed and the scan mode), online checks (upload time) |
+
+The setup screen and **Settings → Analysis → Scan speed** show the same labels. When you add files that would take about five minutes or more, AudioAuditor shows an estimate and offers to skip the slower checks **for that scan only**; your saved settings never change, and **Refresh** runs the skipped checks later. Files already in the scan cache don't count toward the estimate. The prompt can be turned off and back on in Settings. Scans of unchanged files are served from the cache, and Settings → Performance controls how many files are analyzed at once.
+
+### Spectrogram
+
+The spectrogram is shown in two places that share their settings.
+
+**The small spectrogram under the library** follows your selection.
+
+- **Look** menu for the color map and analysis window, plus **Log/Linear**, **Mono/L-R** (the difference between channels) and **Full/End** (the last 10 seconds, for fade-outs) buttons.
+- **Expand** (or a double-click on the picture) opens the large viewer with the same channel, scale and end view.
+- Mouse-wheel zoom up to 20 times with a scrollbar for panning; the part you can see is redrawn sharply shortly after you stop scrolling. Hover the frequency labels to see how the picture was rendered.
+- **Visualizer** swaps it for the live audio visualizer; the visualizer draws only while it is the view on screen, and the small spectrogram is not generated while Now Playing or a minimized window hides it.
+- Save as a labelled PNG from the right-click menu or with Ctrl+Shift+S. Saving several files at once numbers repeated names instead of overwriting.
+
+**The large spectrogram viewer** (right-click a file → **Spectrogram → View Spectrogram**, Ctrl+Shift+V, or Expand) is a resizable window built for inspection.
+
+- Opens fitted to the window with Hz, time and level axes that stay in view while you zoom and pan. **Fit** shows the whole recording, **100%** shows one picture pixel per screen pixel, Ctrl+wheel zooms and the wheel pans. Hover for the exact time, frequency and level.
+- Choose Mono, Left, Right or L-R, Log or Linear, the whole recording or its end, and switch **HiFi** (a 16384-point FFT) for sharper frequency detail. Long renders show a percentage.
+- Set the level floor and ceiling with the sliders; **Auto** fits them to the recording's loudest level and **Reset** returns to −130 to 0 dBFS. Pick one of five color maps (classic, Magma, Inferno, Viridis, grayscale) and one of three analysis windows (Kaiser, Blackman-Harris, Hann).
+- Lines at 16, 19 and 20 kHz, and a labelled **cutoff line** at the frequency the scan measured for that file: "Detected cutoff" when the spectrum falls off a wall, "Highest content" when it doesn't.
+- Tracks from a CUE sheet show only their own span, with the time axis starting at 0:00. A status line gives the image size, channel, scale and zoom.
+- **Compare Spectrograms** (select two files) opens a side-by-side view: stacked, a dB-difference map (black where the files match, red where A is louder, blue where B is louder) and a draggable wipe, with offset and merge controls. It states the shared time and frequency range both files were trimmed to.
+
+**Under the hood.** Levels are in dBFS, so a full-scale sine reads 0 dBFS at any FFT size and recordings compare directly. The default is a 4096-point FFT with a Kaiser window, which keeps the area above a lossy cutoff clean; overlapping windows catch short events. Up to 30 spectrograms are cached, and exported images follow the viewer's settings with a time axis and round frequency labels.
+
+**From the command line**, `audioauditorcli spectrogram` renders a whole folder, a random sample, scanned or unscanned files, files with a given status, or the files in a saved report, with the same look, layout and naming options (see [Usage](#usage)).
+
+### Player, Now Playing and visualizer
+
+- **Built-in player** with queue, shuffle, loop modes, crossfade (seven curves), gapless playback, hi-res output, a 10-band parametric equalizer, headphone spatial audio, lyrics (synced, translated, karaoke), favorites and a floating Mini Player.
+- **Now Playing** is a full-panel view with synced lyrics, album-color theming, background effects (Color Drift, Stars, Rain, Snow, Leaves, Underwater) and customizable layouts and layout profiles.
+- **Visualizer** — a 64-band display in six styles (Bars, Mirror, Particles, Circles, Scope, VU Meter) with auto-cycle and its own color theme. It stops when it isn't the visible view — when you switch to the spectrogram, while Now Playing or the Mini Player owns the display, while the window is minimized or hidden, and while playback is paused — and redraws at about half the rate during a scan. **Reduce Motion** and **Battery Saver** stop animations entirely.
+
+### Library tools
+
+- **Batch Editor** — manual edits, auto-tagging from MusicBrainz and other providers, pattern-based renaming, format conversion (including HDCD decoding) and tag clean-up, each with a preview before anything is written.
+- **Metadata tools** — paste metadata, transfer tags between folders, write analysis results into tags, strip tags.
+- **Organizing** — duplicate detection, playlist and CUE import, waveform comparison, sheet-music lookup, six configurable music-service search buttons.
+- **Export** — Excel, CSV, text, PDF and Word reports that can be reopened later, with exports running in the background.
+
+### Appearance, integrations and housekeeping
+
+- Ten themes plus custom themes and fonts, with album-art ColorMatch and a Settings search box.
+- Discord Rich Presence, Windows media controls, and scrobbling to Last.fm, Libre.fm, ListenBrainz and Maloja.
+- A built-in, searchable, offline **Guide**; local-only **Wrapped** listening statistics; session restore and crash recovery; optional verified updates and safety notices; a CLI with resumable scans.
 
 ### Supported Formats
 
-| Lossless | Lossy | Other |
-|----------|-------|-------|
-| FLAC | MP3 | DSF (DSD) |
-| WAV | MP2 | DFF (DSD) |
+51 audio file extensions are accepted; the table groups them by format family. Decoding depends on the stream variant and available tools.
+
+| Lossless | Lossy | Containers & Other |
+|----------|-------|--------------------|
+| FLAC / FLA | MP3 | DSF (DSD) |
+| WAV / BWF / RF64 | MP2 | DFF (DSD) |
 | AIFF / AIF | AAC | AU / SND |
-| APE | OGG | MKA (Matroska) |
+| APE | OGG | MKA / MKV (Matroska) |
 | WV (WavPack) | OPUS | WEBM |
 | ALAC | WMA | 3GP / 3G2 |
-| TTA | M4A / M4B / M4R | AMR |
-| TAK | MP4 | AC3 |
-| | Musepack (MPC / MP+) | |
-| | Speex (SPX) | |
+| TTA | AMR | M4A / M4B / M4R |
+| TAK | AC3 | MP4 |
+| TrueHD (THD / TRUEHD) | EAC3 / EC3 (Dolby Digital Plus) | M2TS / MTS / TS |
+| MLP | Musepack (MPC / MP+) | IAMF / Eclipsa Audio (IAMF) |
+| OptimFROG (OFR) | Speex (SPX) | MPEG-H 3D Audio (MHAS) |
+| | OptimFROG DualStream (OFS) | |
 
-> **Cross-platform note (CLI):** **FLAC, WAV, AIFF, OGG/Vorbis, Opus, MP3/MP2 and DSD** use fully-managed decoders and analyze everywhere with no setup. Every other format in the table is decoded through **ffmpeg**, which AudioAuditor runs as a separate process — so install it to get full coverage on Linux and macOS:
+> **Raw streams and containers:** Raw `.thd`, `.truehd` and `.mlp` streams use the built-in managed decoder without FFmpeg. Supported TrueHD/MLP tracks in `.mka`, `.mkv`, `.mp4`, `.m4a`, `.m2ts`, `.mts` and `.ts` containers need the optional extended-format tools for extraction, then use the same managed decoder. Dolby Digital Plus Atmos checks require the verified tools. Atmos information describes detected signaling, not immersive Atmos rendering.
+
+> **Immersive and newer codecs:** AAC files show their profile in the Format column when it is not plain AAC-LC, so xHE-AAC, HE-AAC and HE-AAC v2 are named instead of passing for ordinary AAC. Windows 11 (22H2 or newer) decodes every xHE-AAC feature; FFmpeg's xHE-AAC support is partial, and a file it can only partly decode is reported as such with no quality verdict. IAMF (the format behind Eclipsa Audio) is identified with its channel or ambisonics layout and plays and is analyzed from its base layer through FFmpeg, without immersive rendering. MPEG-H 3D Audio (the format behind Sony 360 Reality Audio) is identified with its reference layout but cannot be decoded; raw `.iamf` files play but cannot be seeked. OptimFROG files are identified from their header; playing and analyzing them uses your own installed copy of OptimFROG, which AudioAuditor never ships.
+
+> **Container note:** MKA and WEBM are Matroska containers, so the extension does not say what is inside them. AudioAuditor reads the codec ID out of the container and analyzes the file as that codec — FLAC inside an MKA is treated as lossless, Opus is measured against the Opus curve, and the Format column shows the codec it found (`.mka (FLAC)`). Files whose inner codec is not one of the formats above are still read for metadata.
+
+> **Decoder requirements:** **TrueHD/MLP, FLAC, WAV, AIFF, OGG/Vorbis, Opus, MP3/MP2 and DSD** have managed decoding paths. Support still depends on the stream variant, codec, and available decoder; recognizing an extension does not guarantee that every file can be decoded. Other formats may require **ffmpeg**, which AudioAuditor runs as a separate process. Install it for fallback decoding on Linux and macOS:
 >
 > ```
 > sudo apt install ffmpeg      # Debian/Ubuntu
 > brew install ffmpeg          # macOS
 > ```
 >
-> On **Windows**, grab a build from **<https://ffmpeg.org/download.html>** (pick one whose name contains `lgpl`) and either put it on your `PATH` or drop `ffmpeg.exe` into a `third-party\ffmpeg\` folder next to `AudioAuditor.exe`. The Batch Editor's Convert tab has a **"Get ffmpeg…"** button that opens that same page and an **"Open folder"** button that opens the exact folder to drop it in.
+> On **Windows**, grab a build from **<https://ffmpeg.org/download.html>** (pick one whose name contains `lgpl`) and either put it on your `PATH` or drop `ffmpeg.exe` into a `third-party\ffmpeg\` folder next to `AudioAuditor.exe`. Settings > Extended Formats and the Batch Editor offer **Enable extended formats** for automatic verified setup, plus manual executable selection.
 >
-> Run `audioauditorcli --version` to confirm it was found. Without ffmpeg, the managed formats still analyze normally and the rest are read for metadata but skipped for quality analysis. On Windows, AAC/M4A, ALAC, WMA and friends also decode through the built-in Media Foundation codecs, so ffmpeg is only needed there for the formats Windows has no codec for (**APE, WavPack, TAK, Musepack, Speex**).
+> Run `audioauditorcli --version` to check whether ffmpeg was found. Without a usable decoder, AudioAuditor can read supported metadata but cannot perform waveform quality analysis. Windows codec availability varies too; install ffmpeg for formats without a working decoder, including APE, WavPack, TTA, TAK, Musepack, and Speex.
 
-### Built-in Audio Player
-- Full playback controls — Shuffle, Previous, Rewind 5s, Play/Pause, Forward 5s, Next
-- **Shuffle mode** — Toggle shuffle to play tracks in random order; works with auto-play next, manual next/prev, and queue
-- Animated waveform progress bar with smooth edges
-- Volume control with mute toggle (click speaker icon)
-- Click-to-seek slider with drag support
-- Auto-play next track and queue system
-- **Crossfade** with configurable duration (1–30 seconds) and **4 curve types** — Equal Power, Linear, Natural, and Sequential (no overlap). Optional **Crossfade on Manual Skip** toggle
-- **Gapless Playback** — Seamless track transitions with zero silence gap between consecutive tracks
-- Audio normalization toggle (peak-based, targets −1 dB)
-- **Hi-res audio support** — Native playback of high sample-rate audio (96 kHz, 192 kHz, etc.) with automatic fallback resampling if the device can't handle the native rate
-- **Spatial Audio** — Headphone-optimized soundstage widening using crossfeed, HRTF-like interaural time delay, head shadow simulation, and early reflections
-- **10-band Parametric Equalizer** — 32 Hz to 16 kHz with ±12 dB per band, soft clipping protection, collapsible panel, per-band reset, built-in presets, and custom profile save/delete
-- **Seek Safety Protection** — Multi-layered audio safety system prevents loud pops or static when seeking
-- **Loop Modes** — Cycle between Loop Off, Loop All, and Loop One with a single button
-- **Seek Tooltip** — Hovering over the seek slider shows a live time preview that follows your cursor
-- **Favorites** — Star any file to mark it as a favorite; favorites always sort to the top and persist across sessions
-- **Main Window Color Match** — Optionally tint the entire UI dynamically from the currently playing track's album art
-- **Offline Mode** — Disable all network calls with a single toggle
-- **Lyrics Save & Auto-Save** — One-click export of fetched timed lyrics as `.lrc` files, or enable auto-save
-- **Mini Player** — A compact, draggable, **always-on-top** floating window (toolbar button) with cover art, title/artist, transport, seek, volume/mute, and shuffle. It has its own optional inline **Circles** visualizer that runs independently of the main window, and it remembers its style, ColorMatch toggle, and size/position across restarts
+### Built-in Guide
 
-### Now Playing Panel
-- **Immersive full-panel view** — Click the album cover or press the expand button on the playbar to open a two-column Now Playing panel: album art with color-matched glows on the left, synced lyrics on the right
-- **Configurable background effects** — Choose Off, Color Drift, Stars, Rain, Snow, **Leaves**, or **Underwater**. Stars include independent per-star twinkle/parallax and occasional shooting stars; Rain has wind-blown streaks with optional lightning; Snow uses soft drifting flakes; Leaves tumble and sway on the wind; Underwater is a calm deep-sea scene with rising bubbles, drifting light shafts, swaying seaweed, and occasional fish. Effect density, lightning frequency, flake/leaf size, and a global animation speed are all adjustable with theme-matched sliders
-- **Album Color-Match Theming** — Dominant colors extracted from the album art are applied to the panel background, glows, visualizer accent colors, and even the **Windows title bar** (via DWM) for a fully cohesive look
-- **Color Cache** — Cached extracted album-art colors keep skipping and scrolling through Now Playing with **Color Match** enabled smooth and snappy. The cache is always on and always saved to `%APPDATA%\AudioAuditor\`, so the smoothness survives app restarts. It stores a very small amount of color data (a few bytes of RGB per track, with hashed keys — no file paths), and you can clear it any time from Settings → Cache & Files
-- **ColorMatch eyedropper** — Pick up to three colors directly from the album cover to override the extracted palette for the current track; right-click the eyedropper to reset
-- **Synced Lyrics** — Automatic time-synced lyrics from multiple sources: embedded tags, local `.lrc` files, LrcLib, Netease Music, and Musixmatch. Lyrics auto-scroll and highlight the current line; click any line to seek directly to that timestamp. Cycle through providers with the source button. Drag-and-drop `.lrc` files onto the panel to load them instantly
-- **Explicit vs Clean detection** — Reads a version hint from tags (title markers like `(Explicit)`/`[Clean]`/`(Radio Edit)`, ID3v2 `iTunesAdvisory`, MP4 `rtng`) and ranks lyric search candidates so explicit tracks don't get clean lyrics (and vice-versa). A **"Wrong version?"** button in the lyrics header toggles Explicit↔Clean and re-fetches
-- **Censored-lyrics auto-fallback** *(opt-in)* — When a provider returns lyrics with profanity masked by `*****`/`#####`, AudioAuditor automatically tries the next provider for a clean copy
-- **Look Up This Song** — The Now Playing magnifier has its **own** configurable search-service list (up to 6, with custom URLs/icons), separate from the main window's toolbar buttons; one button seeds it from your main-window setup
-- **Focused Lyrics mode** — Keep the active synced lyric line clear while inactive lines are softly blurred for easier reading during playback
-- **Lyrics Off Mode** — Hide lyrics completely to show only album art + visualizer
-- **Lyrics Translation (beta)** — Real-time translation into any supported language; auto-detects the source language or lets you set it manually
-- **Karaoke Mode (beta)** — Word-by-word highlighting that illuminates each word as it's sung with smooth color transitions
-- **Next Track / Artist Preview** — Displays the upcoming track or current artist below the album cover; click to toggle between the two
-- **Dedicated Seek Bar** — Full drag-and-seek slider inside the Now Playing panel with no position jumping while dragging
-- **Visualizer Placement** — Choose between a full-width visualizer bar above the playbar or a compact strip under the album cover
-- **Visualizer Drag-Resize** — Grab the handle between the album art and lyrics to resize the visualizer strip from 40–400 px
-- **Layout Customization** — Adjust album cover size and position, title and artist text size and position, lyrics panel size and position, and visualizer size and position via a live-preview popup organized into collapsible sections. All layout preferences persist across sessions
-- **Layout Profiles** — Save named layouts; profiles are **visualizer-aware**, capturing separate windowed/fullscreen × visualizer-on/off arrangements (sizes, offsets, visualizer height & placement) so one saved look adapts to every mode
-- **Album Cover Glow slider** — Size the halo around the cover from off (`0`) through the default soft glow up to a large bloom (`2.0`); the breathing pulse respects the scale and the setting persists
-- **Auto-Scaling Layout** — The cover, visualizer, and surrounding layout scale proportionally when the visualizer is toggled on or off, so a single slider setting looks right in both modes without needing separate profiles
-- **NP Control Bar** — Shuffle, Loop, Auto-Play, Visualizer, Visualizer Placement, Lyrics Off, Translate, Karaoke, Color Match, Queue, and Settings buttons — all directly accessible from the panel
-- **Queue Button & Popup** — Opens the full Queue window with drag-and-drop reordering, plus an **Up Next** preview showing the next track
+Open **Guide** in the toolbar (or its **More** menu), or **Settings → About → Open guide** for searchable, offline explanations of verdicts, analysis checks, measurements, and scan settings. Help buttons beside analysis controls open the relevant topic. **Quality Details → Understand this verdict** explains a track's status alongside its recorded evidence.
 
-### Spectrogram Viewer
-- Full-resolution spectrogram generation with logarithmic frequency scaling (20 Hz – Nyquist)
-- **Linear frequency scale** — Toggle between logarithmic and linear frequency axis
-- **L-R difference channel** — View Left minus Right channel spectrogram to reveal stereo differences; persists across sessions
-- **Jump to end** — Zoom into the last 10 seconds of a recording to inspect fade-outs and tail content
-- **Mouse wheel zoom** — Scroll to zoom in up to 20x on the spectrogram for detailed inspection; horizontal scrollbar for panning; click the zoom indicator to reset
-- Hanning-windowed FFT with 4096-point resolution; optional **Hi-Fi mode** uses Blackman-Harris windowing with 16384-point FFT for enhanced detail
-- Deep **−130 dB analysis floor** for visibility into low-level content
-- Two color gradients: classic (black → blue → purple → red → orange → yellow → white) and **Scientific Magma** perceptual colormap
-- Frequency axis labels (50 Hz → 20 kHz)
-- **In-memory LRU cache** — Up to 30 spectrograms cached for instant re-opening
-- Export individual spectrograms as labeled PNG files
-- Batch export all spectrograms to a folder
-- Double-click spectrogram to save
-- **View Spectrogram** — Right-click any file to open a dedicated fullscreen spectrogram window with Log/Linear, Mono/L-R, Full/End toggles, and a Save button
-- **Compare Spectrograms** — Select two files and open a side-by-side full-resolution spectrogram view with:
-  - **Stacked** — Top/bottom layout with Fit/Full zoom toggle
-  - **Overlay** — Vertical slide-to-merge with a red-channel **diff heatmap** showing pixel-level differences in the overlap region; includes horizontal Offset slider for alignment and Merge slider for blend control
-  - **Wipe** — Draggable vertical splitter revealing one file on the left and the other on the right
-
-### Real-time Audio Visualizer
-- 64-band FFT frequency visualizer running at 60 FPS
-- **6 visualizer modes** — Bars, Mirror, Particles, Circles, Scope, VU Meter
-- Smooth attack/decay animation with per-mode rendering
-- Log-frequency bar distribution matching human hearing
-- **Independent visualizer theme** — Choose a separate color theme for the visualizer, follow the playbar, or set the playbar to **Follow Theme** and match the app color theme automatically
-- **Auto-cycle mode** — Automatically rotate between selected visualizer modes on a configurable timer (5–60 seconds)
-- **Full volume rendering** — Optional mode that renders the visualizer at full intensity regardless of the current volume level
-- Theme-aware accent colors across all modes
-- Toggle between spectrogram and visualizer views
-
-### Batch Editor
-
-The Batch Editor is one window with five tabs, opened from the grid's right-click menu with any number of files selected. Every tab previews its changes before anything is written, and per-file backups are optional throughout.
-
-- **Manual Edit** — Set any tag field (title, artist, album, album artist, year, genre, composer, comment, disc) across the whole selection at once. Only the fields you tick are written, so everything else is left untouched. Includes track-number tools (one fixed number, or auto-numbering in list order) and full cover-art control: pick one image for all, fetch covers online per album, or strip covers entirely. A one-click "Fill missing fields online" searches the metadata providers and applies high-confidence matches to empty fields only.
-- **Auto-Tag** — Searches MusicBrainz, iTunes, Deezer, TheAudioDB, AcoustID, and Cover Art Archive on open, with optional Discogs and fanart.tv once you supply a token. Files report success or failure as each one finishes, cover thumbnails stream into the list, and an "unmatched" button explains exactly which files could not be matched and why. Understands soundtracks and compilations, and can embed a streaming link in the comment field.
-- **Rename** — The custom-pattern engine with tokens (`{artist}`, `{title}`, `{albumartist}`, `{track3}`, `{disc}`, `{genre}`), case modifiers, configurable track padding, find/replace, and inline-editable proposed names. Whole-name transforms for case, spaces, and stripping `(feat. …)` apply in both manual and smart modes and are remembered between sessions.
-- **Convert** — Converts the selection between MP3, FLAC, WAV, AAC/M4A, OGG Vorbis, Opus, WMA, and AIFF using FFmpeg, carrying tags and embedded cover art across where the target format supports them. Per-codec quality and bitrate controls, a choice of output folder or in-place conversion, and overwrite / delete-original options. FFmpeg runs as a separate process and is never linked, which keeps AudioAuditor under Apache-2.0. If no FFmpeg is found the tab explains where to get one and where to put it; everything else keeps working.
-- **Clean Up** — Strips download, source, and sponsor junk out of free-text tag fields: "downloaded from …", "ripped using …", bare website names, and promo calls-to-action in the Comment and Title fields. Conservative by design — only the matched span is removed rather than the whole field, a Title is never emptied, and a field with no junk in it is left completely untouched. Optionally wipes the Comment field outright instead. Every proposed change is previewed before anything is written.
-
-### Metadata Tools
-- **Paste metadata** — Paste a blob of text and let AudioAuditor work out what goes where. It recognizes a tracklist (numbered lines or `Artist - Title`, fuzzy-matched to your files), a CSV or table (one row per file, matched by a filename column or row order), and a single `Field: value` block applied to every file. You can also copy album-level fields and cover art from one well-tagged master file onto the rest.
-- **Transfer metadata between folders** — Copy tags and cover art from one folder of files onto another, even across formats. Point it at a source folder whose files are well tagged and it matches each of your loaded files to its counterpart by title and filename, with a positional fallback when the counts line up. Files with no close enough match are left untouched rather than guessed at.
-- **Write analysis to files** — Write AudioAuditor's own measurements back into the audio files: a dedicated custom tag per metric plus a single human-readable summary line in the comment field. Pick exactly which metrics to write. Tags go into the containers a file already carries, so a FLAC does not come back with an ID3 tag stapled to it.
-- **Batch Metadata Editor** — Select multiple files and fetch missing tags from online providers (MusicBrainz and others). Pick which fields (title, artist, album, album-artist, year, track/disc, genre, composer, lyrics, cover art…) and providers to use, **preview every proposed change** in a grid, then apply. "Missing-only" by default so existing tags aren't clobbered
-- **Metadata Strip Tool** — Remove all metadata tags from selected audio files (ID3, Vorbis, APE, M4A)
-
-### Tools & Batch Operations
-- **CD Rip Checker** — Score an EAC, XLD, or whipper rip log with the OPS deduction model, showing the 0–100 score and every deduction. Available three ways: a dedicated **Tools → Check CD Rip Log…** window that accepts a dropped `.log` file, the `checklog` CLI command, and an opt-in **Rip Log** scan column that finds the log sitting next to your files automatically.
-- **Sheet music lookup** — Right-click a file (or several) → **Analyze / Identify → Find Sheet Music…**, or use the button on the Now Playing bar, to search IMSLP's public-domain catalog for real matches with real download links. Multi-selections step through one at a time. Anything outside that catalog falls back to a one-click web search.
-- **Waveform Comparison** — Select two files (Ctrl+Click) and compare waveforms side-by-side with correlation, RMS difference, and peak difference stats
-- **Batch Rename & Organize** — Rename files using patterns (`{artist}`, `{title}`, `{track}`, etc.) with collision detection and optional folder organization
-- **Auto Rename from metadata** — Right-click selected files and rename them to `Artist - Title` or `Title - Artist` using tag metadata, with collision checks and safe filename cleanup
-- **Duplicate Detection** — Scan your library for duplicates by metadata match (artist + title) and file fingerprint (size + duration)
-- **Playlist Import** — Import `.m3u`, `.m3u8`, and `.pls` playlist files; resolves relative and absolute paths
-- **Cue Sheet Support** — Import `.cue` files; parses track boundaries and adds virtual entries with full analysis
-- **Quick Rename** — Right-click → Add `[Bitrate]` or `[Real Bitrate]` to filenames instantly
-
-### Music Service Integration
-- **6 fully configurable slots** — Each toolbar button can be set to any service: Spotify, YouTube Music, Tidal, Qobuz, Amazon Music, Apple Music, Deezer, SoundCloud, Bandcamp, Last.fm, or a fully custom search URL with custom icon
-- Click any service button with a track selected to instantly search for it online
-
-### AI Detection (BETA)
-
-AudioAuditor's AI detection tries its best to use **verifiable evidence**. However, these results **can be inaccurate**; please do not use these **findings** to defame or harass anyone. :)
-
-The AI column shows a **three-state verdict** — **Yes / Possible / No** — with the confidence percentage and the tier of evidence it rests on, all on one line: `Yes - watermark (86%)`, `Possible - heuristic (52%)`, or plain `No`. Thresholds: **≥70% → Yes**, **35–70% → Possible**, **<35% → No**.
-
-Row highlighting: Possible = amber, Yes = orange/red, No = neutral.
-
-**How the verdict is reached.** The detectors are not equally trustworthy, so they are not pooled as if they were. Each contributes in proportion to how much it can actually prove, and the results are combined so that independent evidence *reinforces* — adding a weak signal can never drag a strong one down:
-
-| Evidence tier | Weight | Why |
-|---|---|---|
-| **Watermark / metadata / C2PA** | Full | A named generator tag, an AudioSeal/SynthID watermark, or a C2PA manifest is verifiable evidence, not inference |
-| **SH Labs model** | High | A real trained model, but a remote black box |
-| **Spectral heuristics** | Half | Proxies for "sounds over-processed" — which heavily limited human masters also trigger |
-
-Two consequences worth knowing: **spectral heuristics on their own can never produce a confident "Yes"** — at most "Possible", because only verifiable evidence or the trained model is allowed to accuse a file outright. And when the SH Labs model has listened to a file and confidently reports it as human, that **overrides a spectral flag** — but never overrides an embedded watermark, because a manifest is a fact and a model result is an opinion.
-
-| Method | What It Checks |
-|--------|---------------|
-| **Metadata Tags** | ID3v2, Vorbis, APE, M4A tags for AI service markers (TXXX frames, comments, encoder fields, free-form atoms) |
-| **Raw Byte Patterns** | First 128KB, middle 32KB, and last 128KB of the file for embedded identifiers |
-| **C2PA / Content Credentials** | Content Credentials marker strings (`c2pa.claim`, `c2pa.actions`) found in the scanned regions. Marker matching only — manifests are not decoded and their signatures are not verified |
-| **AI Watermarks** | AudioSeal, SynthID, and WavMark watermark identifiers |
-| **Confidence Scoring** | Scored by marker *strength*, not count: one strong marker (a named service or a watermark) is enough on its own; generic phrases score far lower and a single one is never reported |
-| **False-Positive Filtering** | Files produced by known DAWs (Audacity, FL Studio, Ableton, etc.) or encoders (LAME, FFmpeg, etc.) have weak generic markers filtered out |
-| **SH Labs API (Opt-in)** | Cloud-based AI speech detection via SH Labs; requires privacy consent and is rate-limited (15/day, 100/month) |
-
-
-### Export & Reporting
-
-Five export formats, all matching the current DataGrid column layout:
-
-| Format | Description |
-|--------|-------------|
-| **Excel (.xlsx)** | Styled workbook with colored status cells, auto-fit columns, frozen header row |
-| **CSV (.csv)** | Standard comma-separated values with proper escaping |
-| **Text (.txt)** | Formatted report with box-drawing characters, per-file details, and summary statistics |
-| **PDF (.pdf)** | Multi-page PDF with monospaced text layout |
-| **Word (.docx)** | Minimal OOXML document with bold headers and summary |
-
-All columns exported including: Status, Title, Artist, File Name, File Path, Sample Rate, Bit Depth, Channels, Duration, File Size, Reported Bitrate, Actual Bitrate, Format, Max Frequency, Clipping, Clipping %, BPM, Replay Gain, Dynamic Range, MQA, MQA Encoder, AI, Fake Stereo, Silence, Date Modified, Date Created, True Peak, LUFS, Rip Log.
-
-### Queue System
-- Dedicated queue window for managing playback order
-- Add tracks from the grid via context menu or toolbar button
-- Drag-and-drop reordering support
-- Auto-advance through the queue
-
-### Integrations
-- **Discord Rich Presence** — Shows currently playing track, artist, elapsed time, and song duration bar in your Discord status. Fetches album art from Last.fm when available. Includes play/pause state icons and automatic reconnection (toggle in Settings)
-- **Multi-Service Scrobbling** — Scrobble simultaneously to **Last.fm**, **Libre.fm**, **ListenBrainz**, and **Maloja** (self-hosted). Each is enabled/authenticated independently in Settings → Integrations and a single play fans out to every active service. **Configurable thresholds** (scrobble-at-percent, scrobble-at-seconds, minimum track length — first rule met fires), anti-duplicate by furthest position reached, a **per-song blacklist** (cross-library by Artist|Title), **Pause All Scrobbling**, one-off "Don't Scrobble", and **Scrobble Now**. A corner ♫ status widget in the main window shows state (Scrobbling / Paused / Offline / Not connected) and per-service profile links. Credentials are stored encrypted (Windows DPAPI)
-- **Windows Media Session (SMTC)** — Publishes now-playing info to System Media Transport Controls so media overlays (FluentFlyout, volume OSD, etc.) display the current track and album art
-
-### Performance Controls
-- **Configurable CPU usage limit** — Choose from Auto (Balanced), Low (25%), Medium (50%), High (75%), or Maximum (100%) in Settings. All presets dynamically scale to your hardware.
-- Auto CPU mode defaults to half your logical processors (clamped 1–16) for a balanced experience
-- **Configurable memory limit** — Choose from Auto (Balanced), Low (512 MB), Medium (1 GB), High (25% RAM), Very High (50% RAM), or Maximum (75% RAM). All presets dynamically scale to your hardware.
-- Auto memory mode defaults to 25% of your total system RAM (clamped 512–8192 MB)
-- When memory usage approaches the configured limit, AudioAuditor automatically pauses processing, triggers garbage collection, and waits for memory to free up before continuing
-- Both limits apply to file analysis and spectrogram batch export
-- Prevents CPU and memory spikes that could lag or freeze your system when processing large folders
-- **Reduce Motion** — A single Settings → Appearance toggle that calms the whole app: Now Playing backgrounds, cover glow, lyric transitions, playbar effects, and both the main and mini-player visualizers all stop
-- **Battery Saver** — A Settings → Cache & Files performance mode that disables animations to save power: Now Playing backgrounds, visualizer, cover glow, lyric transitions, and waveform & playbar effects all stop. A single **Keep the audio visualizer running** option spares the visualizer if you still want it. Applies live, no restart
-- **Hardware-acceleration control** — A render-mode selector (Auto / **Force software (CPU only)**) for machines with flaky GPU drivers, plus a read-out of the detected render tier. Applies on restart
-
-### Theming
-
-10 carefully crafted themes with full UI consistency:
-
-| Theme | Description |
-|-------|-------------|
-| **Dark** | Classic dark mode with subtle grey tones |
-| **Ocean** | Deep navy blues inspired by the sea |
-| **Light** | Clean light mode with crisp contrast |
-| **Amethyst** | Rich purple tones |
-| **Dreamsicle** | Warm orange and cream |
-| **Goldenrod** | Bright golden yellows |
-| **Emerald** | Lush greens |
-| **Blurple** | Saturated blue-purple (Discord-inspired) |
-| **Crimson** | Bold reds and deep darks |
-| **Brown** | Warm chocolate tones |
-
-Each theme covers window backgrounds, panels, toolbars, headers, DataGrid rows (alternating colors and hover states), scrollbars, buttons, inputs, borders, context menus, dropdown menus, title bar caption color (via Windows DWM), and playbar waveform colors.
-
-**Custom Themes** — Build your own theme in Settings → Appearance: name it, set the palette, and watch a live preview update as you drag the controls. Saved custom themes persist and appear alongside the built-ins in the theme picker, and can be re-edited or deleted (built-ins can't).
-
-**Custom Fonts** — Choose from a built-in font list or add your own `.ttf` or `.otf` file in Settings → Appearance → App Font. The chosen font applies across the whole app, and custom files are copied into `%APPDATA%\AudioAuditor\Fonts\` so they keep working even if the original file is moved or deleted.
-
-**ColorMatch Scope** — ColorMatch pulls the interface palette from the current album art. Now Playing and the main window can each be limited to just **backgrounds**, **buttons and icons**, and/or **text** rather than recoloring everything, and the Queue and Settings windows have their own independent toggles instead of following the main window.
-
-### Settings Search
-- A search box in the Settings header jumps straight to any setting by name, switching to the right tab and scrolling to highlight the match — no hunting through all seven tabs to find one toggle (Appearance, Playback, Analysis, Cache & Files, Export, Integrations, About)
-
-### Your Wrapped
-- **AudioAuditor Wrapped** — A single, roomy stats dashboard of your local listening and library stats: files scanned, hours listened, top artists/albums/tracks, unique albums, favorite formats, library quality, active date range/days active, average plays per track, and your most-listened track by time
-- **100% local** — Stats are gathered entirely from your own plays/scans/analyses (opt-in collection), never uploaded, and can be reset anytime
-- **Toolbar button** — Opens from a present/gift icon in the main toolbar (between Mini Player and the music-service buttons) and fills the current window instead of forcing fullscreen
-- **Export** — Save the dashboard as a PNG, JPEG, or one-page PDF straight from the Wrapped window
-
-### Sessions & Recovery
-- **Session Restore** — AudioAuditor remembers which files and folders you had loaded and offers to reload them on the next launch
-- **Crash Recovery** — A pending-recovery snapshot lets the app repopulate your working set after an unclean exit; pairs with the scan cache so the re-scan of unchanged files is instant
-
-### Toolbar Customization
-- **Optional toolbar buttons** — Settings → Appearance toggles let you hide the **Your Wrapped**, **Mini Player**, and **music-service** buttons if you don't use them (all shown by default)
-- **Open With support** — Drag a file/folder onto `AudioAuditor.exe` or use Windows "Open with… → AudioAuditor" to load audio files, archives, playlists, or folders; if the app is already running, the items are forwarded to the existing window instead of being lost
+**FAKE** means a suspected transcode or upconversion, not AI-generated audio. For example, saving MP3 audio as FLAC does not restore lost detail. Quality verdicts, integrity verification, and AI evidence answer separate questions; the guide explains their limits and how to investigate a result.
 
 ---
 
@@ -363,21 +231,20 @@ Each theme covers window backgrounds, panels, toolbars, headers, DataGrid rows (
 
 **To run AudioAuditor:**
 - **Windows 10** or later (x64)
-- **No runtime required** — the published executable is fully self-contained with the .NET 8 runtime embedded
+- **Linux desktop beta:** x64 or ARM64 with glibc 2.35 or newer, such as Ubuntu 22.04 or Debian 12. Use the AppImage, the .deb package or the .tar.xz archive from the release page
+- **No runtime required** — the published executable is fully self-contained with the .NET 10 runtime embedded
 
 **To build from source:**
-- **.NET 8 SDK** or newer — check with `dotnet --version`
-- Visual Studio 2022+ is optional; the `dotnet` CLI is enough
+- **.NET 10 SDK** or newer — check with `dotnet --version`
+- Visual Studio with .NET 10 support is optional; the `dotnet` CLI is enough
 - The Windows GUI must be built on Windows. The CLI builds on Windows, Linux, and macOS
 
 ### Welcome Dialog
-On first launch (or after a version update), a **Welcome dialog** appears with two things to set up. **Connection Mode** picks between Online (lyrics, AI detection, update checks, Last.fm, Discord) and Offline (no network at all — scanning, playback, EQ and everything else local still work); you can switch modes later in Settings. **Feature Highlights** then lets you enable or disable every analysis feature — Silence Detection, Fake Stereo, Dynamic Range, True Peak, LUFS, Clipping, BPM, MQA, Rip Log, AI Detection (default & experimental), and the SH Labs API. Disabled features are skipped during analysis and their columns are hidden from the results grid. The same toggles live in Settings → Analysis → Columns & Features, so you can change your mind at any time.
+First launch offers skippable setup: an introduction, **Understanding results**, scan choices, privacy preferences, and getting started. Verdict explanations appear before the scan choices, and the results guide can be opened without losing setup choices. Optional online providers require separate setup and consent. Checks can be changed later in **Settings → Analysis**. Replay setup or the interface tour from **Settings → About**; returning users keep their preferences and can open the guide at any time.
 
 ### CLI
 
-AudioAuditor CLI is a standalone command-line tool built on the same analysis engine as the GUI — the scanner, its detectors, its verdicts, and its settings all live in the shared Core project, so a file scored on the CLI gets exactly the result the GUI would give it. On top of scanning it covers exports, metadata viewing/editing/enrichment, spectrograms, batch renaming, duplicate finding, AcoustID identification, and CD rip-log scoring. It ships as a single self-contained `.exe` — no .NET runtime or dependencies required.
-
-> The GUI's interactive editing tools have no CLI equivalent: the Batch Editor's **Convert**, **Clean Up**, and **Paste metadata** tabs, **Transfer metadata between folders**, **Write Analysis to Files**, and **sheet music lookup** are Windows-only for now.
+AudioAuditor CLI uses the same Core analysis engine as the Windows GUI. It starts from the analysis settings saved in the desktop app (flags, profiles and the CLI config still take precedence, and `--defaults` ignores them), so results match when decoders and optional components match; available codecs can differ. It also covers exports, metadata viewing/editing/enrichment, spectrograms, batch renaming, duplicate finding, AcoustID identification, and CD rip-log scoring. Self-contained builds do not need a separate .NET runtime. Use the binary for your operating system and keep required sidecars alongside it; ffmpeg, cambia, and the local AI detector pack are optional separate components.
 
 **Interactive Mode** — Launch with no arguments (or double-click the exe) to enter a persistent REPL session with colored prompts, `cd`/`ls`/`clear` navigation, and drag-and-drop path support:
 
@@ -388,6 +255,10 @@ audioauditor> export "D:\Music" -o results.csv
 ```
 
 **CLI Commands:**
+
+Run `AudioAuditorCLI user-guide` to browse the same guide available in the GUI, or choose **User Guide** from the interactive menu. Use `user-guide fake` to read a topic, `user-guide --list` for topic IDs, and `user-guide --search "bpm tempo"` to find topics. `user-guide --all` prints the complete guide; `AudioAuditorCLI user-guide --all > guide.txt` saves it for offline reading. Running `user-guide` with redirected input or output also prints the complete guide. Interface directions and shortcuts in the guide describe the GUI; use `<command> --help` for CLI instructions.
+
+Run `AudioAuditorCLI credits` for component credits and license names. Use `credits --list-notices` to list bundled license files, then `credits --license TrueHD-LICENSE.txt` to read one in full. License text is included in the executable. Source copies are in `Third.Party.Notices/`.
 
 | Command | Alias | Description |
 |---------|-------|-------------|
@@ -400,8 +271,12 @@ audioauditor> export "D:\Music" -o results.csv
 | `duplicates <path>` | `dupes`, `dupe` | Find duplicate tracks in a folder |
 | `identify <file>` | `id` | Identify a track via AcoustID fingerprint |
 | `checklog <path>` | `riplog` | Score an EAC / XLD / whipper CD rip log |
+| `ai-capabilities` | `ai-caps`, `capabilities` | Show installed AI detectors and configured remote checks |
 | `credits` | — | Show open-source credits and licenses |
-| `selfcheck` | — | Run the built-in assertion suite against this build (handy for confirming a portable download isn't corrupt) |
+| `user-guide [topic-id]` | — | Browse or read the GUI guide; supports `--list`, `--search`, and `--all` |
+| `selfcheck` | — | Run built-in assertions for core application behavior |
+| `mdct-scan <path>` | — | Report the deep transcode check's raw ratio across a folder, to check the threshold against your own library |
+| `keys [list \| set \| reset]` | — | View and change the keys used in interactive mode (see [Keys and the prompt](#keys-and-the-prompt)) |
 
 From a shell, version and help are flags rather than commands: `--version` / `-V` and `--help` / `-h`.
 
@@ -409,6 +284,7 @@ From a shell, version and help are flags rather than commands: `--version` / `-V
 
 | Command | Alias | Description |
 |---------|-------|-------------|
+| `browse [filter]` | `results --browse` | Full-screen browser for the last scan or report: move through files, filter, sort, show only flagged files, open details, and open, reveal or copy a file |
 | `config` | — | Guided config file editor (show / edit / reset / path) |
 | `cd [dir]` | — | Change working directory; prints current if no arg |
 | `ls` / `dir` | — | List files with color coding (green = audio, yellow = archive, cyan = dirs) |
@@ -419,11 +295,27 @@ From a shell, version and help are flags rather than commands: `--version` / `-V
 
 > **Tip:** In interactive mode, you can type or paste any valid file/folder path directly and it will automatically run `scan` on it.
 
+#### Keys and the prompt
+
+The interactive prompt colours what you type: known commands and flags are highlighted, an unknown command or flag is marked, and a path that does not exist is underlined once you move past it. As you type, the most recent matching command from your history appears in grey; press → or End to accept it.
+
+| Key | What it does |
+|-----|--------------|
+| Tab | Complete a command, flag or path. Press it twice on a flag to list the command's flags with a short description of each |
+| ↑ / ↓ | Step through earlier commands |
+| Ctrl+R | Search your command history as you type; press Ctrl+R again for older matches, Enter to run, Esc to cancel |
+| Ctrl+← / Ctrl+→ | Move one word at a time (words stop at spaces and at the folders of a path) |
+| Ctrl+W, Ctrl+Backspace | Delete the word before the cursor |
+| Ctrl+Delete, Alt+D | Delete the word after the cursor |
+| Ctrl+U / Ctrl+K | Delete to the start / end of the line |
+
+While a scan runs in a terminal, a status block stays at the bottom of the window. It shows a progress bar, how many files per second are being checked, the verdicts so far, and the files being analysed right now with how long each has taken, so a file that is taking unusually long stands out. Flagged and failed files are printed above it as soon as they finish. Press `p` to pause or resume and `s` to stop.
+
+Every one of these keys, and the keys in the search bar, the results browser and watch mode, can be changed. Run `keys` to open the key editor: pick an action, press Enter, then press the key you want. `a` adds a second key, `d` removes one, `r` resets the action and `R` resets everything. From a script, use `keys list` (add `--json` for machine-readable output), `keys set <action> <key>[, <key>]` and `keys reset [<action>]`. Changes are saved to `cli-keys.txt` next to your other CLI settings. Enter, Esc and Ctrl+C always keep their meaning, so a screen can always be left.
+
 **Global Flags:**
 
 ```
---cpu <mode>        CPU preset: auto, low, medium, high, max (scales to your hardware)
---memory <mb>       Memory limit in MB or preset: auto, low, medium, high, very-high, max
 --no-color          Disable colored output (also respects NO_COLOR env variable)
 --no-fun            Disable scanning word animations, tips, and completion messages
 --eta               Show estimated time remaining during scan (default: off)
@@ -432,35 +324,46 @@ From a shell, version and help are flags rather than commands: `--version` / `-V
 --help, -h          Show usage help
 ```
 
+Update and advisory checks run in the background while a command works, so they never hold up its output. The CLI checks for a new release at most once a day and refreshes safety advisories at most every few hours; on a run where a check is due it waits up to two seconds after the command finishes, and on other runs it does not touch the network at all. Any notice is printed after the command's own output, on standard error.
+
 **Analysis Flags (`scan` / `analyze`):**
 
-Clipping, MQA, fake-stereo, and AI watermark detection run by default. The heavier measurements — silence, dynamic range, true peak, LUFS, and BPM — are **off by default** and must be switched on, either individually or all at once with `--thorough`.
+Clipping, MQA, fake-stereo, and bit-depth/hi-res resolution checks are enabled by default. HDCD detection is **off by default**; use `--hdcd` to enable it (needs FFmpeg). Local AI checks are **off by default**; use `--ai` to enable them, with the optional pack required for neural checks. Silence, dynamic range, true peak, LUFS, and BPM are **off by default** and can be enabled individually or together with `--thorough`. AI detection mode and full-file measurements are separate settings; `--fast` selects Fast AI mode and `--thorough` enables local AI in Thorough mode alongside full-file measurements.
 
 ```
 --verbose, -v       Detailed per-file output
 --json              Machine-readable JSON output (20+ fields per file)
+--strict            Exit 2 if discovery or analysis is incomplete (default: exit 0)
 
   Enable the opt-in detectors (all off unless requested):
---thorough          Enable silence, DR, true peak, LUFS, and BPM together
+--thorough          Enable those measurements and select Thorough AI mode
 --silence           Enable silence detection
 --dynamic-range     Enable dynamic range measurement
 --true-peak         Enable true peak measurement
 --lufs              Enable integrated LUFS measurement
 --bpm               Enable BPM detection
+--hdcd              Detect HDCD in 16-bit CD-format files (needs FFmpeg)
+--8d                Detect 8D mixes (a stereo image circling the listener)
 --experimental-ai   Enable spectral AI detection
---shlabs            Enable SH Labs AI detection
+--ai                Enable local AI provenance and installed watermark checks
+--cosmic            Also check each file with COSMIC (uploads it; needs a COSMIC
+                    API key in COSMIC_API_KEY or saved in the app)
 
   Force the opt-in detectors back off (undoes --thorough or a cli-config.txt default):
---fast              Turn silence, DR, true peak, LUFS, and BPM all off
+--fast              Disable those measurements, HDCD and the resolution check,
+                    and skip the neural AI pack
 --no-silence        Disable silence detection
 --no-dynamic-range  Disable dynamic range measurement
 --no-true-peak      Disable true peak measurement
 --no-lufs           Disable LUFS measurement
 --no-bpm            Disable BPM detection
+--no-hdcd           Disable HDCD detection
+--no-8d             Disable 8D detection
 
   Disable the on-by-default detectors:
 --no-clipping       Disable clipping detection
 --no-mqa            Disable MQA detection
+--no-resolution     Skip the bit-depth and hi-res evidence check
 --no-fake-stereo    Disable fake stereo detection
 --no-ai             Disable AI watermark/metadata detection
 
@@ -468,14 +371,31 @@ Clipping, MQA, fake-stereo, and AI watermark detection run by default. The heavi
 --rip-log           Score the EAC / XLD / whipper log next to the files and show a
                     Rip Log column (one cambia run per folder; opt-in, same as the GUI)
 --always-full       Always run the full-file pass instead of sampling
---cutoff-allow      Enable the frequency-cutoff allowance
+--cutoff-allow <hz> Enable the frequency-cutoff allowance at this many Hz
 --no-cutoff-allow   Disable the frequency-cutoff allowance
+--flag-hi-res-upsample
+                    Flag likely 44.1/48 kHz upsampling as FAKE (default)
+--no-flag-hi-res-upsample
+                    Keep likely hi-res upsampling separate from FAKE
 --no-tips           Suppress tip messages during analysis
 --status <filter>   Show only: real, fake, unknown, corrupt, optimized
---threads <n>       Max parallel threads (default: half logical cores)
+--filter <query>    Show only matching files, using the interactive search terms:
+                    words, status:fake, ext:mp3, folder:live, is:clip, or a flag
+                    (ai, clip, stereo, silence, error, mqa, hdcd, cue, flagged)
+--sort <key>        Order files in each folder: name, cutoff, bitrate, status
+--columns <list>    Listing columns: format, bitrate, cutoff, lufs, tp, dr, bpm, rg,
+                    defects, integrity, riplog, flags. Without it, every measurement
+                    you enabled (LUFS, DR, BPM, ...) gets its own column
+--fail-on <list>    Exit 3 when any scanned file matches, e.g. fake,corrupt or clip,ai
+--threads <n>       Max parallel analysis workers (default: half logical cores)
+--cpu <mode>        Workers: auto=half cores, low=2, medium=4, high=8, max=16
+--memory <mb>       Soft working-set target in MB; auto disables the target
+                    Presets: low=512, medium=1024, high=2048,
+                    very-high=4096, max=8192
 --recursive, -r     Recurse into subdirectories (default for folders)
 --no-recursive      Do not recurse into subdirectories
 --no-config         Skip loading the config file for this run
+--defaults          Ignore the analysis settings saved in the desktop app
 ```
 
 **Export Flags (`export`):**
@@ -484,9 +404,18 @@ Clipping, MQA, fake-stereo, and AI watermark detection run by default. The heavi
 -o, --output <file> Output file path (required)
 --format <fmt>      Force export format: csv, txt, pdf, xlsx, docx
 --status <s>        Filter results: real, fake, unknown, corrupt, optimized
+--filter, --sort, --fail-on  Same as analyze
+--columns <list>    Main report columns, in order, by header ("File Name", "LUFS") or
+                    short name (name, path, bitrate, cutoff, tp, dr, rg, defects,
+                    riplog, ai). Other results still follow as detail fields
 --rip-log           Fill the Rip Log Score column from the folder's rip log
+--strict            Exit 2 if discovery or analysis is incomplete (default: exit 0)
 --threads, --cpu, --memory, --recursive, --no-recursive  Same as analyze
 ```
+
+Every analysis flag above also works with `export`, except `--cosmic`.
+
+With `--strict`, `analyze` and `export` return exit code `2` when inputs are skipped or fail analysis. Completed results remain available, and quality verdicts alone do not cause failure. To fail on a verdict, use `--fail-on`, for example `--fail-on fake,corrupt`. It returns exit code `3` when any scanned file matches, even if `--status` or `--filter` hides that file from the listing. Invocation or output failures return `1`; cancellation returns `130`.
 
 **Metadata Flags (`metadata set`):**
 
@@ -542,14 +471,40 @@ Auto-fills missing tags from online sources, printing a per-file ✓/~/✗ line 
 **Spectrogram Flags (`spectrogram`):**
 
 ```
---linear              Use linear frequency scale instead of logarithmic
---difference          Render Left–Right channel difference instead of mono
---width <px>          Image width, 200–8000 (default: 1200)
---height <px>         Image height, 100–4000 (default: 400)
---all                 Generate for all files in a folder
+# Choose files
+--from-report <file>     Use the files listed in a saved scan report
+--scanned / --unscanned  Only files with, or without, saved scan results
+--status <s>             Only this result: real, fake, unknown, corrupt, optimized (scans files that need it)
+--limit <n>              Stop after n files
+--random                 Pick at random instead of in path order
+--seed <n>               Repeat the same random pick
+--cue-tracks             Render each CUE track instead of the whole album image (naming a .cue file does this for you)
+--dry-run                List what would be saved without rendering
+
+# Choose where images go
+-o, --output <dir>       Output folder (default: current folder)
+--layout <mode>          flat (default), mirror (copy the input folder structure) or beside (next to each audio file)
+--name <template>        File name with optional subfolders, using {name} {folder} {artist} {album} {title} {track} {status}
+--overwrite              Replace existing images instead of adding _1, _2 and so on
+
+# Choose the look
+--width <px>             Plot width, 200–8000 (default: 1200)
+--height <px>            Plot height, 100–4000 (default: 400)
+--raw                    Only the plot: no title, axes, legend or lines
+--linear                 Use linear frequency scale instead of logarithmic
+--channel <c>            mono (default), left, right or difference
+--difference             Same as --channel difference
+--end / --end-seconds <n>  Only the last 10 seconds, or the last n seconds
+--hifi                   16384-point FFT: sharper frequency detail, slower
+--window <w>             kaiser (default), blackman-harris or hann
+--colormap <c>           classic (default), magma, inferno, viridis or grayscale
+--floor / --ceiling <dB> Levels shown as the darkest and brightest colors (default: -130 and 0)
+--cutoff                 Scan files without saved results so the cutoff line always appears
 ```
 
-**Stdin Pipe Support** — Pipe paths directly into the CLI: `echo "D:\Music" | audioauditorcli analyze` (capped at 50,000 paths). Both `analyze` and `export` accept piped input.
+Images have a title, axes, a dB legend and lossy cutoff lines unless you pass `--raw`, so they are 154 pixels wider and 52 pixels taller than the plot. `--threads`, `--cpu`, `--memory`, `--recursive` and `--no-recursive` work as they do for scans. The command exits with 0 when it finishes, 1 when nothing could be saved, 2 under `--strict` when any file failed, and 130 when cancelled. On a Linux system with no fonts installed, images have axes without text and a warning explains why.
+
+**Stdin Pipe Support** — Pipe paths directly into the CLI: `echo "D:\Music" | audioauditorcli analyze`. Both `analyze` and `export` accept piped input. More than 50,000 nonblank paths produces an error instead of silently truncating the input.
 
 **Config File** — Place default flags in `%APPDATA%\AudioAuditor\cli-config.txt` (one flag per line) and they'll be applied automatically on every run. Run `config` in interactive mode for a guided setup wizard.
 
@@ -560,11 +515,130 @@ Auto-fills missing tags from online sources, printing a per-file ✓/~/✗ line 
 
 Pause states are shown in the progress bar: `[PAUSED]`, `[FINISHING IN-FLIGHT...]` (while draining workers), or `[STOPPING...]`. Progress uses ANSI cursor positioning to redraw in-place; falls back to `\r` overwrite on legacy terminals.
 
-**Archive Auto-Extraction** — Dropping or passing archive files (`.zip`, `.rar`, `.7z`, `.tar`, `.tgz`) automatically extracts them to a temp folder, scans the contents, and cleans up afterward. Protected against ZIP-slip attacks; capped at 50,000 entries and 5 GB total size.
+**Archive Auto-Extraction** — Dropping or passing archives (`.zip`, `.rar`, `.7z`, `.tar`, `.tgz`) extracts supported audio to a temp folder for scanning. Path traversal checks and limits apply: 10,000 entries, 2 GiB per extracted file, and 4 GiB total extracted size. Cleanup is attempted after use; an interrupted process can leave temporary files.
 
-**Scan Cache** — Results are cached to `scan_cache.json.gz` and reused on subsequent runs if the file size and modification time match, making re-scans of unchanged libraries nearly instant.
+**Scan Cache** — Results in `scan_cache.db` (an SQLite database) are reused when the file size, modification time, analysis settings, and relevant decoder/detector identities match. Changed settings or components can require a fresh analysis. A cache from an earlier version is imported automatically on first launch.
+
+Scan caching is on by default and is enabled once when upgrading. Turn it off in **Settings → Cache & Files → Remember previous scan results** if preferred; that choice is kept on later launches. Caching speeds up repeat scans of unchanged files. The first scan still analyzes the audio.
 
 ---
+
+### CLI audio and automation
+
+```text
+audioauditorcli analyze "D:\Music" --jsonl --checkpoint scan.jsonl
+audioauditorcli analyze --resume scan.jsonl --jsonl
+audioauditorcli convert "D:\Music\album" --format flac --output "D:\Converted" --dry-run
+audioauditorcli convert "D:\Music\album" --format flac --output "D:\Converted" --yes
+audioauditorcli replaygain "D:\Music\album" --dry-run
+audioauditorcli replaygain "D:\Music\album" --yes
+```
+
+`--jsonl` emits one `{"type":"result","result":{...}}` line per completed recording, followed by a `summary` containing `total`, `processed`, `emitted`, `reused`, `failed`, `incomplete`, `cancelled`, and `exitCode`. Results include requested optional checks before publication. Parallel scans use completion order. Diagnostics use stderr. Existing `--json` retains its array format; the two output modes are mutually exclusive.
+
+A checkpoint is created only at a new path. Resume emits the full report, reusing successful results whose source path, size, modification time, and analysis fingerprint still match. Changed, failed, and unfinished recordings run again. Resume restores the saved inputs and analysis settings and ignores saved CLI config defaults; output filters and concurrency can be changed. It recovers an incomplete final journal append, but rejects corrupt complete records. Archive contents are re-extracted and analyzed again. Journals contain paths, settings, and results, never API keys. Resuming a COSMIC scan requires upload confirmation or an explicit `--cosmic` to authorize new requests.
+
+`convert` supports MP3, FLAC, WAV, AAC/M4A, Ogg Vorbis, Opus, WMA, and AIFF through FFmpeg. Originals are kept by default. Use `--delete-original` to delete eligible originals after their converted outputs are saved. The original is also kept when the new file would be missing tags or artwork, and the message lists what is missing. If the original is kept or can't be deleted, the command keeps the output, reports `converted-original-kept`, and exits with code `2`. Existing destinations are skipped unless `--overwrite` is supplied; another input file can never be an output. Use `--quality` for MP3/Vorbis, `--bitrate` for AAC/Opus/WMA, and `--no-metadata` to omit tags and artwork. `--decode-hdcd` decodes HDCD-encoded sources; WAV, AIFF and FLAC output is then written as 24-bit.
+
+`replaygain` writes track gain and sample-peak tags using gated BS.1770 loudness at a −18 LUFS target, shared with the Windows writer. It does not change audio samples or calculate album gain. Mono, stereo, and standard WAVE-order 5.1 are supported. Silent, insufficiently loud, or sub-400-ms recordings without a measurable result are reported as failures. CLI writes create pre-write backups by default; `--no-backup` disables them. Files changed after measurement must be measured again.
+
+Both audio tools show a preview and ask before writing. `--dry-run` writes nothing; `--yes` applies without a prompt and is required with redirected input. `--json` returns per-file outcomes, with previews on stderr. They accept files/folders, not archive contents or virtual CUE tracks. Completed work is kept on cancellation. Exit codes are `0` for success or intentional skips, `2` for incomplete work, `1` for invocation/output errors, and `130` for cancellation.
+
+Quality results now include a reason, measurements, limitations, and suggested next steps in Windows **View Quality Details…**, CLI detail output, JSON, and all report formats. Passing a check does not prove provenance; source bitrate remains an estimate. Cached results without recorded explanations can be refreshed.
+
+### More CLI workflows
+
+```powershell
+# Reopen saved results, including when source audio is offline
+AudioAuditorCLI report saved.json --json
+AudioAuditorCLI export --from-report saved.json -o report.xlsx
+
+# Review changes before applying them
+AudioAuditorCLI metadata batch "C:\Music\Album" --album "Album name" --track-start 1 --dry-run
+AudioAuditorCLI metadata import "C:\Music\Album" --input tags.csv --fields Title,Artist --dry-run
+AudioAuditorCLI metadata transfer "C:\Music\New rip" --source "C:\Music\Tagged rip" --fields Album,Genre,CoverArt --dry-run
+AudioAuditorCLI metadata clean "C:\Music\Album" --dry-run
+AudioAuditorCLI metadata write-analysis song.flac --fields LUFS,TRUE_PEAK --dry-run
+AudioAuditorCLI metadata strip song.flac --fields Comment,Cover --dry-run
+AudioAuditorCLI metadata save-cover song.flac -o cover.jpg
+
+# File and library tools
+AudioAuditorCLI files copy "C:\Music\Album" -o "D:\Music backup" --dry-run
+AudioAuditorCLI files playlist "C:\Music\Album" -o album.m3u8 --yes
+AudioAuditorCLI compare original.wav candidate.wav --json
+AudioAuditorCLI compare original.wav candidate.wav --spectrogram -o comparison.png
+AudioAuditorCLI spectrogram "C:\Music" --status fake --cutoff -o evidence
+AudioAuditorCLI spectrogram "C:\Music" --random --limit 20 --seed 7 -o samples
+AudioAuditorCLI spectrogram "C:\Music" --name "{status}/{artist}/{name}" -o sorted
+AudioAuditorCLI spectrogram album.cue -o tracks
+AudioAuditorCLI favorites list --json
+AudioAuditorCLI stats --from 2026-01-01 --to 2026-12-31 --json
+AudioAuditorCLI lookup song.flac --service Spotify
+AudioAuditorCLI sheetmusic song.flac --json
+```
+
+Use each command's `--help` for options. New metadata and file workflows accept `--yes` to apply reviewed work and `--json` for structured output. Use `--backup` for metadata backups. Copy/move commands preserve existing destination files. `rename` also supports `--name-case`, `--spaces`, `--strip-featuring`, `--find`, `--replace`, and `--track-padding`.
+
+`analyze` and `info` accept explicit `--openai` and `--resemble` verification flags. These upload audio using personal credentials from the environment or the encrypted credential store; they are never enabled by saved CLI defaults. OpenAI provenance checks are not eligible for zero retention. Resemble uploads full recordings for Detect plus Watermark, requests zero retention, and may bill both checks; cancellation may not stop processing or charges. Resume requires those flags again. The CLI honors the shared Offline Mode preference, and `--offline` suppresses network access for the current process.
+
+<details>
+<summary>Command-line coverage and compatibility</summary>
+
+### Command-line and desktop coverage
+
+The Windows desktop app and `AudioAuditorCLI` use the same Core analyzer, analysis settings snapshots, local detectors, cache fingerprint format, file discovery helpers, and report exporters. Use each command's `--help` for its supported options.
+
+| Workflow | CLI support |
+| --- | --- |
+| Analyze files, folders, playlists, archives and CUE tracks | `analyze` / `scan` |
+| Full measurements or faster scans | `--thorough` / `--fast`; individual measurement switches |
+| Local provenance checks and detection capabilities | Analysis options and `ai-capabilities` |
+| COSMIC verification | Explicit `--cosmic` option and upload consent |
+| Export reports | `export`; shared CSV, text, PDF, XLSX and DOCX exporters |
+| Inspect and edit tags, artwork and metadata | `info` and `metadata` |
+| Spectrograms, renaming and duplicates | `spectrogram`, `rename`, `duplicates` |
+| Fingerprint identification and rip-log checking | `identify`, `checklog` |
+| MDCT alignment inspection | `mdct-scan` |
+| Quality-verdict explanations | `info`, verbose analysis, JSON/JSONL, shared reports |
+| Streaming and resumable analysis | `analyze --jsonl`, `--checkpoint`, `--resume` |
+| Audio conversion | `convert`; previews, explicit overwrite, optional original deletion |
+| Track ReplayGain writing | `replaygain`; same gated BS.1770 measurement as Windows |
+| OpenAI and Resemble verification | `analyze` / `info` with explicit `--openai` / `--resemble` |
+| Reopen saved reports without decoding audio | `report`; `export --from-report <file>` |
+| Manual batch fields, track numbering and cover actions | `metadata batch` |
+| Clean source/sponsor tags | `metadata clean` |
+| Paste/import tracklists, tables and field blocks | `metadata import --input <text-file>` |
+| Copy master metadata or match another folder | `metadata copy` / `metadata transfer` with `--source` and optional `--fields` |
+| Write selected measurements to audio tags | `metadata write-analysis --fields <keys>` |
+| Strip selected fields and save embedded covers | `metadata strip --fields <groups>`; `metadata save-cover -o <image>` |
+| Case, space, featuring and find/replace rename transforms | `rename --name-case`, `--spaces`, `--strip-featuring`, `--find`, `--replace`, `--track-padding` |
+| Copy/move audio and save playlists | `files copy`, `files move`, `files playlist` |
+| Waveform and spectrogram comparisons | `compare`; `compare --spectrogram -o <png>` |
+| Saved favorites and order | `favorites list`, `add`, `remove`, `up`, `down` |
+| Wrapped statistics | `stats`, optionally with inclusive `--from` / `--to` dates |
+| Music-service and sheet-music links | `lookup`; `sheetmusic` |
+| TrueHD inspection and extended-format setup | `truehd`; `ffmpeg status`, `install`, `remove` |
+
+`analyze --json` writes one JSON array to stdout. Diagnostics and update notices use stderr. Existing fields retain their names and types; `album`, `analysisSampleRate`, and `estimatedSourceBitrate` are additional fields. The input sample rate and analysis sample rate can differ.
+
+Configuration defaults apply before explicit command options. Global switches, aliases, offline mode, credential storage, upload consent, cancellation, and strict exit behavior retain their existing meanings. `--strict` returns 2 for an incomplete scan. A quality verdict fails a scan only when `--fail-on` names it, in which case the scan returns 3.
+
+The CLI honors the shared `OfflineModeEnabled` preference before starting network work; `--offline` also disables network access for the current process. CLI scans start from the analysis settings saved in the desktop app, except uploads to COSMIC, OpenAI and Resemble, which the CLI asks for per run; appearance and player preferences are not shared. Saved scan defaults do not apply to report-only exports.
+
+Provider flags authorize uploads for that run and are never taken from saved CLI defaults. OpenAI reads `OPENAI_API_KEY` or the saved OpenAI credential and uploads the supported segments; its provenance checks are not eligible for zero retention. Resemble reads `RESEMBLE_API_KEY` or the saved credential and uploads the full recording directly for Detect plus Watermark, requesting zero retention. Both Resemble checks may be billed, and cancellation may not stop processing or charges. No provider upload is enabled by selecting an output field.
+
+Checkpoints without the new providers retain schema 2. Checkpoints containing OpenAI or Resemble authorization use schema 3, which older CLI builds reject. Current builds also read schemas 1 and 2. Resume requires the provider flags again before any new uploads. Streaming totals count analyzed source files; emitted rows can also include virtual CUE tracks derived by the same service as Windows.
+
+New source-changing metadata workflows preview first and require confirmation or `--yes`; `--dry-run` leaves files unchanged. `--backup` enables per-file backups. Existing `metadata set`, unqualified `metadata strip`, and `metadata remove-cover` retain their earlier behavior. Copy/move commands never replace existing audio; replacing a playlist or exported cover requires `--overwrite`. Failed or cancelled artifact writes retain the previous destination.
+
+## Workflows without CLI equivalents
+
+- Interactive playback, queue management, Now Playing layout and visual effects.
+- Window, tray, selection, clipboard and Explorer integration, plus rendered Wrapped dashboard images.
+
+These remain desktop workflows. Their absence does not change the behavior of existing CLI commands.
+
+</details>
 
 ### CLI UI
 
@@ -576,11 +650,36 @@ When scanning, the CLI isn't just a boring progress bar:
 - **🎉 Random Completion Messages** — One of 10 witty messages appears ~25% of the time after a scan finishes (e.g. *"All done! Your ears deserve the truth."*). Suppressed with `--no-fun`.
 - **⏱️ ETA Display** — Pass `--eta` to see a live estimated time remaining. Calculated from a rolling 30-second completion window with exponential smoothing. Formats as `ETA <10s`, `ETA 45s`, or `ETA 2m 15s`. Default is off to keep the output clean.
 
-**AI Detection Parity** — `analyze`, `export`, `info`, and `--json` output now include the same three-state AI verdict (Yes / Possible / No) and confidence score shown in the GUI. `info <file>` adds a leading `AI Detection: {Verdict} ({Confidence}% confidence)` line above the per-detector breakdown; `--json` adds `aiVerdict` and `aiConfidence` fields.
+**Results by folder** — Scan results are listed under a header for each folder, with the same counts as the desktop app (`Example Artist — 19 files · 18 real · 1 fake · 0 unknown · 0 corrupted`). Each file gets one compact row with its status, format, bitrate, cutoff and flags, sized to the terminal width. `--verbose` shows the detailed view under the same headers.
+
+**Interactive mode** — Run `audioauditor` with no arguments for an everyday menu: scan files or folders, open a report, browse results, return to recent work, or change settings. **More tools** lists every command; typing in either menu searches the complete catalog. Choose **Command prompt** to type commands directly, and use F2 or `menu` to return to the menu. Esc returns to the parent menu or prompt. Redirected input keeps the plain prompt.
+
+The prompt keeps the results of your last scan or report:
+
+| Command | What it does |
+|---|---|
+| `search` or `/` | Opens a search bar that filters as you type. ↑↓ choose a file, Enter shows its details, Esc closes it |
+| `search <words>` | Lists matching files. Filters: `status:fake`, `folder:<name>`, `ext:flac`, `is:ai`, `is:clip`, `is:stereo`, `is:error`, `is:mqa` |
+| `results [-v]` | Shows the last scan or report again |
+| `open <n>` / `open <name>` | Shows full details for a row of the last listing, or for a file name |
+| `export -o <file>` | Saves the last results without rescanning |
+| `history [clear]` | Shows or clears saved command history |
+| `whats-new` | Reads CLI changes and explains where familiar actions are found; a brief startup notice appears once when the guide changes |
+| `cache status` | Shows the effective CLI cache setting and the shared cache location |
+| `cache on` / `cache off` | Saves the CLI caching preference independently of the GUI |
+| `cache clear` | Asks before clearing scan results shared with the GUI; unattended clearing requires `--yes` |
+
+↑↓ recall earlier commands, and Tab completes command names and file or folder paths. Commands that contain keys, tokens or secrets are never saved to history.
+
+**Scan caching** defaults to on. The CLI's **Settings → Remember previous scan results** can apply a choice for the session or save it as the default. `--cache` and `--no-cache` override caching for one command, with explicit flags taking precedence over session and saved defaults. Turning caching off skips scan-cache reads and writes while keeping existing entries. The GUI has its own preference, but both interfaces use the same cache file. Reports, checkpoints and scan recovery are separate and can still save results. `scan --changed` and cache-based spectrogram `--scanned`/`--unscanned` filters require caching; add `--cache` for that command.
+
+**Use it from any terminal** — The CLI installer adds `audioauditor` to PATH. For a downloaded copy, run `AudioAuditorCLI-win-x64.exe path add` (or `./AudioAuditorCLI-linux-x64 path add`). This copies it to a per-user folder as `audioauditor` and, on Windows, puts that folder on PATH. No administrator rights are needed. `path remove` undoes it.
+
+**AI Detection Parity** — CLI detail output and JSON include the evidence-aware assessment, detector outcomes, and confidence alongside compatibility verdict fields such as `aiVerdict` and `aiConfidence`. Review the evidence and checked regions; a confidence value is not a universal probability that audio was made by AI.
 
 ### Build from Source
 
-Everything AudioAuditor ships can be built from this repository — you never have to trust a prebuilt binary. See the [FAQ](#faq) for why that matters.
+This repository contains the Windows application, CLI and shared engine. The [v3.0.0 source archive](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.0/AudioAuditor-3.0.0-Source.zip) also includes the Linux desktop beta and packaging scripts. See the [FAQ](#faq) for why that matters.
 
 **Clone, then build the Windows GUI:**
 
@@ -590,13 +689,24 @@ cd AudioAuditor
 dotnet build "Audio Quality Checker.sln" -c Release
 ```
 
-> Name the solution explicitly. The repository root contains both a solution file and a project file, so a bare `dotnet build` stops with `MSB1011: Specify which project or solution file to use`.
+> Name the solution explicitly. The repository root contains both a solution file and a project file, so a bare `dotnet build` stops with `MSB1011: Specify which project or solution file to use`. The shipping solution builds WPF, CLI, and Core; local test projects are built and run separately.
 
 To produce the same single-file portable `.exe` the releases ship (Windows only):
 
 ```bash
 dotnet publish AudioQualityChecker.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:IncludeAllContentForSelfExtract=true -p:EnableCompressionInSingleFile=true
 ```
+
+### Build the Linux desktop beta
+
+Extract the [v3.0.0 source archive](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.0/AudioAuditor-3.0.0-Source.zip) and open its AudioAuditor-3.0.0 directory. Install the .NET 10 SDK. For ARM64, replace `linux-x64` with `linux-arm64`.
+
+```sh
+dotnet publish AudioAuditor.Avalonia/AudioAuditor.Avalonia.csproj -c Release -r linux-x64 --self-contained true -o out/linux
+./out/linux/AudioAuditor.Avalonia
+```
+
+Keep the output directory together. See the archive's BUILD.md for optional tools and distribution packages.
 
 ### Build the CLI
 
@@ -616,11 +726,11 @@ Swap `-r` for the platform you want:
 | macOS Intel | `osx-x64` | ❌ Build it yourself |
 | macOS Apple Silicon | `osx-arm64` | ❌ Build it yourself |
 
-The macOS targets are declared in the project file but are not part of the release pipeline and are not regularly tested — they may need adjustment.
+The macOS targets are declared in the project file but are not attached to releases yet. The `macOS CLI` GitHub Actions workflow runs portable regression tests, publishes both architectures, checks startup and built-in assertions, and analyzes a generated WAV through each published executable. Local macOS verification is still needed for native tools, terminal integration, and Gatekeeper-approved distribution.
 
-The binary lands in `AudioAuditorCLI/bin/Release/net8.0/<rid>/publish/`. Add `-o <folder>` to send it somewhere else.
+The binary lands in `AudioAuditorCLI/bin/Release/net10.0/<rid>/publish/`. Add `-o <folder>` to send it somewhere else.
 
-> **Note on bundled tools:** the repository does not include the FFmpeg or cambia binaries (they are third-party executables, not our code). A from-source build works fine without them, but audio conversion and the `checklog` command stay unavailable until you drop them into `third-party/ffmpeg/` and `third-party/cambia/`. See `third-party/ffmpeg/README.txt`.
+> **Note on optional sidecar tools:** the repository does not include the FFmpeg or cambia binaries (they are third-party executables, not our code). A from-source build works fine without them, but encoded conversion requires optional FFmpeg setup, while `checklog` requires cambia. Native TrueHD/MLP-to-WAV conversion does not require FFmpeg. See `third-party/ffmpeg/README.txt`.
 
 ### Run
 
@@ -628,13 +738,23 @@ The binary lands in `AudioAuditorCLI/bin/Release/net8.0/<rid>/publish/`. Add `-o
 dotnet run --project AudioQualityChecker.csproj
 ```
 
-Or open `Audio Quality Checker.sln` in Visual Studio 2022+ and press **F5**.
+Or open `Audio Quality Checker.sln` in Visual Studio with .NET 10 support and press **F5**.
 
 ---
 
 ## Usage
 
-1. **Add Files** — Click **Add Files** or **Add Folder**, or drag & drop audio files/folders directly onto the window
+### TrueHD and extended formats
+
+AudioAuditor reads raw `.thd`, `.truehd` and `.mlp` streams with its managed C# decoder. Scanning, playback, spectrograms and 24-bit PCM conversion share that decoder. TrueHD Verification shows the selected presentation, channel labels, Atmos metadata summary, conformance, decoded-lossless checks and checks not performed. Recovered audio with gaps remains incomplete and cannot produce a successful conversion or delete the original.
+
+Open **Settings > Extended Formats** to enable optional FFmpeg tools, or select an existing executable. Setup downloads a verified LGPL package built from signed official FFmpeg release source. No administrator access or PATH changes are needed. These tools enable additional formats, encoded conversion and stream-copy extraction from TrueHD containers. Files that no built-in decoder can play, such as WavPack, Monkey's Audio, TAK, DTS and IAMF, play through FFmpeg with seeking, with multichannel audio downmixed to stereo. FFmpeg runs as a separate executable under its own license.
+
+The same page has **Get OptimFROG…** (opens the official OptimFROG site), **Select installed OptimFROG…** and **Find OptimFROG automatically** for `.ofr` and `.ofs` playback and analysis. Without an installed OptimFROG decoder, those files show as metadata only.
+
+The CLI provides `ffmpeg status|install|remove` and `truehd tracks|verify <file>`. Use `--truehd-track <stream index>` and `--truehd-presentation <0-3>` to choose a container track and presentation. The default is the first TrueHD/MLP track and highest available presentation; ordinary playback uses the stereo presentation or a supported speaker downmix. PCM conversion does not retain encoded Atmos objects.
+
+1. **Add Files** — Open **Add**, choose **Files…** or **Folder…**, or drag & drop audio files/folders directly onto the window
 2. **Analyze** — Files are automatically analyzed on import with throttled parallelism; status shows as Real, Fake, Optimized, Unknown, or Corrupt; the status bar displays counts for each category
 3. **Filter** — Use the status filter dropdown to show only files with a specific status (Real, Fake, Unknown, Corrupt, Optimized) or search by name/artist/path
 4. **Inspect** — Click a file to view its spectrogram and full analysis details in the bottom panel
@@ -655,17 +775,33 @@ Or open `Audio Quality Checker.sln` in Visual Studio 2022+ and press **F5**.
 | Shortcut | Action |
 |----------|--------|
 | `Space` | Play / Pause |
-| `Enter` | Play selected file |
-| `Delete` | Remove selected file from list |
+| `Enter` (in the library) | Play selected file |
+| `Delete` (in the library) | Remove selected file from list |
+| `F6` / `Shift+F6` | Move between main interface areas |
+| `Tab` / `Shift+Tab` | Move between controls in an area |
+| `Ctrl+O` / `Ctrl+Shift+O` | Add files / add a folder |
+| `Ctrl+,` | Open Settings |
 | `Ctrl+F` | Focus the search bar |
+| `Ctrl+E` | Edit the selected file's metadata |
+| `Ctrl+Shift+M` | Open the metadata workspace |
+| `Ctrl+Shift+V` | View the selected file's spectrogram |
+| `Ctrl+Shift+S` | Save spectrograms for the selected files |
+| `Shift+F10` / Menu key | Open the file context menu |
 | `Escape` (in search box) | Clear search and refocus grid |
-| `←` / `→` | Seek backward / forward 5 seconds |
-| `↑` / `↓` | Volume up / down |
+| Left / Right | Navigate the focused control; seek 5 seconds on a seek bar or outside controls |
+| Up / Down | Navigate the focused control; change volume outside controls |
+| Page Up / Down (on a seek bar) | Seek forward / backward 30 seconds |
 | `M` | Mute toggle |
 | Media Play/Pause | Play / Pause |
 | Media Next | Next track |
 | Media Previous | Previous track (restart if >3s in, go back if <3s) |
 | Media Stop | Stop playback |
+
+**Customize file-action shortcuts** in **Settings → Keyboard Shortcuts**. Select **Change**, press a key combination, and the assignment is saved immediately. **Clear** removes an assignment; **Reset** restores that action's default; **Reset All Shortcuts** restores all file-action defaults. Reserved keys and conflicting assignments are rejected. Custom file-action assignments take priority over the default main-window shortcuts while the library has focus. Assigning another shortcut to Play or Remove from List keeps the built-in Enter or Delete key.
+
+File shortcuts use the current selection while the main library is visible. They leave text entry, open menus, dialogs, and other full-window panels alone, and follow the same file-availability and pending-AI protections as menu clicks. Saving one spectrogram opens the existing PNG Save dialog; selecting multiple files opens the folder export dialog.
+
+The file context menu also supports **underlined menu letters**, following normal Windows keyboard navigation. Open it with **Shift+F10** or the **Menu key**, then press **M, E** for Metadata → Edit Metadata, **S, S** for Spectrogram → Save Spectrogram, or **S, V** for Spectrogram → View Spectrogram. These menu letters are separate from direct shortcuts such as Ctrl+E.
 
 - **Search Box** — Filter by filename, artist, title, path, extension, or status; use the status dropdown to filter by analysis result; additional **Mismatched Bitrate** filter shows files where actual bitrate < 80% of reported
 - **Context Menu** — Right-click opens 5 submenus, plus Open File Location / Copy Path / Copy File Name at the top level:
@@ -690,7 +826,7 @@ Or open `Audio Quality Checker.sln` in Visual Studio 2022+ and press **F5**.
 - **Archive Drag-Drop** — Drop `.zip`, `.rar`, `.7z`, `.tar`, `.tgz` files directly and they'll be auto-extracted, scanned, and cleaned up
 
 ### System Tray
-- **Close to Tray** — Closing the window minimizes to the system tray instead of exiting
+- **Close to Tray** *(optional, off by default)* — Closing the window minimizes to the system tray instead of exiting
 - **Dark-Themed Tray Menu** — Right-click the tray icon for a dark-themed menu matching the app aesthetic
 
 ---
@@ -703,12 +839,12 @@ Settings live in seven tabs. Visualizer options sit inside the **Appearance** ta
 |---------|---------|
 | **Appearance** | Color Theme (10 themes + Custom Theme editor), App Font (built-in list or your own `.ttf`/`.otf`), Playbar Theme (11 + Follow Theme), Visualizer Theme, Rainbow Visualizer Bars, Color Match with per-area scope (backgrounds / buttons & icons / text) and independent Queue and Settings toggles, Full Volume Visualizer, Reduce Motion, Now Playing visuals & background mode, Now Playing "Look Up This Song" services, optional toolbar buttons |
 | **Playback** | Auto-Play Next, Audio Normalization, Crossfade (1–30s), Crossfade on Manual Skip, Gapless Playback, Spatial Audio, Loop Mode, Lyrics Auto-Save |
-| **Analysis** | Toggle individual detectors (Silence, Fake Stereo, DR, True Peak, LUFS, Clipping, MQA, AI, BPM, Rip Log), Silence Threshold, Edge Skip Zone, Frequency Cutoff Allow, Always Full Analysis |
+| **Analysis** | Toggle individual detectors (Silence, Fake Stereo, DR, True Peak, LUFS, Clipping, MQA, Resolution, HDCD, 8D, AI, BPM, Rip Log), Silence Threshold, Edge Skip Zone, Frequency Cutoff Allow, Flag Likely Hi-Res Upsampling as FAKE, Always Full Analysis |
 | **Visualizer** | Mode selection (6 modes), Auto-Cycle toggle with speed (5–60s), Custom cycle mode list, Independent theme, Full Volume rendering |
 | **Cache & Files** | Scan Cache, Quick Rename Patterns, Default Folders, Focus Newly Added Songs, Session Restore, Battery Saver, Clear Favorites, Clear Cache, Reset Layout |
 | **Export** | Default export format (CSV, TXT, PDF, XLSX, DOCX) |
 | **Integrations** | Multi-service scrobbling (Last.fm, Libre.fm, ListenBrainz, Maloja) with thresholds, blacklist & pause, Discord Rich Presence, Offline Mode, AcoustID Fingerprinting |
-| **Performance** | CPU usage limit — Auto, Low, Medium, High, Maximum; Memory limit — Auto, Low, Medium, High, Very High, Maximum; Hardware acceleration (Auto / Force software) |
+| **Performance** | Scan concurrency — Auto, Low, Medium, High, Maximum; Soft memory target — Auto, Low, Medium, High, Very High, Maximum; Hardware acceleration (Auto / Force software) |
 | **About** | Version and build info, update check, open-source credits and licenses |
 
 ---
@@ -721,25 +857,23 @@ AudioAuditor is designed with privacy in mind:
 |------|------|----------|
 | Theme preference | `theme.txt` | `%AppData%\AudioAuditor\` |
 | Settings & options | `options.txt` | `%AppData%\AudioAuditor\` |
-| Analysis result cache | `scan_cache.json.gz` | `%AppData%\AudioAuditor\` |
+| Analysis result cache | `scan_cache.db` | `%AppData%\AudioAuditor\` |
 | Favorites | `favorites.json` | `%AppData%\AudioAuditor\` |
 | Custom themes | `custom-themes.json` | `%AppData%\AudioAuditor\` |
 | EQ profiles | `eq-profiles.json` | `%AppData%\AudioAuditor\` |
 | Now Playing layout profiles | `np-layout-profiles.json` | `%AppData%\AudioAuditor\` |
-| Album-art color cache *(opt-in disk persist)* | `np_color_cache.json` | `%AppData%\AudioAuditor\` |
+| Album-art color cache | `np_color_cache.json` | `%AppData%\AudioAuditor\` |
 | Listening stats *(Wrapped — opt-in)* | `stats.json.gz` | `%AppData%\AudioAuditor\` |
 | Session restore & crash recovery | `last_session.json`, `recovery_pending.json` | `%AppData%\AudioAuditor\` |
-| Anonymous install ID *(SH Labs opt-in only)* | `install_id.txt` | `%AppData%\AudioAuditor\` |
+| Anonymous install ID *(Resemble opt-in only)* | `install_id.txt` | `%AppData%\AudioAuditor\` |
 | API keys & credentials *(all services)* | `session.dat` *(DPAPI-encrypted)* | `Documents\AudioAuditor\` |
-| SH Labs result cache *(opt-in only)* | `shlabs_cache.dat` | `Documents\AudioAuditor\` |
-| SH Labs rate-limit counters *(opt-in only)* | `shlabs_usage.dat` | `Documents\AudioAuditor\` |
-| Analyzed file data | Memory only | Not persisted — cleared on exit |
+| Live analysis rows | Memory; optional scan cache and session files | Cached results can include metadata and paths; session restore records source paths |
 | Audio queue | Memory only | Not persisted — cleared on exit |
 | Spectrograms | Memory only | Only saved if user explicitly exports |
 
-`options.txt` stores theme names, boolean flags, service slot names, custom URLs/icons, EQ gains, scrobble thresholds, the per-song scrobble blacklist, and performance limits — no sensitive data. Every API key and credential the app holds is stored separately and **encrypted with Windows DPAPI** (AES-GCM with a keychain-held key on macOS and Linux) in `session.dat` in your Documents folder: the four scrobble services (Last.fm, Libre.fm, ListenBrainz, Maloja) plus Discogs, fanart.tv, Spotify, YouTube, AcoustID, Discord, and your own SH Labs key if you set one. All three SH Labs files are only created if you opt in to SH Labs detection; the install ID is a random GUID (not derived from any machine info) used solely for rate limiting (15/day, 100/month).
+`options.txt` stores theme names, boolean flags, service slot names, custom URLs/icons, EQ gains, scrobble thresholds, the per-song scrobble blacklist, and performance targets. It contains no credential secrets, but paths, URLs, and song information can still be private. Every API key and credential the app holds is stored separately and **encrypted with Windows DPAPI** (AES-GCM with a keychain-held key on macOS and Linux) in `session.dat` in your Documents folder: the four scrobble services (Last.fm, Libre.fm, ListenBrainz, Maloja) plus Discogs, fanart.tv, Spotify, YouTube, AcoustID, Discord, and your own COSMIC, OpenAI, and Resemble keys if you set them. The install ID is only created if you turn on the Resemble check; it is a random GUID (not derived from any machine info) that the AudioAuditor proxy uses for rate limiting.
 
-The table above lists what AudioAuditor keeps between sessions. It also writes a few incidental files: crash logs (`crash-*.txt`, opt-in), a donation-prompt day counter (`usage-days.txt`), an integrity log, a gapless-playback trace, downloaded `fpcalc.exe` for AcoustID, and any fonts you import — all under `%AppData%\AudioAuditor\`. Archive extractions and decode scratch files go to your temp folder and are cleaned up automatically.
+The table above lists what AudioAuditor keeps between sessions. It also writes a few incidental files: crash logs (`crash-*.txt`, enabled by default; can be disabled in Settings), a donation-prompt day counter (`usage-days.txt`), an integrity log, a gapless-playback trace, downloaded `fpcalc.exe` for AcoustID, and any fonts you import — all under `%AppData%\AudioAuditor\`. Archive extractions and decode scratch files use the temp folder. Cleanup is attempted after use; crashes or interrupted shutdowns can leave files behind.
 
 **Network calls** — AudioAuditor makes network requests only in these specific situations:
 
@@ -748,19 +882,22 @@ The table above lists what AudioAuditor keeps between sessions. It also writes a
 | Click a music service search button | Opens the configured service (Spotify, Tidal, etc.) in your browser |
 | Discord Rich Presence enabled | Discord IPC (a local process). Album art, when a Last.fm key is set, is fetched from `ws.audioscrobbler.com` |
 | Scrobbling enabled *(per service)* | Last.fm / Libre.fm / ListenBrainz / your Maloja server |
-| SH Labs AI detection *(opt-in)* | Cloudflare Worker proxy → `shlabs.music`. **The complete audio file is uploaded**, along with its filename, a SHA-256 hash, and a random install ID. The SH Labs API reads audio from a URL, so the proxy stages the file in temporary Cloudflare R2 storage behind a short-lived tokenised link and deletes it once the scan finishes |
+| COSMIC AI detection *(opt-in)* | `cosmic.audio`. **The complete audio file is uploaded** with your COSMIC API key and the file's name. A confirmation is shown before each scan unless you disable it. Retention, quotas, and billing depend on the service's current [privacy policy](https://cosmic.audio/privacy.html) and [plan](https://cosmic.audio/pricing.html) |
+| Resemble PerTh verification *(opt-in)* | `app.resemble.ai`. **The complete audio file** (up to 25 MB, with a generic filename) is uploaded directly with your Resemble API key, and every request asks for zero-retention mode, so Resemble deletes the media after analysis. Detect and Watermark analysis can both incur charges |
+| OpenAI SynthID verification *(opt-in)* | `api.openai.com`. With eligible endpoint access, a supported file up to 60 seconds/50 MiB is uploaded directly; otherwise up to three 20-second mono excerpts are uploaded. Per-file confirmation is the default; persistent batch verification is a separate setting. See OpenAI's current [data controls and retention policies](https://developers.openai.com/api/docs/guides/your-data) |
 | AcoustID fingerprinting *(user-initiated)* | `api.acoustid.org` + `musicbrainz.org`. First use also downloads `fpcalc` from `github.com` |
 | Metadata enrichment / auto-tag *(user-initiated)* | `musicbrainz.org`, `itunes.apple.com`, `coverartarchive.org`, and — when enabled — `api.deezer.com`, `www.theaudiodb.com`, `api.discogs.com`, `webservice.fanart.tv`, `accounts.spotify.com`, `api.spotify.com`, `www.googleapis.com` |
 | Lyrics lookup | `lrclib.net`, `music.163.com` |
 | Lyric translation | `api.mymemory.translated.net` — **the lyric text is sent to this third party** |
 | Sheet music lookup *(user-initiated)* | `imslp.org` |
-| Update check *(on by default, silent on startup)* | `api.github.com` — the request carries no version; the comparison happens locally. Installing an update also downloads from `github.com` |
+| Update checks and optional automatic updates | `api.github.com`, `github.com`, and GitHub release asset hosts. Version comparison happens locally. Automatic updates are off by default |
+| Security and serious safety advisories *(independent setting)* | `raw.githubusercontent.com` for the signed AudioAuditor advisory feed. Affected versions are matched locally; no library or installed-version identifiers are sent |
 
-Every entry above is disabled by **Offline Mode**.
+**Offline Mode** blocks built-in online requests. Music-service links open in a separate browser, whose network access is controlled by that browser.
 
-- **No telemetry or analytics** — nothing is collected or reported without your explicit action
-- **Minimal disk footprint** — only small settings/cache files; temp archive extractions are cleaned up automatically
-- **Zero AI training** — nothing analyzed or played is ever used to train generative AI
+- **No automatic remote telemetry** — Wrapped listening statistics are optional and stored locally. Local crash logging is enabled by default and can be disabled
+- **Local storage controls** — settings, caches, logs, imported fonts, and optional tools use disk space; clear caches from Settings
+- **Local analysis stays local** — only explicitly enabled remote features upload data; those uploads are governed by the named provider's current data policy
 
 ---
 
@@ -776,18 +913,20 @@ AudioAuditor/
 ├── GlobalUsings.cs                           # Shared global using directives
 ├── AudioQualityChecker.csproj                # WPF desktop app (Windows)
 ├── Audio Quality Checker.sln                 # Solution
-├── CHANGELOG.md  ·  LICENSE (Apache-2.0)
+├── CHANGELOG.md  ·  LICENSE (GPL-3.0-only)
 │
 ├── AudioAuditor.Core/                        # Platform-independent engine — shared by the app and CLI
 │   ├── Models/                               # AudioFileInfo, CustomThemeDefinition, NpLayoutProfile
 │   ├── Abstractions/                         # Settings interfaces (decouple Core from the WPF app)
 │   └── Services/
 │       ├── AudioAnalyzer(.Quality/.Loudness/.BpmDetector/.Optimizer/.FullFilePass).cs  # analysis engine + FFT/spectral DSP (partials)
-│       ├── AiWatermarkDetector.cs · ExperimentalAiDetector.cs · SHLabsDetectionService.cs  # AI detection
+│       ├── AiWatermarkDetector.cs · ExperimentalAiDetector.cs · CosmicDetectionService.cs  # AI detection
 │       ├── MqaDetector.cs · AcoustIdService.cs · FlacReader.cs · AudioFormatReaders.cs
 │       ├── LyricService.cs · MetadataEnrichmentService.cs · ExportService.cs · Equalizer.cs
 │       ├── SpatialAudioProcessor.cs · CueSheetParser.cs · ShuffleEngine.cs · SmartRenameService.cs
 │       ├── FavoritesService.cs · ScanCacheService.cs · IntegrityVerifier.cs · UpdateChecker.cs
+│       ├── DiscordRichPresenceService.cs · TranslateService.cs · EqProfileManager.cs
+│       ├── SessionRestoreService.cs · LocalCrashLogger.cs · LocalStatsCollector.cs · CustomThemeStore.cs
 │       ├── RipLogCheckService.cs · AudioConversionService.cs · SheetMusicLookupService.cs  # external-tool + lookup features
 │       ├── BatchFieldEditService.cs · PastedMetadataService.cs · SourceJunkCleaner.cs · AnalysisTagWriteService.cs
 │       ├── FileRenamer.cs · FilenameMetadataParser.cs · MinimalPdfWriter.cs · AppVersion.cs
@@ -795,12 +934,10 @@ AudioAuditor/
 │       └── Scrobbling/                       # IScrobbler + Last.fm / Libre.fm / ListenBrainz / Maloja + ScrobbleManager
 │
 ├── Services/                                 # Desktop-only services (WPF)
-│   ├── AudioPlayer(.Crossfade/.Gapless).cs   # NAudio playback (partials)
+│   ├── AudioPlayer(.Crossfade/.Gapless/.Preload).cs   # NAudio playback (partials)
 │   ├── ThemeManager(.Brushes/.NowPlaying/.Persistence/.Scrobbling/.Visualizer/.Performance).cs  # theme engine (partials)
 │   ├── AnimationPolicy.cs                     # Reduce Motion / Battery Saver gate
 │   ├── SpectrogramGenerator.cs · MiniVisualizerRenderer.cs · SmtcService.cs
-│   ├── DiscordRichPresenceService.cs · TranslateService.cs · EqProfileManager.cs
-│   ├── SessionRestoreService.cs · LocalCrashLogger.cs · LocalStatsCollector.cs · CustomThemeStore.cs
 │   └── WrappedExportService.cs                # Wrapped dashboard → PNG / JPEG / PDF
 │
 ├── Windows/                                  # WPF windows & UI (partial-class heavy)
@@ -808,7 +945,7 @@ AudioAuditor/
 │   ├── Np*.cs                                # Now Playing — NpCore, NpColors(.Animations/.GlowPulse/.Underwater),
 │   │                                         #   NpLyrics, NpEqualizer, NpSearch, NpScrobbleWidget, NpLayout, …
 │   ├── SettingsWindow(.Performance/.NowPlaying/.Scrobbling/.NpServices/.CustomThemeEditor).cs
-│   ├── NowPlayingWindow · MiniPlayerWindow · CreditsWindow · WelcomeDialog
+│   ├── MiniPlayerWindow · CreditsWindow · WelcomeDialog · AiEvidenceWindow · AiCapabilityWindow
 │   └── Spectrogram / Waveform / Metadata / BatchRename / Duplicate / Queue dialogs
 │
 ├── AudioAuditorCLI/                          # Cross-platform CLI (Windows / Linux / macOS)
@@ -819,11 +956,13 @@ AudioAuditor/
 └── Resources/                               # App icon + service logos
 ```
 
+Active projects remain at the repository root. Managed codec and worker sources are in `AudioAuditor.TrueHd/` and `AudioAuditor.TrueHd.Worker/`. Public regression suites generate their own fixtures and do not require private recordings.
+
 ---
 
 ## Interactive Code Tour
 
-Explore all 137 source files across 10 architectural layers in an interactive graph — click any node to see what it does, or take the guided tour.
+Explore the project architecture in an interactive graph — click any node to see what it does, or take the guided tour.
 
 <p align="center">
   <a href="https://audioauditor.org/#code">
@@ -839,7 +978,7 @@ Explore all 137 source files across 10 architectural layers in an interactive gr
 
 | Technology | Version | Usage |
 |------------|---------|-------|
-| [**.NET 8**](https://dotnet.microsoft.com/) | 8.0 | Application runtime and SDK |
+| [**.NET 10**](https://dotnet.microsoft.com/) | 10.0 | Application runtime and SDK |
 | [**WPF**](https://github.com/dotnet/wpf) | — | Windows Presentation Foundation UI framework |
 | [**NAudio**](https://github.com/naudio/naudio) | 2.2.1 | Audio playback, decoding, FFT analysis, BiQuadFilter EQ, crossfade, sample provider pipeline |
 | [**NAudio.Vorbis**](https://github.com/naudio/Vorbis) | 1.5.0 | Ogg Vorbis decoding via NAudio |
@@ -849,11 +988,17 @@ Explore all 137 source files across 10 architectural layers in an interactive gr
 | [**ClosedXML**](https://github.com/ClosedXML/ClosedXML) | 0.104.2 | Excel XLSX export with styled cells and formatting |
 | [**SharpCompress**](https://github.com/adamhathcock/sharpcompress) | 0.48.0 | Archive extraction support |
 | [**SkiaSharp**](https://github.com/mono/SkiaSharp) | 2.88.9 | Cross-platform 2D graphics for CLI spectrogram PNG generation |
+| [**Microsoft.Data.Sqlite**](https://github.com/dotnet/efcore) | 10.0.15 | Scan cache and audio fingerprint storage (bundles SQLite through SQLitePCLRaw) |
+| [**truehd / truehdd**](https://github.com/truehdd/truehdd) | truehd 0.7.2 / truehdd 0.6.2 | Managed TrueHD/MLP parser, verifier and PCM decoder; C# port and modifications by Angel2mp3 |
 | [**DiscordRichPresence**](https://github.com/Lachee/discord-rpc-csharp) | 1.2.1.24 | Discord Rich Presence client for playback status |
 | [**Last.fm**](https://www.last.fm/api) / [**Libre.fm**](https://libre.fm/) / [**ListenBrainz**](https://listenbrainz.org/) / [**Maloja**](https://github.com/krateng/maloja) | — | Multi-service scrobbling and Now Playing updates |
 | [**AcoustID / Chromaprint**](https://acoustid.org/) | — | Audio fingerprinting via fpcalc + MusicBrainz lookup |
-| [**FFmpeg**](https://ffmpeg.org/) (LGPL build) | — | Audio format conversion in the Batch Editor's Convert tab, plus fallback decoding for AAC/M4A, ALAC, WMA, APE, WavPack, TAK, Musepack, and Speex |
-| [**cambia**](https://github.com/arg274/cambia) | — | EAC / XLD / whipper rip-log parsing and OPS scoring for the CD Rip Checker |
+| [**FFmpeg**](https://ffmpeg.org/) (optional) | 9.0.2 managed package | Separate executable for conversion, container extraction and fallback decoding; verified setup or existing-installation discovery |
+| [**cambia**](https://github.com/rokkhonorg/cambia) (optional) | — | External CD rip-log checker; supported Avalonia packages include a verified binary, and existing installations are supported |
+| [**c2patool / c2pa-rs**](https://github.com/contentauth/c2pa-rs) | 0.27.15 | Offline validation of C2PA Content Credentials and asset bindings |
+| [**AudioSeal**](https://github.com/facebookresearch/audioseal) | 0.2.0 | Optional local waveform-watermark detector pack |
+| [**PerTh**](https://github.com/resemble-ai/Perth) | 1.0.1 | Optional local perceptual-threshold watermark detector pack |
+| **CPython + pinned Python runtime packages** | 3.13.15 | Separately distributed detector-pack runtime; complete component inventory and original notices are included with the pack |
 | [**IMSLP**](https://imslp.org/) | — | Public-domain sheet music search via the MediaWiki API |
 | **Windows DWM API** | — | Native title bar color theming via `DwmSetWindowAttribute` |
 | **Windows SMTC** | — | System Media Transport Controls for media overlay integration |
@@ -881,7 +1026,7 @@ To run it anyway: click **More info** → **Run anyway**.
    ```
    If it matches the published hash, the file you have is the file that was released.
 2. **Scan it.** Upload the binary to [VirusTotal](https://www.virustotal.com/) and see the results from ~70 engines at once. Unsigned .NET single-file executables sometimes trip heuristic false positives from one or two engines — the aggregate view is the useful one.
-3. **Read the source.** The entire application is in this repository under Apache-2.0. Nothing is hidden in a closed component.
+3. **Read the source.** The [release source archive](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.0/AudioAuditor-3.0.0-Source.zip) includes both desktop applications, the CLI and the shared engine.
 4. **Build it yourself.** If you trust nobody, compile it — see [Build from Source](#build-from-source). A build you produced from source you can read requires zero trust in me or in any binary I publish.
 
 Finally: only download from [audioauditor.org](https://audioauditor.org/) or [GitHub Releases](https://github.com/Angel2mp3/AudioAuditor/releases). Any other mirror is unofficial and unverified.
@@ -893,7 +1038,7 @@ Finally: only download from [audioauditor.org](https://audioauditor.org/) or [Gi
 
 <br>
 
-No. The published GUI and CLI builds are self-contained — the .NET 8 runtime is bundled inside the executable. That's part of why the download is comparatively large.
+No. The published GUI and CLI builds are self-contained — the .NET 10 runtime is bundled inside the executable. That's part of why the download is comparatively large.
 
 The .NET SDK is only needed if you want to build from source.
 
@@ -904,7 +1049,7 @@ The .NET SDK is only needed if you want to build from source.
 
 <br>
 
-Yes, genuinely free. AudioAuditor is licensed under **Apache-2.0** — free to use, modify, and redistribute, commercially included, as long as you preserve the license and attribution.
+Yes. You may use, modify and redistribute AudioAuditor, including commercially, under [GPL-3.0-only](LICENSE). When you distribute covered binaries, provide the corresponding source under the GPL.
 
 There is no paid tier, no feature locked behind a purchase, no advertising, no account or sign-up, and no trial period. Support via [Ko-fi](https://ko-fi.com/angelsoftware) is entirely optional and unlocks nothing.
 
@@ -915,13 +1060,13 @@ There is no paid tier, no feature locked behind a purchase, no advertising, no a
 
 <br>
 
-**With one exception, no.** Every analysis AudioAuditor performs by default — spectral inspection, transcode detection, loudness, dynamic range, and the built-in AI detection — runs locally on your CPU, and your files stay where they are.
+**Not unless you turn on an online AI check.** Spectral inspection, transcode detection, and optional loudness, dynamic range, and local AI checks run on your CPU, and your files stay where they are.
 
-The exception is **SH Labs AI detection**, which is opt-in, off by default, and shows a privacy notice you have to accept before it runs. That feature uploads the complete audio file to the SH Labs API through a Cloudflare proxy, because the analysis happens on their servers. If you would rather nothing was ever uploaded, leave it off — the other AI detection modes are entirely local.
+The exceptions are the three online AI checks: **COSMIC**, **OpenAI SynthID verification**, and **Resemble PerTh verification**. Each is opt-in, off by default, needs your own API key for that service, and explains what is sent before it runs. They upload audio because the analysis happens on that service's servers. If you would rather nothing was ever uploaded, leave them off — the other AI detection modes are entirely local.
 
 Beyond that, AudioAuditor makes network requests only for features that inherently require them, and only when you use them: AcoustID fingerprint lookups (user-initiated), metadata enrichment and cover-art lookups (user-initiated), lyrics and lyric translation, scrobbling (if you enable and log in), Discord Rich Presence, and the update check.
 
-There is **no telemetry and no analytics**, and nothing you analyze or play is ever used to train generative AI. See [Data & Privacy](#data--privacy) for the full per-feature breakdown and a table of the files written to disk.
+AudioAuditor does not train generative models or send automatic remote telemetry. Optional Wrapped statistics remain local. Audio sent to an enabled remote provider is governed by that provider's current policies. See [Data & Privacy](#data--privacy) for the per-feature network and storage details.
 
 </details>
 
@@ -930,7 +1075,7 @@ There is **no telemetry and no analytics**, and nothing you analyze or play is e
 
 <br>
 
-Treat it as **strong evidence, not proof**. AudioAuditor infers a file's history from what its audio actually contains — spectral cutoffs, energy above the cutoff, encoder artifacts, stereo structure, and related signals. That's a very good indicator, but no tool can read a file's true provenance from the audio alone, because the information genuinely isn't there.
+Treat it as **strong evidence, not proof**. AudioAuditor infers a file's history from what its audio actually contains — spectral cutoffs, energy above the cutoff, encoder artifacts, and per-channel spectral measurements. That's a very good indicator, but no tool can read a file's true provenance from the audio alone, because the information genuinely isn't there.
 
 A verdict of **Fake** means "this file's spectral signature is consistent with having been lossy at some point." Legitimate reasons a real lossless file can look suspicious include a genuinely band-limited master, a deliberate lowpass applied during mastering, source material recorded on limited equipment, and older releases that were legitimately mastered from a lossy or band-limited source. Conversely, a careful transcode at very high bitrate can be harder to catch.
 
@@ -943,9 +1088,17 @@ The practical workflow: use the verdict as a filter, then **look at the spectrog
 
 <br>
 
-It's marked **BETA** for a reason — treat it as a hint worth investigating, not a verdict to act on.
+It's marked **BETA** for a reason. Read the evidence type, detector, provider,
+confidence, and checked regions rather than treating the colored cell as a verdict
+about a creator.
 
-Detecting AI-generated audio is an unsolved and fast-moving problem: generation models change constantly, and every detector is chasing a target that moves. The output is a three-state verdict (**Yes / Possible / No**) with a confidence score rather than a yes/no flag, precisely because the uncertainty is real. Please don't use it as the sole basis for a takedown, a refund claim, or an accusation.
+Cryptographically valid C2PA provenance and a decoded provider watermark are much
+stronger than declared metadata, a statistical model, or a spectral indicator, but
+even supported detectors can miss edited, transcoded, older, or third-party output.
+**No supported signal** does not mean human-made. Invalid provenance is an integrity
+warning, not proof that a file is AI-generated. Use **View AI Evidence...** and an
+official provider detector when the result matters; do not use one scan as the sole
+basis for an accusation, takedown, or refund claim.
 
 </details>
 
@@ -956,9 +1109,9 @@ Detecting AI-generated audio is an unsolved and fast-moving problem: generation 
 
 **The CLI does.** It's a full-featured command-line tool covering scanning, exports, metadata, spectrograms, renaming, duplicate finding, and AcoustID identification. Prebuilt self-contained binaries ship for **Windows x64, Linux x64, and Linux ARM64** — no runtime install needed.
 
-For macOS, no prebuilt binary ships yet, but the project targets it and you can build one yourself in a single command — see [Build the CLI](#build-the-cli).
+For macOS, no prebuilt binary ships yet. The project declares macOS build targets, but those targets are not regularly tested; see [Build the CLI](#build-the-cli).
 
-**The GUI is Windows-only.** It's built on WPF, which is a Windows-only framework, so the desktop app cannot run on Linux or macOS. A cross-platform GUI is in development but is not ready or released yet.
+**The desktop app has a Linux beta.** It runs on Linux x64 and ARM64 as an AppImage, a .deb package or a .tar.xz archive, with the same analysis engine and settings as the Windows app. As a beta it has had less testing than the Windows app, so please report problems on GitHub. A macOS desktop build is not released yet.
 
 </details>
 
@@ -967,7 +1120,7 @@ For macOS, no prebuilt binary ships yet, but the project targets it and you can 
 
 <br>
 
-Yes, exactly the same. Both are thin front-ends over one shared analysis engine in the `AudioAuditor.Core` project — the same detectors, thresholds, verdict logic, and settings. The CLI is not a stripped-down or lagging version, and a file scored in one will get the identical verdict in the other. Only presentation differs.
+Both use the analysis engine in `AudioAuditor.Core`. Compare results with matching analysis options, decoder versions, and optional detector components; different defaults or available codecs can change which checks run and what audio they receive.
 
 Some *interactive editing* tools are GUI-only (the Batch Editor's Convert, Clean Up, and Paste-metadata tabs, metadata transfer between folders, Write Analysis to Files, and sheet music lookup), but the analysis itself is identical.
 
@@ -1000,22 +1153,19 @@ AudioAuditor is built and maintained in my free time. If you find it useful, con
 
 AudioAuditor is an open-source project developed by me in my spare time. Suggestions, feedback, and issue reports are always welcome!
 
-**v2.0 is out, and pull requests are open again.** The pause during the v2.0 rewrite ([issue #6](https://github.com/Angel2mp3/AudioAuditor/issues/6)) is over.
+**v3.0 adds new analysis tools and Windows and CLI workflows. Pull requests are welcome.** The pause during the v2.0 rewrite ([issue #6](https://github.com/Angel2mp3/AudioAuditor/issues/6)) is over.
 
----
-
-### Getting Started
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/my-feature`)
-3. Commit your changes (`git commit -am 'Add my feature'`)
-4. Push to the branch (`git push origin feature/my-feature`)
-5. Open a Pull Request
+Read the [contributor guide](CONTRIBUTING.md) for build commands, a code map, compatibility rules, and how to prepare a focused pull request. Bug fixes and documentation corrections are useful starting points.
 
 ---
 
 ## Credits & Acknowledgments
 
-### Core Libraries
+### Artwork
+
+- **Logo** — ParsecFirefly
+
+### Bundled Components
 
 | Library | License | Usage |
 |---------|---------|-------|
@@ -1027,8 +1177,38 @@ AudioAuditor is an open-source project developed by me in my spare time. Suggest
 | [**ClosedXML**](https://github.com/ClosedXML/ClosedXML) by ClosedXML Contributors | MIT | Excel workbook generation with styled cells, headers, and auto-fit columns |
 | [**discord-rpc-csharp**](https://github.com/Lachee/discord-rpc-csharp) by Lachee | MIT | Discord Rich Presence client for showing playback status |
 | [**SkiaSharp**](https://github.com/mono/SkiaSharp) by Microsoft / Mono | MIT | Spectrogram PNG generation in the CLI |
+| [**truehd / truehdd**](https://github.com/truehdd/truehdd) and [**OAMD**](https://github.com/truehdd/oamd) by Rainbaby | Apache-2.0 | TrueHD/MLP parsing, verification and PCM decoding. C# port and modifications by Angel2mp3. |
 | [**SharpCompress**](https://github.com/adamhathcock/sharpcompress) by Adam Hathcock | MIT | Archive extraction support (ZIP, RAR, 7Z, TAR) |
-| [**System.Security.Cryptography.ProtectedData**](https://github.com/dotnet/runtime) by Microsoft | MIT | Windows DPAPI credential protection for scrobble session storage (Last.fm, Libre.fm, ListenBrainz, Maloja) |
+| [**Microsoft.Data.Sqlite**](https://github.com/dotnet/efcore) by Microsoft | MIT | Scan cache and audio fingerprint storage |
+| [**SQLitePCLRaw**](https://github.com/ericsink/SQLitePCL.raw) by Eric Sink / SourceGear | Apache-2.0 | Native SQLite library for every supported platform |
+| [**SQLite**](https://sqlite.org) | Public domain | Embedded database engine behind the scan cache |
+| [**System.Security.Cryptography.ProtectedData**](https://github.com/dotnet/runtime) by Microsoft | MIT | Windows DPAPI protection for stored credentials (scrobble sessions and API keys) |
+| [**c2patool / c2pa-rs**](https://github.com/contentauth/c2pa-rs) by Content Authenticity Initiative | MIT OR Apache-2.0 | Local C2PA Content Credentials validation |
+
+The c2patool notice includes a hash-verified inventory of all 453 components in
+the official Windows SBOM, alongside both c2pa-rs license choices.
+
+### Optional AI Detector Pack
+
+The detector pack is distributed separately from the application. Its manifest
+covers every model, runtime file, and original wheel license.
+
+| Component | License | Usage |
+|---|---|---|
+| [**AudioSeal**](https://github.com/facebookresearch/audioseal) by Meta Platforms | MIT | Local waveform-watermark detector model and architecture |
+| [**PerTh**](https://github.com/resemble-ai/Perth) by Resemble AI | MIT | Local perceptual-threshold watermark detector model and architecture |
+| **CPython, PyTorch, NumPy, and pinned runtime packages** | Multiple | Complete versions, license expressions, upstream links, and retained original notice locations are listed in Third.Party.Notices/AI-Detector-Pack-THIRD-PARTY-NOTICES.txt |
+
+### Optional External Tools
+
+These programs are optional. Supported Avalonia packages include verified
+fpcalc and cambia executables; existing installations can also be used.
+
+| Tool | License | Usage |
+|---|---|---|
+| [**FFmpeg**](https://ffmpeg.org/) by the FFmpeg team | LGPL-2.1-or-later recommended | Optional executable for conversion, container extraction and fallback decoding |
+| [**Chromaprint / fpcalc**](https://github.com/acoustid/chromaprint) by Lukas Lalinsky and contributors | MIT / LGPL-2.1 | AcoustID audio fingerprinting; verified in supported Avalonia packages or supplied from an existing installation |
+| [**cambia**](https://github.com/rokkhonorg/cambia) by arg274 | MIT | CD rip-log checker; verified in supported Avalonia packages or supplied from an existing installation |
 
 ### Fonts
 
@@ -1036,14 +1216,14 @@ Bundled with the cross-platform build only. The Windows app's font picker lists 
 
 | Font | License | Usage |
 |------|---------|-------|
-| [**Selawik**](https://github.com/microsoft/Selawik) by Microsoft | SIL OFL 1.1 | Metric-compatible Segoe UI substitute — the UI font on Linux and macOS, where Segoe UI cannot be redistributed |
-| [**Inter**](https://github.com/rsms/inter) by The Inter Project Authors | SIL OFL 1.1 | Bundled UI typeface for the cross-platform build |
+| [**Selawik**](https://github.com/microsoft/Selawik) by Microsoft | SIL OFL 1.1 | Optional app font you can pick in Settings |
+| [**Inter**](https://github.com/rsms/inter) by The Inter Project Authors | SIL OFL 1.1 | Default app font on Linux and macOS |
 
 ### Framework & Platform
 
 | Technology | By | Usage |
 |------------|-----|-------|
-| [**.NET 8**](https://github.com/dotnet/runtime) | Microsoft | Application runtime |
+| [**.NET 10**](https://github.com/dotnet/runtime) | Microsoft | Application runtime |
 | [**WPF**](https://github.com/dotnet/wpf) | Microsoft | UI framework — all windows, controls, data binding, styling, and rendering |
 
 ### Algorithms & References
@@ -1063,10 +1243,12 @@ Bundled with the cross-platform build only. The Windows app's font picker lists 
 
 ## License
 
-This project is licensed under the [Apache License 2.0](LICENSE).
+AudioAuditor 3.0.0 is free software under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). It comes without warranty. You may redistribute and modify it under that license.
+
+[Download the corresponding source for v3.0.0](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.0/AudioAuditor-3.0.0-Source.zip). Earlier releases retain the terms under which they were distributed. The [TrueHD library](AudioAuditor.TrueHd/LICENSE) retains its Apache-2.0 license and [attribution](AudioAuditor.TrueHd/NOTICE). Other third-party components retain their own licenses. See [Third.Party.Notices](Third.Party.Notices/).
 
 > **Trademark & Brand Notice:**
-> The AudioAuditor name, logo, website ([audioauditor.org](https://audioauditor.org)), domain, and all associated brand assets are **not** covered by the Apache 2.0 license and are not part of the open-source grant. They remain the exclusive property of the project owner. You may **not** use the name, logo, or brand assets without explicit written permission.
+> The software license grants no trademark rights in the AudioAuditor name or logo. Do not present a modified build as an official release. The website, domain and separate brand artwork are outside the software license.
 
 ---
 

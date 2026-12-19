@@ -162,7 +162,8 @@
             <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="16,8,16,0">
                 <Button x:Name="BtnStacked" Content="Stacked" Click="ViewMode_Click"
                         Style="{StaticResource SpectToolbarButton}" Margin="0,0,4,0"/>
-                <Button x:Name="BtnOverlay" Content="Overlay" Click="ViewMode_Click"
+                <Button x:Name="BtnOverlay" Content="dB difference" Click="ViewMode_Click"
+                        ToolTip="Level gap between the files over their common time and frequency range. Red: A is louder. Blue: B is louder. Black: equal."
                         Style="{StaticResource SpectToolbarButton}" Margin="0,0,4,0"/>
                 <Button x:Name="BtnWipe" Content="Wipe" Click="ViewMode_Click"
                         Style="{StaticResource SpectToolbarButton}" Margin="0,0,12,0"/>
@@ -192,14 +193,14 @@
                             <TextBlock x:Name="StackedLabelA" FontWeight="SemiBold" FontSize="13"
                                        Foreground="{DynamicResource AccentColor}" FontFamily="{DynamicResource AppFontFamily}"
                                        Margin="8,8,8,4"/>
-                            <Image x:Name="StackedImageA" Stretch="None"
+                            <Image x:Name="StackedImageA" Stretch="Fill"
                                    HorizontalAlignment="Left"
                                    RenderOptions.BitmapScalingMode="NearestNeighbor"/>
                             <Border Height="20" Background="Transparent"/>
                             <TextBlock x:Name="StackedLabelB" FontWeight="SemiBold" FontSize="13"
                                        Foreground="#E57373" FontFamily="{DynamicResource AppFontFamily}"
                                        Margin="8,8,8,4"/>
-                            <Image x:Name="StackedImageB" Stretch="None"
+                            <Image x:Name="StackedImageB" Stretch="Fill"
                                    HorizontalAlignment="Left"
                                    RenderOptions.BitmapScalingMode="NearestNeighbor"/>
                         </StackPanel>
@@ -214,10 +215,10 @@
                                   VerticalScrollBarVisibility="Auto"
                                   Background="Transparent">
                         <Canvas x:Name="SpectCanvas" Background="Transparent">
-                            <Image x:Name="ImageA" Stretch="None"
+                            <Image x:Name="ImageA" Stretch="Fill"
                                    HorizontalAlignment="Left" VerticalAlignment="Top"
                                    RenderOptions.BitmapScalingMode="NearestNeighbor"/>
-                            <Image x:Name="ImageB" Stretch="None"
+                            <Image x:Name="ImageB" Stretch="Fill"
                                    HorizontalAlignment="Left" VerticalAlignment="Top"
                                    Opacity="1"
                                    RenderOptions.BitmapScalingMode="NearestNeighbor">
@@ -228,7 +229,7 @@
                                     <RectangleGeometry x:Name="ImageBClip" Rect="0,0,0,0"/>
                                 </Image.Clip>
                             </Image>
-                            <Image x:Name="DiffImage" Stretch="None"
+                            <Image x:Name="DiffImage" Stretch="Fill"
                                    HorizontalAlignment="Left" VerticalAlignment="Top"
                                    Opacity="1"
                                    Visibility="Collapsed"
@@ -255,8 +256,25 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" x:Name="StatsText" FontSize="12"
                            Foreground="{DynamicResource TextMuted}" FontFamily="{DynamicResource AppFontFamily}"
-                           VerticalAlignment="Center"/>
+                           VerticalAlignment="Center" TextWrapping="Wrap"/>
                 <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <StackPanel x:Name="DifferenceLegend" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,16,0">
+                        <TextBlock Text="B louder 30 dB" FontSize="11" Foreground="{DynamicResource TextSecondary}"
+                                   FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                        <Rectangle Width="110" Height="8" VerticalAlignment="Center">
+                            <Rectangle.Fill>
+                                <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+                                    <GradientStop Offset="0" Color="#0073FF"/>
+                                    <GradientStop Offset="0.25" Color="#0051B4"/>
+                                    <GradientStop Offset="0.5" Color="#000000"/>
+                                    <GradientStop Offset="0.75" Color="#B40000"/>
+                                    <GradientStop Offset="1" Color="#FF0000"/>
+                                </LinearGradientBrush>
+                            </Rectangle.Fill>
+                        </Rectangle>
+                        <TextBlock Text="A louder 30 dB" FontSize="11" Foreground="{DynamicResource TextSecondary}"
+                                   FontFamily="{DynamicResource AppFontFamily}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
                     <Rectangle Width="14" Height="3" Fill="{DynamicResource AccentColor}" Margin="0,0,4,0" VerticalAlignment="Center"/>
                     <TextBlock Text="File A" FontSize="11" Foreground="{DynamicResource TextSecondary}"
                                FontFamily="{DynamicResource AppFontFamily}" Margin="0,0,12,0" VerticalAlignment="Center"/>

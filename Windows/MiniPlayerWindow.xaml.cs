@@ -17,11 +17,22 @@ namespace AudioQualityChecker
     {
         private readonly AudioPlayer _player;
         private readonly Action _onPrev;
+        private readonly Action _onPlayPause;
         private readonly Action _onNext;
         private readonly Action _onRestore;
         private readonly Func<AudioFileInfo?> _getCurrentTrack;
         private readonly Action _onToggleVisualizer;
         private readonly Action _onToggleShuffle;
+        private readonly Action<double>? _onVolumeChanged;
+        private readonly Action? _onToggleMute;
+        private bool _syncingVolume;
+        // Shared with the main window's bounded cover cache when available.
+        private readonly Func<string, CancellationToken, Task<byte[]?>>? _coverReader;
+        private CancellationTokenSource? _artworkCancellation;
+        private int _artworkGeneration;
+        private bool _closed;
+        // The cover is shown at about 52 px; this leaves room for high-DPI displays and color sampling.
+        internal const int MaxCoverDecodeWidth = 256;
 
         private DispatcherTimer? _updateTimer;
         private DispatcherTimer? _vizTimer;
@@ -58,17 +69,37 @@ namespace AudioQualityChecker
 
         public MiniPlayerWindow(
             AudioPlayer player,
+            Action onPlayPause,
             Action onPrev,
             Action onNext,
             Action onRestore,
             Func<AudioFileInfo?> getCurrentTrack,
             Action onToggleVisualizer,
             Action onToggleColorMatch,
-            Action onToggleShuffle)
+            Action onToggleShuffle,
+            Action<double>? onVolumeChanged = null,
+            Action? onToggleMute = null,
+            Func<string, CancellationToken, Task<byte[]?>>? coverReader = null)
         {
             InitializeComponent();
+            _coverReader = coverReader;
+            // When supplied, volume and mute go through the main window, which persists the level
+            // and keeps the main and Now Playing sliders in step; otherwise this window is standalone.
+            // Assigned after InitializeComponent so the XAML default value is never sent back.
+            _onVolumeChanged = onVolumeChanged;
+            _onToggleMute = onToggleMute;
             Topmost = ThemeManager.MiniPlayerAlwaysOnTop;
             _player = player;
+            SeekSlider.PreviewKeyDown += (_, args) =>
+            {
+                if (Keyboard.Modifiers != ModifierKeys.None ||
+                    !SeekBarInput.TryKeyboardPosition(args.Key, SeekSlider.Value, _player.TotalDuration.TotalSeconds, out double seconds)) return;
+                _player.Seek(seconds);
+                SeekSlider.Value = seconds;
+                _lastMiniSeekTime = DateTime.UtcNow;
+                args.Handled = true;
+            };
+            _onPlayPause = onPlayPause;
             _onPrev = onPrev;
             _onNext = onNext;
             _onRestore = onRestore;
@@ -99,15 +130,8 @@ namespace AudioQualityChecker
             // Restore the mini player's remembered size/position (positioning is finalized in Loaded).
             RestoreWindowBounds();
 
-            // Restore the mini player's own ColorMatch choice across sessions. (If the main window
-            // also has ColorMatch on, MainWindow re-applies its album colors right after construction;
-            // this covers the case where only the mini player had ColorMatch enabled.)
-            if (ThemeManager.MiniColorMatchEnabled)
-            {
-                var cmTrack = _getCurrentTrack();
-                if (cmTrack != null)
-                    ExtractAndApplyAlbumColors(cmTrack.FilePath);
-            }
+            // The mini player's own ColorMatch choice is restored by UpdateTrackInfo below, which
+            // loads the current track's cover and colors together in the background.
 
             // Window drag
             MouseLeftButtonDown += Window_MouseLeftButtonDown;
@@ -122,6 +146,9 @@ namespace AudioQualityChecker
 
             Closed += (_, _) =>
             {
+                _closed = true;
+                _artworkGeneration++;
+                _artworkCancellation?.Cancel();
                 SaveWindowBounds();
                 _hwndSource?.RemoveHook(WndProc);
                 _hwndSource = null;
@@ -144,7 +171,7 @@ namespace AudioQualityChecker
             };
 
             // Sync the volume slider to the player's actual volume (was hardcoded to 80).
-            VolumeSlider.Value = Math.Clamp(_player.Volume * 100.0, 0, 100);
+            SyncVolume(Math.Clamp(_player.Volume * 100.0, 0, 100));
             _preMuteVolume = VolumeSlider.Value > 0 ? VolumeSlider.Value : 80;
 
             UpdateTrackInfo();
@@ -396,7 +423,8 @@ namespace AudioQualityChecker
             else
             {
                 _vizTimer?.Stop();
-                if (_vizRenderer != null)
+                if (_vizRenderer != null && (_vizRenderer.Style == 3 || !_vizRenderer.IsActive
+                    || !AnimationPolicy.IsMotionAllowed(AnimationArea.Visualizer)))
                 {
                     bool wasActive = _vizRenderer.IsActive;
                     _vizRenderer.IsActive = false;
@@ -561,8 +589,11 @@ namespace AudioQualityChecker
 
         // ─── Settings Flyout ───
 
+        private ContextMenu? _miniSettingsMenu;
+
         private void SettingsBtn_Click(object sender, RoutedEventArgs e)
         {
+            if (_miniSettingsMenu?.IsOpen == true) { _miniSettingsMenu.IsOpen = false; return; }
             var menuItemStyle = (Style)FindResource("MiniMenuItem");
 
             // Local helper so every item picks up the themed style consistently.
@@ -584,6 +615,9 @@ namespace AudioQualityChecker
             };
 
             var menu = new ContextMenu { Style = (Style)FindResource("MiniContextMenu") };
+            _miniSettingsMenu = menu;
+            DropdownDismissal.SetToggleOnAnchorClick(menu, true);
+            menu.Opened += (_, _) => menu.ConstrainToWorkArea();
 
             // Visualizer submenu
             menu.Items.Add(MakeItem("Visualizer", enabled: false));
@@ -633,8 +667,9 @@ namespace AudioQualityChecker
                 {
                     ClearColorMatch();
                 }
-                // Persist the mini player's own ColorMatch choice so it survives close/reopen.
-                ThemeManager.MiniColorMatchEnabled = _colorMatchEnabled;
+                // Persist the mini player's own ColorMatch choice so it survives close/reopen. The
+                // colors arrive in the background, so persist the choice rather than the current state.
+                ThemeManager.MiniColorMatchEnabled = cmItem.IsChecked == true;
                 ThemeManager.SavePlayOptions();
                 // NOTE: deliberately do NOT call _onToggleColorMatch() here — that callback re-syncs
                 // the miniplayer from the MAIN window's MainColorMatchEnabled flag, which would
@@ -685,26 +720,73 @@ namespace AudioQualityChecker
 
         private void ExtractAndApplyAlbumColors(string? filePath)
         {
-            if (string.IsNullOrEmpty(filePath)) return;
+            if (!string.IsNullOrEmpty(filePath)) RefreshArtwork(filePath, applyColors: true);
+        }
+
+        private sealed record MiniArtwork(BitmapSource Cover, Color Primary, Color Secondary);
+
+        /// <summary>
+        /// Reads, decodes and samples the cover off the dispatcher. Only the newest request may
+        /// publish, so a slow read for an earlier track cannot replace the current artwork.
+        /// </summary>
+        private async void RefreshArtwork(string? filePath, bool applyColors)
+        {
+            int generation = ++_artworkGeneration;
+            _artworkCancellation?.Cancel();
+            _artworkCancellation?.Dispose();
+            _artworkCancellation = null;
+            if (string.IsNullOrEmpty(filePath) || _closed) { SetCover(null); return; }
+            var cancellation = _artworkCancellation = new CancellationTokenSource();
+            var token = cancellation.Token;
+            var reader = _coverReader;
+            MiniArtwork? artwork;
             try
             {
-                using var tagFile = TagLib.File.Create(filePath);
-                if (tagFile.Tag.Pictures.Length > 0)
+                artwork = await Task.Run(async () =>
                 {
-                    var pic = tagFile.Tag.Pictures[0];
-                    using var ms = new MemoryStream(pic.Data.Data);
-                    var bmp = new BitmapImage();
-                    bmp.BeginInit();
-                    bmp.CacheOption = BitmapCacheOption.OnLoad;
-                    bmp.StreamSource = ms;
-                    bmp.EndInit();
-                    bmp.Freeze();
-
-                    var (primary, secondary, background) = ExtractColors(bmp);
-                    ApplyColorMatch(primary, secondary);
-                }
+                    byte[]? bytes = reader != null ? await reader(filePath, token).ConfigureAwait(false) : ReadEmbeddedCover(filePath);
+                    token.ThrowIfCancellationRequested();
+                    if (bytes == null || bytes.Length == 0) return null;
+                    var cover = DecodeBoundedCover(bytes);
+                    var (primary, secondary, _) = ExtractColors(cover);
+                    return new MiniArtwork(cover, primary, secondary);
+                }, token);
             }
-            catch { }
+            catch (OperationCanceledException) { return; }
+            catch { artwork = null; } // unreadable art shows the placeholder, as before
+            if (generation != _artworkGeneration || _closed) return;
+            SetCover(artwork?.Cover);
+            // Re-check at publish time: Color Match may have been turned off while the cover loaded.
+            if (applyColors && artwork != null && (_colorMatchEnabled || ThemeManager.MiniColorMatchEnabled))
+                ApplyColorMatch(artwork.Primary, artwork.Secondary);
+        }
+
+        private static byte[]? ReadEmbeddedCover(string filePath)
+        {
+            using var tagFile = TagLib.File.Create(CueVirtualTracks.RealPath(filePath));
+            return tagFile.Tag.Pictures.Length > 0 ? tagFile.Tag.Pictures[0].Data.Data : null;
+        }
+
+        /// <summary>Decodes at most <see cref="MaxCoverDecodeWidth"/> wide, without upscaling small art.</summary>
+        private static BitmapSource DecodeBoundedCover(byte[] bytes)
+        {
+            using var stream = new MemoryStream(bytes);
+            int width = 0;
+            try
+            {
+                var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                width = decoder.Frames.Count > 0 ? decoder.Frames[0].PixelWidth : 0;
+            }
+            catch (Exception ex) when (ex is NotSupportedException or FileFormatException or ArgumentException) { }
+            stream.Position = 0;
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            if (width > MaxCoverDecodeWidth) bitmap.DecodePixelWidth = MaxCoverDecodeWidth;
+            bitmap.StreamSource = stream;
+            bitmap.EndInit();
+            bitmap.Freeze();
+            return bitmap;
         }
 
         private static (Color Primary, Color Secondary, Color Background) ExtractColors(BitmapSource bmp)
@@ -858,53 +940,22 @@ namespace AudioQualityChecker
             {
                 TitleText.Text = "No track";
                 ArtistText.Text = "";
-                CoverImage.Source = null;
+                RefreshArtwork(null, applyColors: false); // also discards any pending load
                 ClearColorMatch();
                 return;
             }
 
-            TitleText.Text = track.Title ?? track.FileName ?? "Unknown";
+            TitleText.Text = track.DisplayTitle;
             ArtistText.Text = track.Artist ?? "";
-            LoadCover(track.FilePath);
 
-            // Auto-apply ColorMatch on the new track if the mini player's own ColorMatch preference
-            // is on. Checking the persisted flag (not just the runtime field) re-arms it after a
-            // transient "no track" gap cleared the runtime state, so it survives skips.
-            if (_colorMatchEnabled || ThemeManager.MiniColorMatchEnabled)
-                ExtractAndApplyAlbumColors(track.FilePath);
-        }
-
-        private void LoadCover(string? filePath)
-        {
-            if (string.IsNullOrEmpty(filePath))
-            {
-                SetCover(null);
-                return;
-            }
-
-            try
-            {
-                using var tagFile = TagLib.File.Create(filePath);
-                if (tagFile.Tag.Pictures.Length > 0)
-                {
-                    var pic = tagFile.Tag.Pictures[0];
-                    using var ms = new MemoryStream(pic.Data.Data);
-                    var bmp = new BitmapImage();
-                    bmp.BeginInit();
-                    bmp.CacheOption = BitmapCacheOption.OnLoad;
-                    bmp.StreamSource = ms;
-                    bmp.EndInit();
-                    bmp.Freeze();
-                    SetCover(bmp);
-                    return;
-                }
-            }
-            catch { }
-            SetCover(null);
+            // One background load supplies both the cover and, when the mini player's own ColorMatch
+            // preference is on, its colors. Checking the persisted flag (not just the runtime field)
+            // re-arms it after a transient "no track" gap cleared the runtime state.
+            RefreshArtwork(track.FilePath, applyColors: _colorMatchEnabled || ThemeManager.MiniColorMatchEnabled);
         }
 
         /// <summary>Sets the cover image and shows the music-note placeholder when there's none.</summary>
-        private void SetCover(BitmapImage? bmp)
+        private void SetCover(BitmapSource? bmp)
         {
             CoverImage.Source = bmp;
             if (CoverPlaceholder != null)
@@ -915,8 +966,7 @@ namespace AudioQualityChecker
 
         private void PlayPause_Click(object sender, RoutedEventArgs e)
         {
-            if (_player.IsPlaying) _player.Pause();
-            else _player.Resume();
+            _onPlayPause();
             UpdatePlayState();
         }
 
@@ -952,8 +1002,7 @@ namespace AudioQualityChecker
             // Track click — seek immediately to the clicked position.
             if (SeekSlider.ActualWidth > 0 && _player.TotalDuration.TotalSeconds > 0)
             {
-                double ratio = Math.Clamp(e.GetPosition(SeekSlider).X / SeekSlider.ActualWidth, 0, 1);
-                double posSec = ratio * _player.TotalDuration.TotalSeconds;
+                double posSec = SeekBarInput.PositionSeconds(SeekSlider, e, _player.TotalDuration.TotalSeconds);
                 SeekSlider.Value = posSec;
                 _player.Seek(posSec);
                 _lastMiniSeekTime = DateTime.UtcNow;
@@ -1004,8 +1053,24 @@ namespace AudioQualityChecker
 
         // ─── Volume & Mute ───
 
+        /// <summary>Mirrors a volume change made elsewhere without sending it back.</summary>
+        public void SyncVolume(double value)
+        {
+            if (VolumeSlider == null || VolumeSlider.Value == value) return;
+            _syncingVolume = true;
+            try { VolumeSlider.Value = value; }
+            finally { _syncingVolume = false; }
+        }
+
         private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
+            if (_syncingVolume) { UpdateVolumeIcon(); return; }
+            if (_onVolumeChanged != null)
+            {
+                _onVolumeChanged(VolumeSlider.Value);
+                UpdateVolumeIcon();
+                return;
+            }
             if (_player != null)
                 _player.Volume = (float)(VolumeSlider.Value / 100.0);
             // Raising the volume is an unmute — otherwise the next mute click "restores" the stale
@@ -1017,6 +1082,12 @@ namespace AudioQualityChecker
 
         private void MuteBtn_Click(object sender, RoutedEventArgs e)
         {
+            if (_onToggleMute != null)
+            {
+                _onToggleMute();
+                UpdateVolumeIcon();
+                return;
+            }
             if (!_isMuted)
             {
                 _preMuteVolume = VolumeSlider.Value;

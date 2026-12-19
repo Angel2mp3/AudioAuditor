@@ -47,8 +47,8 @@ namespace AudioQualityChecker.CLI
 
         private static readonly string[] Tips =
         {
-            "Tip: Use --fast to skip silence, DR, true peak, LUFS, and BPM checks.",
-            "Tip: Use --thorough when you want the full detector set for a smaller batch.",
+            "Tip: Use --fast to skip local neural AI models and full-track measurements.",
+            "Tip: Use --thorough for full measurements and wider local AI sampling.",
             "Tip: Use --json to pipe results into other tools.",
             "Tip: Use --status fake to filter only questionable files.",
             "Tip: You can drag & drop folders into the terminal.",
@@ -56,9 +56,9 @@ namespace AudioQualityChecker.CLI
             "Tip: Use --cpu low to keep system responsive during large scans.",
             "Tip: Export to PDF for shareable reports: export path -o report.pdf",
             "Tip: Use --verbose for full per-file details on large scans.",
-            "Tip: Pipe file lists via stdin: find . -name '*.flac' | audioauditorcli analyze",
+            "Tip: Pipe file lists via stdin: find . -name '*.flac' | audioauditorcli scan",
             "Tip: Use 'config' in interactive mode to set default flags.",
-            "Tip: Use --shlabs for cloud-based AI music detection (quota limited).",
+            "Tip: Use --cosmic to also check files with COSMIC AI music detection (needs an API key).",
             "Tip: Use 'metadata show file.flac' to view all embedded tags.",
             "Tip: Use --experimental-ai for spectral AI detection patterns.",
             "Tip: Use 'checklog rip.log' to score an EAC/XLD/whipper CD rip log.",
@@ -82,14 +82,15 @@ namespace AudioQualityChecker.CLI
 
         static async Task<int> Main(string[] args)
         {
+            if (args is [UpdateInstallation.HelperSwitch, var updateJob])
+                return await UpdateInstallation.RunHelperAsync(updateJob);
             try
             {
                 return await RunMain(args);
             }
             catch (OperationCanceledException)
             {
-                Console.WriteLine();
-                Console.WriteLine("Cancelled.");
+                Console.Error.WriteLine("Cancelled.");
                 return 130;
             }
             catch (Exception ex)
@@ -109,14 +110,20 @@ namespace AudioQualityChecker.CLI
                 // Archive scans extract into temp folders sized by the archive. Only one command
                 // cleaned up after itself, so any other path through a .zip/.rar — and every crash —
                 // left the extraction behind in %TEMP% permanently.
-                CleanupTempDirs();
+                CleanupTempDirsOnExit();
+                await FinishCliUpdatesAsync();
             }
         }
 
         static async Task<int> RunMain(string[] args)
         {
+            LoadSharedOfflinePreference();
             // Enable UTF-8 output so star/Unicode chars render correctly on Windows
             Console.OutputEncoding = System.Text.Encoding.UTF8;
+            EnableWindowsVirtualTerminal();
+            // Captured after the encoding change, which replaces Console.Out. Machine output only
+            // bypasses Console.Out (to detect a closed pipe) while it is still this writer.
+            _cliStdout = Console.Out;
 
             // PowerShell prefixes a redirected stdin stream with a UTF-8 BOM, and the default
             // Console.In does not strip it — so the first piped line arrived as "﻿exit" and
@@ -131,99 +138,66 @@ namespace AudioQualityChecker.CLI
                     detectEncodingFromByteOrderMarks: true));
             }
 
-            // Rejoin args to handle unquoted paths with spaces, then re-split properly
-            args = RejoinArgs(args);
-
-            // Check for global flags before command parsing
-            if (args.Contains("--no-color") || args.Contains("--no-colour"))
+            // Undocumented developer flag. AiScoringSelfCheck pins the AI verdict rules and the
+            // detector-pack response contract, but nothing invoked it, so the assertions could rot
+            // unnoticed. One entry point keeps them runnable from a build.
+            if (args.Contains("--ai-selfcheck"))
             {
-                _noColor = true;
-                args = args.Where(a => a != "--no-color" && a != "--no-colour").ToArray();
-            }
-
-            if (args.Contains("--no-tips"))
-            {
-                _noTips = true;
-                args = args.Where(a => a != "--no-tips").ToArray();
-            }
-
-            if (args.Contains("--no-fun"))
-            {
-                _noFun = true;
-                _noTips = true;
-                args = args.Where(a => a != "--no-fun").ToArray();
-            }
-
-            if (args.Contains("--eta"))
-            {
-                _noEta = false;
-                args = args.Where(a => a != "--eta").ToArray();
-            }
-            if (args.Contains("--no-eta")) // kept for backwards compat, now a no-op (ETA already off)
-                args = args.Where(a => a != "--no-eta").ToArray();
-
-            // Detect NO_COLOR environment variable (https://no-color.org/)
-            if (Environment.GetEnvironmentVariable("NO_COLOR") != null)
-                _noColor = true;
-
-            // Load config file defaults (unless --no-config)
-            if (!args.Contains("--no-config"))
-            {
-                args = PrependConfigArgs(args);
-            }
-            else
-            {
-                args = args.Where(a => a != "--no-config").ToArray();
-            }
-
-            bool skipUpdateCheck = args.Contains("--no-update-check");
-            if (skipUpdateCheck)
-            {
-                args = args.Where(a => a != "--no-update-check").ToArray();
-            }
-
-            // ── Integrity check (silent — only alerts on tampered builds) ──
-            try
-            {
-                var (isTampered, _) = AudioQualityChecker.Services.IntegrityVerifier.Verify();
-                if (isTampered)
+                try
                 {
-                    if (!_noColor) Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine("╔══════════════════════════════════════════════════════════════╗");
-                    Console.WriteLine("║  ⚠  WARNING — POTENTIALLY TAMPERED SOFTWARE DETECTED       ║");
-                    Console.WriteLine("╠══════════════════════════════════════════════════════════════╣");
-                    Console.WriteLine("║  This copy of AudioAuditor may have been modified and       ║");
-                    Console.WriteLine("║  could contain malware.                                     ║");
-                    Console.WriteLine("║                                                             ║");
-                    Console.WriteLine("║  Official sources ONLY:                                     ║");
-                    Console.WriteLine("║    • https://audioauditor.org/                              ║");
-                    Console.WriteLine("║    • https://github.com/Angel2mp3/AudioAuditor              ║");
-                    Console.WriteLine("║                                                             ║");
-                    Console.WriteLine("║  Any other source is NOT official and could be dangerous.   ║");
-                    Console.WriteLine("║  Delete this copy and download the genuine version.         ║");
-                    Console.WriteLine("╚══════════════════════════════════════════════════════════════╝");
-                    if (!_noColor) Console.ResetColor();
-                    Console.WriteLine();
+                    AiScoringSelfCheck.Run();
+                    Console.WriteLine("AI self-check passed.");
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine(ex.Message);
+                    return 1;
                 }
             }
-            catch { /* never block startup */ }
+
+            _cliLaunchCache = FindCommandIndex(args) < 0 ? CacheSwitch(args) : null;
+            using var cachePolicy = new CliCacheScope(args);
+            bool noConfig = HasGlobalSwitch(args, "--no-config") || HasGlobalSwitch(args, "--resume");
+            LoadUiPreferences(noConfig);
+            if (!noConfig) args = PrependConfigArgs(args);
+            bool skipUpdateCheck;
+            try { args = ApplyGlobalSwitches(args, out skipUpdateCheck); }
+            catch (ArgumentException ex) { return Error(ex.Message); }
+            skipUpdateCheck |= AudioAuditorSettings.OfflineMode;
+            using var trueHdOptions = args.FirstOrDefault()?.ToLowerInvariant() is "profile" or "guide" or "user-guide" ? null : ParseTrueHdOptions(ref args);
+            // Remove global switches before rejoining, so switches may precede the command.
+            args = RejoinArgs(args);
+            _cliUpdatesSuppressed |= skipUpdateCheck;
+            if (args.Length > 0 && args[0] is "updates" or "update") return await RunUpdateCommand(args.Skip(1).ToArray(), args[0] == "update");
+            await StartCliUpdatesAsync(args);
+            bool noUserArgs = args.Length == 0;
+
+            if (Environment.GetEnvironmentVariable("NO_COLOR") != null)
+                _noColor = true;
 
             // A scan that was Ctrl+C'd mid-decode leaves its ffmpeg temp WAV behind, and those are
             // sized by track length. Sweeping old ones here costs one directory listing.
             _ = Task.Run(AudioQualityChecker.Services.FfmpegDecoder.CleanStaleTempFiles);
 
             // Non-blocking update check — starts in background, prints result if available
-            var updateCheck = !skipUpdateCheck
+            var updateCheck = !skipUpdateCheck && !OperatingSystem.IsWindows()
+                && UpdateCheckDue(ReadUpdateStamp(UpdateStampPath, "release"), DateTime.UtcNow, ReleaseCheckInterval)
                 ? Task.Run(async () =>
                 {
-                    try { return await AudioQualityChecker.Services.UpdateChecker.CheckForUpdateAsync(GetVersion()); }
+                    try
+                    {
+                        bool found = await AudioQualityChecker.Services.UpdateChecker.CheckForUpdateAsync(GetVersion());
+                        WriteUpdateStamp(UpdateStampPath, "release", DateTime.UtcNow);
+                        return found;
+                    }
                     catch { return false; }
                 })
                 : Task.FromResult(false);
 
-            if (args.Length == 0)
+            if (noUserArgs)
             {
-                return await RunInteractive(updateCheck);
+                return await RunInteractive(updateCheck, useConfig: !noConfig);
             }
 
             if (args[0] == "--help" || args[0] == "-h")
@@ -247,24 +221,7 @@ namespace AudioQualityChecker.CLI
                 return 0;
             }
 
-            string command = args[0].ToLowerInvariant();
-
-            int result = command switch
-            {
-                // "scan" is the form the README, the startup tip, and interactive mode all use.
-                "analyze" or "scan" => await RunAnalyze(args.Skip(1).ToArray()),
-                "export" => RunExport(args.Skip(1).ToArray()),
-                "metadata" => RunMetadata(args.Skip(1).ToArray()),
-                "info" => await RunInfo(args.Skip(1).ToArray()),
-                "spectrogram" or "spectro" => RunSpectrogram(args.Skip(1).ToArray()),
-                "rename" => RunRename(args.Skip(1).ToArray()),
-                "duplicates" or "dupes" or "dupe" => RunDuplicates(args.Skip(1).ToArray()),
-                "identify" or "id" => await RunIdentify(args.Skip(1).ToArray()),
-                "checklog" or "riplog" => await RunCheckLog(args.Skip(1).ToArray()),
-                "credits" => RunCredits(args.Skip(1).ToArray()),
-                "selfcheck" => RunSelfCheck(args.Skip(1).ToArray()),
-                _ => Error($"Unknown command: {args[0]}. Use --help for usage.")
-            };
+            int result = await RunCommandAsync(args);
 
             // Print update notification if the background check found one
             if (await TryAwaitUpdateCheckAsync(updateCheck, TimeSpan.FromSeconds(2)))
@@ -272,16 +229,96 @@ namespace AudioQualityChecker.CLI
                 var ver = AudioQualityChecker.Services.UpdateChecker.LatestVersion;
                 if (ver != null)
                 {
-                    Console.WriteLine();
-                    if (!_noColor) Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine($"  Update available: v{ver} (current: v{GetVersion()})");
-                    Console.WriteLine($"  https://github.com/Angel2mp3/AudioAuditor/releases/latest");
-                    if (!_noColor) Console.ResetColor();
+                    bool jsonOutput = args.Any(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase) || a.Equals("--jsonl", StringComparison.OrdinalIgnoreCase));
+                    var updateOutput = jsonOutput ? Console.Error : Console.Out;
+                    updateOutput.WriteLine();
+                    if (!_noColor && !jsonOutput) Console.ForegroundColor = ConsoleColor.Yellow;
+                    WriteUpdateAnnouncement(updateOutput, ver, GetVersion(), UpdateChecker.LatestAnnouncement);
+                    if (!_noColor && !jsonOutput) Console.ResetColor();
                 }
             }
-
             return result;
         }
+
+        /// <summary>Runs one command-line command (<c>args[0]</c> is the command).</summary>
+        static async Task<int> RunCommandAsync(string[] args)
+        {
+            if (!_runningReviewedCommand && CanUseLiveTerminal() && MissingGuidedChoices(args))
+                return await RunGuide(args, explicitGuide: false);
+            string command = args[0].ToLowerInvariant();
+
+            return command switch
+            {
+                "cache" => RunCache(args.Skip(1).ToArray()),
+                "whats-new" => RunWhatsNew(args.Skip(1).ToArray()),
+                "profile" or "view" => RunProfiles(command, args.Skip(1).ToArray()),
+                "recent" => await RunRecent(args.Skip(1).ToArray()),
+                "guide" => await RunGuide(args.Skip(1).ToArray()),
+                "user-guide" => RunUserGuide(args.Skip(1).ToArray()),
+                "results" => RunResults(args.Skip(1).ToArray()),
+                "browse" => RunBrowse(args.Skip(1).ToArray()),
+                "menu" or "settings" or "pick" => NavigationCommand(command, args.Skip(1).ToArray()),
+                "truehd" => await RunTrueHd(args.Skip(1).ToArray()),
+                "ffmpeg" => await RunFfmpeg(args.Skip(1).ToArray()),
+                // "scan" is the form the README, the startup tip, and interactive mode all use.
+                "analyze" or "scan" => await RunAnalyze(args.Skip(1).ToArray()),
+                "export" => RunExport(args.Skip(1).ToArray()),
+                "report" => RunReport(args.Skip(1).ToArray()),
+                "stats" => RunStats(args.Skip(1).ToArray()),
+                "files" => RunFiles(args.Skip(1).ToArray()),
+                "compare" => RunCompare(args.Skip(1).ToArray()),
+                "lookup" => RunLookup(args.Skip(1).ToArray()),
+                "favorites" => RunFavorites(args.Skip(1).ToArray()),
+                "sheetmusic" => await RunSheetMusic(args.Skip(1).ToArray()),
+                "metadata" => RunMetadata(args.Skip(1).ToArray()),
+                "info" => await RunInfo(args.Skip(1).ToArray()),
+                "spectrogram" or "spectro" => RunSpectrogram(args.Skip(1).ToArray()),
+                "rename" => RunRename(args.Skip(1).ToArray()),
+                "convert" => await RunAudioTool(args.Skip(1).ToArray(), convert: true),
+                "replaygain" => await RunAudioTool(args.Skip(1).ToArray(), convert: false),
+                "duplicates" or "dupes" or "dupe" => RunDuplicates(args.Skip(1).ToArray()),
+                "identify" or "id" => await RunIdentify(args.Skip(1).ToArray()),
+                "checklog" or "riplog" => await RunCheckLog(args.Skip(1).ToArray()),
+                "ai-capabilities" or "ai-caps" or "capabilities" =>
+                    RunAiCapabilities(args.Skip(1).ToArray()),
+                "credits" => RunCredits(args.Skip(1).ToArray()),
+                "path" => RunPathCommand(args.Skip(1).ToArray()),
+                "selfcheck" => RunSelfCheck(args.Skip(1).ToArray()),
+                "mdct-scan" => RunMdctScan(args.Skip(1).ToArray()),
+                "completion" => RunCompletion(args.Skip(1).ToArray()),
+                "watch" => await RunWatch(args.Skip(1).ToArray()),
+                "keys" => RunKeys(args.Skip(1).ToArray()),
+                _ => Error($"Unknown command: {args[0]}.{DidYouMean(args[0], CliCommandNames)} Use --help for usage.")
+            };
+        }
+
+        /// <summary>Every command <see cref="RunCommandAsync"/> accepts, canonical names before aliases.</summary>
+        static readonly string[] CliCommandNames =
+        {
+            "profile", "view", "recent", "guide", "user-guide", "whats-new", "cache", "results", "browse",
+            "scan", "info", "export", "report", "watch", "metadata", "spectrogram", "rename", "stats", "files", "compare", "menu", "settings", "pick",
+            "lookup", "favorites", "sheetmusic", "convert", "replaygain", "duplicates", "identify", "checklog",
+            "ai-capabilities", "truehd", "ffmpeg", "credits", "selfcheck", "updates", "update", "mdct-scan", "path",
+            "completion", "keys", "analyze", "spectro", "dupes", "dupe", "id", "riplog", "ai-caps", "capabilities",
+        };
+
+        /// <summary>The closest command to a typo, or null when nothing is close enough to be a likely intent.</summary>
+        static string? SuggestCommand(string typed, IEnumerable<string> commands)
+        {
+            string word = typed.ToLowerInvariant();
+            int limit = word.Length <= 3 ? 1 : 2;
+            string? best = null;
+            int bestDistance = int.MaxValue;
+            foreach (string command in commands)
+            {
+                int distance = AudioQualityChecker.Services.MetadataEnrichmentService.Levenshtein(word, command);
+                if (distance < bestDistance) { best = command; bestDistance = distance; }
+            }
+            return bestDistance <= limit ? best : null;
+        }
+
+        static string DidYouMean(string typed, IEnumerable<string> commands) =>
+            SuggestCommand(typed, commands) is { } suggestion ? $" Did you mean '{suggestion}'?" : "";
 
         static async Task<bool> TryAwaitUpdateCheckAsync(Task<bool> updateCheck, TimeSpan timeout)
         {
@@ -307,7 +344,24 @@ namespace AudioQualityChecker.CLI
         {
             var asm = System.Reflection.Assembly.GetExecutingAssembly();
             var ver = asm.GetName().Version;
-            return ver != null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "1.8";
+            return ver != null ? UpdateMetadata.FormatVersion(ver) : "1.8.0";
+        }
+
+        // Analysis settings saved by the desktop app; the base for every scan unless --defaults.
+        static IReadOnlyDictionary<string, string>? _guiOptions;
+        static bool _guiAnalysisSettingsIgnored;
+
+        static void LoadSharedOfflinePreference()
+        {
+            _guiOptions = SharedAnalysisPreferences.Read(AppPaths.AppDataPath("options.txt"));
+            string path = AppPaths.AppDataPath("options.txt");
+            if (!File.Exists(path)) return;
+            foreach (string line in File.ReadLines(path))
+            {
+                int separator = line.IndexOf('=');
+                if (separator > 0 && line[..separator] == "OfflineModeEnabled")
+                    AudioAuditorSettings.OfflineMode = OptionsBool.Parse(line[(separator + 1)..], false);
+            }
         }
 
         /// <summary>
@@ -317,7 +371,19 @@ namespace AudioQualityChecker.CLI
         /// </summary>
         static string[] RejoinArgs(string[] args)
         {
+            // These take subcommands and key or action names, never paths, so nothing is glued together.
+            if (args.Length > 0 && (args[0].Equals("updates", StringComparison.OrdinalIgnoreCase) || args[0].Equals("update", StringComparison.OrdinalIgnoreCase)
+                || args[0].Equals("keys", StringComparison.OrdinalIgnoreCase)
+                || args[0].Equals("profile", StringComparison.OrdinalIgnoreCase) || args[0].Equals("view", StringComparison.OrdinalIgnoreCase)
+                || args[0].Equals("recent", StringComparison.OrdinalIgnoreCase) || args[0].Equals("guide", StringComparison.OrdinalIgnoreCase)
+                || args[0].Equals("user-guide", StringComparison.OrdinalIgnoreCase))) return args;
             if (args.Length <= 1) return args;
+
+            // Resource options are accepted globally, but command parsing needs the command first.
+            if ((args[0].Equals("--cpu", StringComparison.OrdinalIgnoreCase)
+                || args[0].Equals("--memory", StringComparison.OrdinalIgnoreCase))
+                && FindCommandIndex(args) is > 0 and int commandIndex)
+                args = args.Skip(commandIndex).Concat(args.Take(commandIndex)).ToArray();
 
             var result = new List<string>();
             // First arg is always the command
@@ -327,7 +393,14 @@ namespace AudioQualityChecker.CLI
             bool expectingFlagValue = false;
             int startIndex = 1;
 
-            if (args[0].Equals("metadata", StringComparison.OrdinalIgnoreCase) &&
+            if ((args[0].Equals("metadata", StringComparison.OrdinalIgnoreCase)
+                 || args[0].Equals("truehd", StringComparison.OrdinalIgnoreCase)
+                 || args[0].Equals("files", StringComparison.OrdinalIgnoreCase)
+                 || args[0].Equals("favorites", StringComparison.OrdinalIgnoreCase)
+                 || args[0].Equals("meta", StringComparison.OrdinalIgnoreCase)
+                 || args[0].Equals("tags", StringComparison.OrdinalIgnoreCase)
+                 || (args[0].Equals("report", StringComparison.OrdinalIgnoreCase) && args.Length > 1
+                     && args[1].Equals("diff", StringComparison.OrdinalIgnoreCase))) &&
                 args.Length > 1 &&
                 !IsFlagToken(args[1]))
             {
@@ -339,7 +412,12 @@ namespace AudioQualityChecker.CLI
             {
                 string arg = args[i];
 
-                if (IsFlagToken(arg))
+                if (expectingFlagValue)
+                {
+                    result.Add(arg);
+                    expectingFlagValue = false;
+                }
+                else if (IsFlagToken(arg))
                 {
                     // Flush any accumulated path parts
                     if (pathParts.Count > 0)
@@ -349,44 +427,41 @@ namespace AudioQualityChecker.CLI
                     }
                     result.Add(arg);
                     // Check if this flag expects a value argument
-                    expectingFlagValue = arg is "--status" or "--threads" or "-o" or "--output" or "--format"
-                        or "--cutoff-allow"
-                        or "--title" or "--artist" or "--album" or "--album-artist" or "--year"
-                        or "--track" or "--track-count" or "--disc" or "--disc-count" or "--genre"
-                        or "--bpm" or "--composer" or "--conductor" or "--grouping" or "--copyright"
-                        or "--comment" or "--lyrics" or "--cover"
-                        or "--cpu" or "--memory" or "--width" or "--height";
-                }
-                else if (expectingFlagValue)
-                {
-                    result.Add(arg);
-                    expectingFlagValue = false;
+                    expectingFlagValue = OptionTakesValue(arg);
                 }
                 else
                 {
-                    // Accumulate path parts — prefer the longest valid path
+                    // Accumulate path parts — prefer the longest valid path, but never let an
+                    // incidental combined filename replace two valid, separately supplied inputs.
                     pathParts.Add(arg);
                     string joined = string.Join(" ", pathParts);
-
-                    // If the extended path doesn't exist, check if all-but-last was a valid path
-                    if (!File.Exists(joined) && !Directory.Exists(joined) && pathParts.Count > 1)
+                    if (pathParts.Count > 1)
                     {
                         string prevJoined = string.Join(" ", pathParts.Take(pathParts.Count - 1));
-                        if (File.Exists(prevJoined) || Directory.Exists(prevJoined))
+                        bool previousExists = File.Exists(prevJoined) || Directory.Exists(prevJoined);
+                        bool currentExists = File.Exists(arg) || Directory.Exists(arg);
+                        if (previousExists && (currentExists || (!File.Exists(joined) && !Directory.Exists(joined))))
                         {
-                            // Previous parts formed a valid path — flush and start new
                             result.Add(prevJoined);
                             pathParts.Clear();
                             pathParts.Add(arg);
                         }
                     }
-                    // Otherwise keep accumulating — the full join may become valid with more parts
+                    // Otherwise keep accumulating — the full join may become valid with more parts.
                 }
             }
 
-            // Flush remaining path parts
+            // If the joined candidate does not exist but some individual arguments do, retain the
+            // original boundaries rather than collapsing a missing input into its neighbour.
             if (pathParts.Count > 0)
-                result.Add(string.Join(" ", pathParts));
+            {
+                string joined = string.Join(" ", pathParts);
+                if (pathParts.Count > 1 && !File.Exists(joined) && !Directory.Exists(joined)
+                    && pathParts.Any(part => File.Exists(part) || Directory.Exists(part)))
+                    result.AddRange(pathParts);
+                else
+                    result.Add(joined);
+            }
 
             return result.ToArray();
         }
@@ -402,26 +477,48 @@ namespace AudioQualityChecker.CLI
         static bool IsFlagToken(string arg) =>
             arg.Length > 1 && arg[0] == '-' && char.IsLetter(arg.TrimStart('-').FirstOrDefault());
 
-        static string[] PrependConfigArgs(string[] args)
+        static string[] PrependConfigArgs(string[] args, string? configPath = null)
         {
             try
             {
-                if (!File.Exists(_configPath)) return args;
-                var configLines = File.ReadAllLines(_configPath)
+                configPath ??= _configPath;
+                var savedLines = File.Exists(configPath) ? File.ReadAllLines(configPath) : Array.Empty<string>();
+                var effectiveLines = _sessionDefaultLines == null ? savedLines : MergeEverydayLines(savedLines, _sessionDefaultLines);
+                return PrependDefaultLines(args, effectiveLines);
+            }
+            catch { return args; }
+        }
+
+        static string[] PrependDefaultLines(string[] args, IEnumerable<string> lines)
+        {
+                int commandIndex = FindCommandIndex(args);
+                string command = commandIndex >= 0 ? args[commandIndex].ToLowerInvariant() : "";
+                if (command == "export" && HasGlobalSwitch(args, "--from-report")) command = "report";
+                var configLines = lines
                     .Select(l => l.Trim())
                     .Where(l => !string.IsNullOrEmpty(l) && !l.StartsWith('#'));
                 var configArgs = new List<string>();
+                bool explicitJsonFormat = HasGlobalSwitch(args, "--json") || HasGlobalSwitch(args, "--jsonl");
+                bool namedScan = HasGlobalSwitch(args, "--profile") || _ui.ScanProfile != null;
+                bool namedView = HasGlobalSwitch(args, "--view") || _ui.View != null;
                 foreach (var line in configLines)
                 {
-                    // Split "flag value" lines into separate args
-                    var parts = line.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
-                    configArgs.AddRange(parts);
+                    var parts = SplitInteractiveInput(line);
+                    for (int i = 0; i < parts.Length; i++)
+                    {
+                        string flag = parts[i];
+                        bool keep = ConfigFlagApplies(flag, command)
+                            && !(explicitJsonFormat && flag.ToLowerInvariant() is "--json" or "--jsonl")
+                            && !(namedScan && command is "scan" or "analyze" or "export" && IsProfileScanOption(flag))
+                            && !(namedView && flag.ToLowerInvariant() is "--sort" or "--columns");
+                        if (keep) configArgs.Add(flag);
+                        if (OptionTakesValue(flag) && i + 1 < parts.Length) { if (keep) configArgs.Add(parts[i + 1]); i++; }
+                    }
                 }
                 if (configArgs.Count == 0) return args;
-                // Config args go first so explicit CLI args can override
-                return configArgs.Concat(args).ToArray();
-            }
-            catch { return args; }
+                // Keep the command first; defaults precede its explicit options so overrides win.
+                if (commandIndex < 0) return configArgs.Concat(args).ToArray();
+                return args.Take(commandIndex + 1).Concat(configArgs).Concat(args.Skip(commandIndex + 1)).ToArray();
         }
 
         // Interactive Mode - see Program.Interactive.cs
@@ -460,7 +557,7 @@ namespace AudioQualityChecker.CLI
                     Console.WriteLine("  Example: --thorough");
                     Console.WriteLine("  Example: --fast");
                     Console.WriteLine("  Example: --experimental-ai");
-                    Console.WriteLine("  Example: --shlabs");
+                    Console.WriteLine("  Example: --cosmic");
                     Console.WriteLine("  Example: --no-bpm");
                     Console.WriteLine("  Example: --no-silence");
                     Console.WriteLine("  Example: --status fake");
@@ -501,77 +598,181 @@ namespace AudioQualityChecker.CLI
         //  Help
         // ═══════════════════════════════════════════
 
+        internal static string Noun(int count, string singular, string? plural = null) =>
+            count == 1 ? singular : plural ?? singular + "s";
+
         static void PrintHelp()
         {
             bool isWindows = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(
                 System.Runtime.InteropServices.OSPlatform.Windows);
-            string exe = isWindows ? ".\\AudioAuditorCLI" : "./AudioAuditorCLI";
+            string exe = ProgramName;
             string musicPath = isWindows ? "C:\\Music\\album" : "~/Music/album";
             string songPath = isWindows ? "C:\\Music\\song.flac" : "~/Music/song.flac";
 
-            Console.WriteLine($@"
+            WriteWrapped(Console.Out, $@"
 AudioAuditor CLI — Audio quality analysis from the command line
 
 USAGE:
   {exe} <command> [options]
 
 COMMANDS:
-  scan         Analyze audio files or folders for quality (alias: analyze)
-  export       Analyze and export results to a file
-  metadata     View, edit, or auto-enrich audio file metadata
-  info         Show detailed info for a single file
-  spectrogram  Generate and save spectrograms as PNG images
-  rename       Batch-rename files from their tags (preview-first)
-  duplicates   Find duplicate tracks in a folder
-  identify     Identify a track via AcoustID fingerprint
-  checklog     Score an EAC/XLD/whipper CD rip log (CD Rip Checker)
-  credits      Show open-source credits and licenses
-  selfcheck    Run the built-in assertion suite against this build
+  SCAN AND RESULTS:
+    scan         Analyze audio files or folders for quality (alias: analyze)
+    info         Show detailed info for a single file
+    export       Analyze and export results to a file
+    report       Reopen or re-export saved reports without scanning audio
+    watch        Keep running and scan audio files as they land in a folder
+
+  AUDIO TOOLS:
+    spectrogram  Generate and save spectrograms as PNG images
+    convert      Convert audio formats with a preview and optional original deletion
+    replaygain   Preview and write BS.1770-based track ReplayGain tags
+    compare      Compare waveforms or export a paired spectrogram
+    identify     Identify a track via AcoustID fingerprint
+    checklog     Score an EAC/XLD/whipper CD rip log (CD Rip Checker)
+    ai-capabilities  Show what AI detection this installation can actually do
+    truehd       List container tracks or verify TrueHD/MLP audio
+    ffmpeg       Show, install or remove optional extended-format tools
+    mdct-scan    Calibrate the MDCT frame-alignment check against a folder
+
+  METADATA AND LIBRARY:
+    metadata     View, edit, or auto-enrich audio file metadata
+    rename       Batch-rename files from their tags (preview-first)
+    stats        Read all-time or date-filtered Wrapped statistics
+    files        Preview and copy, move or save files to a playlist
+    lookup       Build a track search link for a music service
+    favorites    List, add, remove or reorder saved library favorites
+    sheetmusic   Find IMSLP sheet music and web-search links for a track
+    duplicates   Find duplicate tracks in a folder
+
+  GUIDES AND PREFERENCES:
+    profile      Save and switch local scan settings separately from display
+    view         Save and switch result layouts
+    recent       Recent folders, reports, rerun and checkpoint recovery
+    guide        Build an export, conversion or rename command
+    user-guide   Read the guide to checks, verdicts and measurements
+    whats-new    Read CLI changes and find familiar actions
+    cache        status | on | off | clear: control CLI caching (default: on)
+    keys         View and change the keys used in interactive mode (list | set | reset)
+
+  MAINTENANCE:
+    credits      Show credits; --list-notices lists full bundled license texts
+    selfcheck    Run the built-in assertion suite against this build
+    updates      Show update status or set auto on|off and advisories on|off
+    update       Download and apply a signed Windows update after exit; --yes skips confirmation
+    path         add | remove | status: make this copy the audioauditor command in new terminals
+    completion   Print Tab completion for powershell, bash or zsh
+
+AT THE INTERACTIVE PROMPT:
+  menu         Everyday actions, with More tools for every command (F2)
+  settings     Change everyday preferences; apply for this session or save defaults
+  pick [dir]   Choose files/folders and stage a scan command (F4)
 
 GLOBAL OPTIONS:
   --cpu <mode>     CPU usage mode: auto, low (2), medium (4), high (8), max (16)
-  --memory <mb>    Memory limit in MB (512-8192), or: auto, low, medium, high, max
+  --memory <mb>    Memory threshold in MB (512-8192), or: auto, low, medium, high, max
+                   Analysis requests a short cleanup at the threshold and may exceed it.
   --no-config      Ignore saved CLI config defaults for this run
-  --no-update-check Skip the background update check
+  --defaults       Ignore the analysis settings saved in the desktop app for this run
+  --cache          Enable scan-cache reads and writes for this command
+  --no-cache       Skip scan-cache reads and writes for this command
+  --allow-playlist-network SHARE
+                   Allow embedded playlist paths on this share for this run; repeat for more shares
+  --no-update-check Skip background update and advisory checks for this run
+  --offline         Disable all network access for this run
+  --no-auto-update Skip automatic installation for this run
+  --no-advisories  Skip security and safety advisory checks for this run
+
   --no-color       Disable colored output
   --no-tips        Disable random scan tips
   --no-fun         Disable scanning annotations, tips, and completion messages
+  --no-animation   Disable playful animation without disabling tips
+  --animation      Enable playful animation
+  --tips           Enable scan tips
+  --no-banner      Hide the interactive startup artwork (--banner enables it)
+  --theme <name>   Colour theme: default, midnight, ocean, solarized, high-contrast, mono
+  --no-autoscroll  Keep the terminal where you scrolled it during scans (progress goes to the tab title)
   --eta            Show estimated time remaining during scan (default: off)
   --no-eta         Accepted for compatibility; ETA is off unless --eta is used
   --version, -V    Show version information
+  --help, -h       Show command help
 
 COMMON ANALYZE OPTIONS:
+  --truehd-track <n> Select a TrueHD/MLP container track by stream index
+  --truehd-presentation <n> Select presentation 0–3 (default: highest available)
   --verbose, -v     Show detailed per-file analysis
   --json            Output scan results as JSON
   --status <s>      Filter: real, fake, unknown, corrupt, optimized
+  --filter <query>  Show only matching files, e.g. clip, ""is:ai ext:mp3"", folder:live
+  --sort <key>      Order files in each folder: name, cutoff, bitrate, status
+  --profile <name>  Select scan settings for scan or export from audio
+  --view <name>     Select a results layout for scan, report, results or browse
+  --columns <list>  Pick columns, e.g. format,cutoff,lufs,dr,flags (export: any report column)
+  --fail-on <list>  Exit 3 when any file matches, e.g. fake,corrupt or clip,ai
   --recursive, -r   Recurse into folders
   --no-recursive    Do not recurse into folders
-  --fast            Force lightweight scan defaults
-  --thorough        Enable silence, DR, true peak, LUFS, and BPM
+  --fast            Skip local neural AI models and full-track measurements
+  --thorough        Enable full measurements and wider local AI sampling
   --silence         Enable silence detection
   --dynamic-range   Enable dynamic range measurement
   --true-peak       Enable true peak measurement
   --lufs            Enable integrated LUFS measurement
+  --hdcd            Detect HDCD in 16-bit CD-format files (needs FFmpeg)
+  --8d              Detect 8D mixes (a stereo image circling the listener)
+  --no-resolution   Skip the bit-depth and hi-res evidence check
+  --flag-hi-res-upsample
+                    Flag likely 44.1/48 kHz upsampling as FAKE (default)
+  --no-flag-hi-res-upsample
+                    Keep likely hi-res upsampling separate from FAKE
+  --defects         Scan for suspected clicks, dropouts, stuck samples, repeats and cuts
+  --no-defects      Disable audio defect scanning
+  --defect-sensitivity <conservative|sensitive>  Choose the defect detection preset
   --bpm             Enable BPM detection
   --experimental-ai Enable experimental spectral AI detection
-  --shlabs          Enable SH Labs AI detection
-  --no-ai           Disable the standard AI watermark detector
+  --cosmic          Also check files with COSMIC (uploads them; needs an API key)
+  --ai              Enable local AI provenance and watermark checks (off by default)
+  --no-ai           Disable local AI provenance and metadata checks
   --always-full     Always run a full-file pass even when detectors are off
   --rip-log         Score the EAC/XLD/whipper log sitting next to the files (one run per folder)
   --cutoff-allow <hz> Don't flag as fake when frequency cutoff >= this Hz (default 19600)
 
 EXAMPLES:
-  {exe} analyze ""{musicPath}""
-  {exe} analyze file.flac --verbose
-  {exe} analyze ""{musicPath}"" --status fake
+  {exe} scan ""{musicPath}""
+  {exe} scan file.flac --verbose
+  {exe} scan ""{musicPath}"" --status fake
+  {exe} scan ""{musicPath}"" --lufs --filter clip --sort cutoff
+  {exe} scan ""{musicPath}"" --fail-on fake,corrupt
   {exe} export ""{musicPath}"" -o results.csv
   {exe} spectrogram ""{songPath}"" -o spectrograms/
   {exe} metadata show ""{songPath}""
   {exe} info ""{songPath}""
 
 Use <command> --help for detailed command help.
+Read a license: {exe} credits --license TrueHD-LICENSE.txt
+Aliases: analyze=scan, spectro=spectrogram, dupe/dupes=duplicates,
+         id=identify, riplog=checklog, ai-caps/capabilities=ai-capabilities.
 ");
         }
+
+        /// <summary>
+        /// The command as the user types it: "audioauditor" once <c>path add</c> installed it, or
+        /// ".\AudioAuditorCLI" / "./AudioAuditorCLI" for the portable download.
+        /// </summary>
+        static string ProgramName
+        {
+            get
+            {
+                string name = Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? "");
+                if (name.Length == 0 || name.Equals("dotnet", StringComparison.OrdinalIgnoreCase)) return "audioauditor";
+                if (name.Equals(Path.GetFileNameWithoutExtension(CommandFileName), StringComparison.OrdinalIgnoreCase)) return name;
+                return (OperatingSystem.IsWindows() ? ".\\" : "./") + name;
+            }
+        }
+
+        /// <summary>Help text is written with "audioauditorcli" as a placeholder for <see cref="ProgramName"/>.</summary>
+        static string WithProgramName(string text) => text.Replace("audioauditorcli", ProgramName, StringComparison.Ordinal);
+
+        static void WriteHelp(string text) => WriteWrapped(Console.Out, WithProgramName(text), Console.IsOutputRedirected);
 
         // Analyze + Export + Metadata + Info commands - see Program.Commands.cs
         // Console UI helpers (progress, colors, tables, exporters) - see Program.ConsoleUI.cs
@@ -579,133 +780,18 @@ Use <command> --help for detailed command help.
         //  Spectrogram
         // ═══════════════════════════════════════════
 
-        static int RunSpectrogram(string[] args)
-        {
-            if (args.Length == 0 || args.Contains("--help"))
-            {
-                Console.WriteLine(@"
-USAGE: audioauditorcli spectrogram <path> [options]
-
-Generate and save spectrograms as PNG images.
-
-OPTIONS:
-  -o, --output <dir>    Output directory for PNG files (default: current directory)
-  --width <px>          Image width in pixels (default: 1200)
-  --height <px>         Image height in pixels (default: 400)
-  --linear              Use linear frequency scale (default: logarithmic)
-  --difference          Show L-R channel difference instead of mono
-  --recursive, -r       Recurse into subdirectories (default for folders)
-  --no-recursive        Do not recurse
-  --all                 Generate for all files (same as specifying a folder)
-
-EXAMPLES:
-  .\AudioAuditorCLI spectrogram ""song.flac""
-  .\AudioAuditorCLI spectrogram ""C:\Music"" -o ""C:\Spectrograms""
-  .\AudioAuditorCLI spectrogram ""C:\Music"" --width 1600 --height 600 --linear
-");
-                return 0;
-            }
-
-            var paths = new List<string>();
-            string outputDir = ".";
-            int width = 1200;
-            int height = 400;
-            bool linearScale = false;
-            SpectrogramChannel channel = SpectrogramChannel.Mono;
-            bool recursive = true;
-
-            for (int i = 0; i < args.Length; i++)
-            {
-                switch (args[i].ToLowerInvariant())
-                {
-                    case "-o" or "--output" when i + 1 < args.Length: outputDir = args[++i]; break;
-                    case "--width" when i + 1 < args.Length:
-                        if (int.TryParse(args[++i], out int w)) width = Math.Clamp(w, 200, 8000);
-                        else return Error($"Invalid value for --width: {args[i]}");
-                        break;
-                    case "--height" when i + 1 < args.Length:
-                        if (int.TryParse(args[++i], out int h)) height = Math.Clamp(h, 100, 4000);
-                        else return Error($"Invalid value for --height: {args[i]}");
-                        break;
-                    case "--linear": linearScale = true; break;
-                    case "--difference": channel = SpectrogramChannel.Difference; break;
-                    case "--no-recursive": recursive = false; break;
-                    case "--recursive" or "-r" or "--all": recursive = true; break;
-                    default:
-                        if (!args[i].StartsWith("-"))
-                            paths.Add(args[i]);
-                        break;
-                }
-            }
-
-            if (paths.Count == 0)
-                return Error("No input path specified.");
-
-            outputDir = Path.GetFullPath(outputDir);
-            Directory.CreateDirectory(outputDir);
-
-            var files = CollectFiles(paths, recursive);
-            if (files.Count == 0)
-                return Error("No supported audio files found.");
-
-            Console.WriteLine($"Generating spectrograms for {files.Count} file(s)...");
-            Console.WriteLine($"Output: {outputDir}");
-            Console.WriteLine($"Size: {width} x {height}  Scale: {(linearScale ? "Linear" : "Logarithmic")}  Channel: {channel}");
-            Console.WriteLine();
-
-            int success = 0;
-            int failed = 0;
-
-            for (int i = 0; i < files.Count; i++)
-            {
-                string filePath = files[i];
-                string fileName = Path.GetFileNameWithoutExtension(filePath);
-                // Sanitize filename for output
-                string safeName = string.Join("_", fileName.Split(Path.GetInvalidFileNameChars()));
-                string outPath = Path.Combine(outputDir, safeName + ".png");
-
-                // Avoid overwriting: add suffix if file exists
-                int suffix = 1;
-                while (File.Exists(outPath))
-                {
-                    outPath = Path.Combine(outputDir, $"{safeName}_{suffix}.png");
-                    suffix++;
-                }
-
-                WriteProgress($"  [{i + 1}/{files.Count}] {Path.GetFileName(filePath)}...");
-
-                try
-                {
-                    var result = SpectrogramGenerator.GenerateRawPixels(filePath, width, height, linearScale, channel);
-                    if (result != null)
-                    {
-                        SaveRgb24AsPng(result.Value.pixels, result.Value.width, result.Value.height, outPath);
-                        success++;
-                    }
-                    else
-                    {
-                        Console.WriteLine($" (skipped: too short or silent)");
-                        failed++;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($" (error: {ex.Message})");
-                    failed++;
-                }
-            }
-
-            Console.WriteLine();
-            Console.WriteLine($"Done: {success} saved, {failed} failed/skipped.");
-            Console.WriteLine($"Output: {outputDir}");
-
-            CleanupTempDirs();
-            return 0;
-        }
-
         static void SaveRgb24AsPng(byte[] rgb24, int width, int height, string outputPath)
         {
-            using var bitmap = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque);
+            using var bitmap = Rgb24Bitmap(rgb24, width, height);
+            using var image = SKImage.FromBitmap(bitmap);
+            using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+            using var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write);
+            data.SaveTo(fs);
+        }
+
+        static SKBitmap Rgb24Bitmap(byte[] rgb24, int width, int height)
+        {
+            var bitmap = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque);
             var pixels = bitmap.GetPixels();
             unsafe
             {
@@ -718,10 +804,7 @@ EXAMPLES:
                     dst[i * 4 + 3] = 255;               // A
                 }
             }
-            using var image = SKImage.FromBitmap(bitmap);
-            using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-            using var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write);
-            data.SaveTo(fs);
+            return bitmap;
         }
 
         // ═══════════════════════════════════════════
@@ -737,8 +820,8 @@ EXAMPLES:
                 "medium" or "med" => 4,
                 "high" => 8,
                 "max" or "maximum" => 16,
-                _ when int.TryParse(value, out int n) => Math.Clamp(n, 1, 32),
-                _ => Math.Max(1, Environment.ProcessorCount / 2)
+                _ when int.TryParse(value, out int n) && n is >= 1 and <= 32 => n,
+                _ => throw new ArgumentException($"Invalid CPU preset: {value}")
             };
         }
 
@@ -752,8 +835,8 @@ EXAMPLES:
                 "high" => 2048,
                 "very-high" or "veryhigh" => 4096,
                 "max" or "maximum" => 8192,
-                _ when int.TryParse(value, out int n) => Math.Clamp(n, 256, 16384),
-                _ => 0
+                _ when int.TryParse(value, out int n) && n is >= 256 and <= 16384 => n,
+                _ => throw new ArgumentException($"Invalid memory preset: {value}")
             };
         }
 
@@ -761,15 +844,40 @@ EXAMPLES:
         //  Temp Directory Cleanup
         // ═══════════════════════════════════════════
 
-        static void CleanupTempDirs()
+        static void CleanupTempDirs() => CleanupTempDirsCore(preserveSession: true);
+
+        static void CleanupTempDirsOnExit() => CleanupTempDirsCore(preserveSession: false);
+
+        static void CleanupTempDirsCore(bool preserveSession)
         {
             lock (_tempDirs)
             {
-                foreach (var dir in _tempDirs)
+                for (int i = _tempDirs.Count - 1; i >= 0; i--)
                 {
+                    string dir = _tempDirs[i];
+                    if (preserveSession && _interactiveSession && _sessionResults != null)
+                    {
+                        string prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir)) + Path.DirectorySeparatorChar;
+                        bool inUse = _sessionResults.Any(row => new[] { CueVirtualTracks.AudioPath(row), row.CueSheetPath }
+                            .Any(path => !string.IsNullOrWhiteSpace(path) && IsWithinDirectory(path!, prefix)));
+                        if (inUse) continue;
+                    }
                     try { Directory.Delete(dir, true); } catch { }
+                    _tempDirs.RemoveAt(i);
                 }
-                _tempDirs.Clear();
+            }
+        }
+
+        static bool IsWithinDirectory(string path, string directoryPrefix)
+        {
+            try
+            {
+                return Path.GetFullPath(path).StartsWith(directoryPrefix,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException)
+            {
+                return false;
             }
         }
     }

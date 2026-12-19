@@ -53,11 +53,13 @@ namespace AudioQualityChecker
         private string? _coverMime;
 
         public bool MetadataChanged { get; private set; }
+        internal Action? RenameCompleted { get; init; }
 
         public BatchEditorWindow(IEnumerable<AudioFileInfo> files, Window owner,
             Action<AudioFileInfo, string> onFileRenamed, BatchEditorTab initialTab)
         {
             InitializeComponent();
+            ConfigureExtendedFormats();
             Owner = owner;
             _files = files.ToList();
             _onFileRenamed = onFileRenamed;
@@ -90,6 +92,7 @@ namespace AudioQualityChecker
                 _convertCts?.Dispose();
                 _convertCts = null;
             };
+            InitializeBatchMetadataReliability();
 
             Loaded += (_, _) =>
             {
@@ -170,6 +173,7 @@ namespace AudioQualityChecker
 
         private async void BtnPrimary_Click(object sender, RoutedEventArgs e)
         {
+            if (_batchToolBusy || _batchCloseRequested) return;
             switch ((BatchEditorTab)Tabs.SelectedIndex)
             {
                 case BatchEditorTab.ManualEdit:
@@ -192,6 +196,7 @@ namespace AudioQualityChecker
 
         private async void BtnSecondary_Click(object sender, RoutedEventArgs e)
         {
+            if (_batchToolBusy || _batchCloseRequested) return;
             if (Tabs.SelectedIndex == (int)BatchEditorTab.AutoTag)
                 await RunSearchAsync();
             else if (Tabs.SelectedIndex == (int)BatchEditorTab.CleanUp)
@@ -200,6 +205,7 @@ namespace AudioQualityChecker
 
         private async void BtnTertiary_Click(object sender, RoutedEventArgs e)
         {
+            if (_batchToolBusy || _batchCloseRequested) return;
             if (Tabs.SelectedIndex == (int)BatchEditorTab.AutoTag)
                 await ApplyHighConfidenceAsync();
         }
@@ -346,15 +352,16 @@ namespace AudioQualityChecker
                 var progress = new Progress<(int done, int total, string fileName)>(p =>
                     StatusText.Text = p.done >= p.total ? "Writing…" : $"Writing {p.done + 1}/{p.total}: {p.fileName}");
 
-                var summary = await _batchEdit.ApplyAsync(_files, options, MeBackupsChecked(), progress);
+                var summary = await _batchEdit.ApplyAsync(_files, options, MeBackupsChecked(), progress, _batchWriteCts!.Token);
                 // Only mirror files that were actually written. Updating the whole selection put
                 // values in the grid for files whose write had failed.
                 ApplyManualToInMemory(options, summary.WrittenPaths);
-                MetadataChanged = summary.FilesChanged > 0;
+                MetadataChanged = MetadataChanged || summary.FilesChanged > 0;
                 _renameTagCache.Clear();    // tags just changed; the rename preview must re-read them
 
                 StatusText.Text = $"Updated {summary.FilesChanged} file{(summary.FilesChanged == 1 ? "" : "s")}."
                     + (summary.FailedFiles > 0 ? $" {summary.FailedFiles} failed." : "");
+                if (summary.Cancelled) StatusText.Text += " Cancelled; completed changes were kept.";
             }
             catch (Exception ex)
             {
@@ -372,10 +379,14 @@ namespace AudioQualityChecker
 
         private void PasteMetadata_Click(object sender, RoutedEventArgs e)
         {
+            if (_batchToolBusy || _batchCloseRequested) return;
             var dialog = new PasteMetadataWindow(_files, this);
             dialog.ShowDialog();
             if (dialog.MetadataChanged)
+            {
                 MetadataChanged = true;
+                _renameTagCache.Clear();
+            }
         }
 
         /// <summary>
@@ -694,7 +705,7 @@ namespace AudioQualityChecker
                 $"Apply {selected.Count} selected metadata change{(selected.Count == 1 ? "" : "s")}?",
                 this)) return;
 
-            await WriteEnrichmentAsync(() => _enrichment.ApplyAsync(selected, ChkBackups.IsChecked == true), selected);
+            await WriteEnrichmentAsync(() => _enrichment.ApplyAsync(selected, ChkBackups.IsChecked == true, _batchWriteCts!.Token), selected);
         }
 
         private async Task ApplyHighConfidenceAsync()
@@ -721,7 +732,7 @@ namespace AudioQualityChecker
                 .Where(c => c.Confidence >= MetadataEnrichmentService.HighConfidenceThreshold)
                 .ToList();
             await WriteEnrichmentAsync(
-                () => _enrichment.AutoApplyHighConfidenceAsync(_previews, ChkBackups.IsChecked == true), applied);
+                () => _enrichment.AutoApplyHighConfidenceAsync(_previews, ChkBackups.IsChecked == true, _batchWriteCts!.Token), applied);
         }
 
         private async Task WriteEnrichmentAsync(
@@ -736,6 +747,7 @@ namespace AudioQualityChecker
                 _renameTagCache.Clear();    // tags just changed; the rename preview must re-read them
                 StatusText.Text = $"Applied {summary.ChangesApplied} change{(summary.ChangesApplied == 1 ? "" : "s")} to {summary.FilesChanged} file{(summary.FilesChanged == 1 ? "" : "s")}."
                     + (summary.FailedFiles > 0 ? $" {summary.FailedFiles} failed." : "");
+                if (summary.Cancelled) StatusText.Text += " Cancelled; completed changes were kept.";
             }
             catch (Exception ex)
             {
@@ -969,6 +981,7 @@ namespace AudioQualityChecker
             MetadataChanged = MetadataChanged || renamed > 0;
             if (renamed > 0)
             {
+                RenameCompleted?.Invoke();
                 _renameTagCache.Clear();    // cache is keyed by path; the paths just moved
                 UpdateRenamePreview();      // rebuild first: it overwrites StatusText with its own line
             }
@@ -1153,7 +1166,8 @@ namespace AudioQualityChecker
                 OutputFolder = ConvertOutputBox.Text.Trim(),
                 KeepMetadata = ChkConvertKeepMetadata.IsChecked == true,
                 Overwrite = ChkConvertOverwrite.IsChecked == true,
-                DeleteOriginal = ChkConvertDeleteOriginal.IsChecked == true
+                DeleteOriginal = ChkConvertDeleteOriginal.IsChecked == true,
+                DecodeHdcd = ChkConvertDecodeHdcd.IsChecked == true
             };
 
             int idx = Math.Max(0, CmbConvertQuality.SelectedIndex);
@@ -1187,6 +1201,11 @@ namespace AudioQualityChecker
 
         private async Task ConvertAsync()
         {
+            if (BuildConvertOptions().TargetFormat == AudioConversionFormat.Wav && _files.All(f => f.TrueHd != null || TrueHdAudio.IsRaw(f.FilePath)))
+            {
+                await ConvertManagedTrueHdAsync();
+                return;
+            }
             if (!AudioConversionService.IsAvailable)
             {
                 ConvertFfmpegWarning.Visibility = Visibility.Visible;
@@ -1220,6 +1239,7 @@ namespace AudioQualityChecker
                 StatusText.Text = $"Converted {result.Converted} file{(result.Converted == 1 ? "" : "s")}"
                     + (result.Skipped > 0 ? $", {result.Skipped} skipped" : "")
                     + (result.Failed > 0 ? $", {result.Failed} failed" : "") + ".";
+                ShowRetainedConversionOriginals(result);
             }
             catch (OperationCanceledException)
             {
@@ -1237,6 +1257,7 @@ namespace AudioQualityChecker
 
         private void SetBusy(bool busy, string? status = null)
         {
+            SetBatchMetadataBusy(busy);
             if (status != null) StatusText.Text = status;
             Cursor = busy ? Cursors.Wait : Cursors.Arrow;
             BtnPrimary.IsEnabled = !busy;

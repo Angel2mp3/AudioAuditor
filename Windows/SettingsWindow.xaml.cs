@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -43,8 +44,11 @@ namespace AudioQualityChecker
         private string? _customFontPath; // full path backing whatever custom-font display name sits in AppFontCombo
         private CustomThemeDefinition _customThemeEditorBase = CustomThemeDefinition.CreateDefault();
 
-        /// <summary>When true, MainWindow should show the SH Labs privacy overlay after Settings closes.</summary>
+        /// <summary>When true, MainWindow should show the COSMIC upload explanation after Settings closes.</summary>
         public bool RequestPrivacyOnClose { get; private set; }
+
+        /// <summary>When true, MainWindow should show the COSMIC announcement after Settings closes.</summary>
+        public bool RequestCosmicNoticeOnClose { get; private set; }
 
         /// <summary>When true, MainWindow should show the AI config overlay after Settings closes.</summary>
         public bool RequestAiConfigOnClose { get; private set; }
@@ -52,9 +56,20 @@ namespace AudioQualityChecker
         public SettingsWindow()
         {
             InitializeComponent();
+            WindowWorkArea.Attach(this, margin: 8);
+            // 740 DIPs is taller than the work area on a small or high-DPI-scaled screen, and the
+            // window doesn't resize. Every tab scrolls, so shrinking it to fit loses nothing.
+            // Uses the primary work area; per-monitor bounds are needed if opened on a smaller second screen.
+            Height = Math.Min(Height, SystemParameters.WorkArea.Height - 16);
+            Width = Math.Min(Width, SystemParameters.WorkArea.Width - 16);
+            AddHandler(System.Windows.Controls.Primitives.Thumb.DragCompletedEvent,
+                new System.Windows.Controls.Primitives.DragCompletedEventHandler((_, _) =>
+                { if (Owner is MainWindow main) main.FlushNpVisualPreviews(); }), true);
             WireCustomThemeEditorEvents();
             Closed += (_, _) =>
             {
+                if (Owner is MainWindow main) main.FlushNpVisualPreviews();
+                ThemeManager.FlushPendingPlayOptions();
                 _crossfadePreviewTimer?.Stop();
                 _crossfadePreviewTimer = null;
             };
@@ -67,10 +82,8 @@ namespace AudioQualityChecker
             // Populate font combo — built-in names, plus the current custom font's file name if set.
             // Filtered to what's actually installed: WPF silently falls back for a missing family,
             // so an unfiltered entry (e.g. Segoe UI Variable on Windows 10) would do nothing when picked.
-            var installedFonts = new HashSet<string>(
-                Fonts.SystemFontFamilies.Select(f => f.Source), StringComparer.OrdinalIgnoreCase);
-            foreach (var font in ThemeManager.BuiltInFontFamilies.Where(installedFonts.Contains))
-                AppFontCombo.Items.Add(font);
+            AppFontCombo.Items.Add(Path.IsPathRooted(ThemeManager.AppFontFamily) ? "Segoe UI" : ThemeManager.AppFontFamily);
+            AppFontCombo.DropDownOpened += AppFontPicker_Opened;
             bool isCustomFont = Path.IsPathRooted(ThemeManager.AppFontFamily) && File.Exists(ThemeManager.AppFontFamily);
             if (isCustomFont)
             {
@@ -159,6 +172,7 @@ namespace AudioQualityChecker
             if (CrossfadeCurveCombo.SelectedItem == null) CrossfadeCurveCombo.SelectedIndex = 0;
             ChkGapless.IsChecked = ThemeManager.GaplessEnabled;
             ChkSpatialAudio.IsChecked = ThemeManager.SpatialAudioEnabled;
+            SpatialStrengthCombo.SelectedIndex = Math.Clamp(ThemeManager.SpatialAudioStrength, 0, 2);
             // Rainbow mode is now driven by the "Rainbow Bars" playbar style
 
             // Visualizer cycle settings
@@ -182,6 +196,7 @@ namespace AudioQualityChecker
 
             // Initialize main toolbar visibility checkboxes
             ChkShowWrappedButton.IsChecked = ThemeManager.ShowWrappedButton;
+            ChkShowRefreshButton.IsChecked = ThemeManager.ShowRefreshButton;
             ChkShowMiniPlayerButton.IsChecked = ThemeManager.ShowMiniPlayerButton;
             ChkShowMusicServiceButtons.IsChecked = ThemeManager.ShowMusicServiceButtons;
 
@@ -364,16 +379,35 @@ namespace AudioQualityChecker
             }
             MemoryLimitCombo.SelectedIndex = selectedMemoryIdx;
             MemoryInfoText.Text = $"Your system has {ThemeManager.TotalSystemMemoryMB:N0} MB total RAM. " +
-                $"Presets scale dynamically to your hardware. Limits memory used during analysis.";
+                "Analysis requests a short memory cleanup at this threshold. Working set may exceed it.";
 
             // AI detection
             ChkDefaultAi.IsChecked = ThemeManager.DefaultAiDetectionEnabled;
+            AiModeCombo.SelectedIndex = ThemeManager.DefaultAiDetectionMode switch
+            {
+                AiDetectionMode.Fast => 0,
+                AiDetectionMode.Thorough => 2,
+                _ => 1
+            };
+            AiDetectorPackStatusText.Text = "Checking local detector pack availability…";
+            ChkOpenAiBatch.IsChecked = ThemeManager.OpenAiProvenanceBatchEnabled;
+            ChkResembleWatermark.IsChecked = ThemeManager.ResembleWatermarkEnabled;
+            var credentials = CredentialStore.Load();
+            ResembleApiKeyBox.Password = credentials.GetValueOrDefault(ResembleWatermarkVerifier.CredentialKey, "");
+            OpenAiApiKeyBox.Password = credentials.GetValueOrDefault(OpenAiProvenanceVerifier.CredentialKey, "");
             ChkExperimentalAi.IsChecked = ThemeManager.ExperimentalAiDetection;
 
-            // SH Labs AI detection
-            ChkSHLabsAi.IsChecked = ThemeManager.SHLabsAiDetection;
-            SHLabsApiKeyBox.Text = ThemeManager.SHLabsCustomApiKey;
-            UpdateSHLabsQuota();
+            ChkSlowScanPrompt.IsChecked = ThemeManager.SlowScanPromptEnabled;
+            CheckSpeedList.Text = string.Join("\n", new[] { CostTier.Quick, CostTier.Moderate, CostTier.Slow, CostTier.VerySlow, CostTier.Varies }
+                .Select(tier => (tier, labels: AnalysisCostTable.All.Where(check => check.Tier == tier).Select(check => check.Label).ToArray()))
+                .Where(group => group.labels.Length > 0)
+                .Select(group => $"{AnalysisCostTable.TierLabel(group.tier)}: {string.Join(", ", group.labels)}"));
+
+            // COSMIC AI detection
+            ChkCosmicAi.IsChecked = ThemeManager.CosmicAiDetection;
+            ChkCosmicAskEachScan.IsChecked = !ThemeManager.CosmicSkipBatchConfirm;
+            CosmicApiKeyBox.Password = credentials.GetValueOrDefault(CosmicDetectionService.CredentialKey, "");
+            UpdateCosmicKeyStatus();
 
             // Visualizer full-volume
             ChkVisualizerFullVolume.IsChecked = ThemeManager.VisualizerFullVolume;
@@ -401,6 +435,7 @@ namespace AudioQualityChecker
 
             // Reduce Motion (inverse of the legacy AnimationsEnabled flag)
             ChkReduceMotion.IsChecked = ThemeManager.ReduceMotion;
+            ChkSmoothTransitions.IsChecked = ThemeManager.SmoothTransitionsEnabled;
 
             // Battery Saver + GPU acceleration
             InitPerformanceControls();
@@ -444,9 +479,10 @@ namespace AudioQualityChecker
             TxtDefaultMove.Text = ThemeManager.DefaultMoveFolder;
             TxtDefaultPlaylist.Text = ThemeManager.DefaultPlaylistFolder;
 
-            // Spectrogram export quality
+            // Spectrogram rendering
             ChkSpectHiFi.IsChecked = ThemeManager.SpectrogramHiFiMode;
-            ChkSpectMagma.IsChecked = ThemeManager.SpectrogramMagmaColormap;
+            SpectrogramLookOptions.FillColormaps(SpectColormapCombo, ThemeManager.SpectrogramColormap);
+            SpectrogramLookOptions.FillWindows(SpectWindowCombo, ThemeManager.SpectrogramWindowFunction);
 
             // Version info
             string currentVersion = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "?";
@@ -474,7 +510,7 @@ namespace AudioQualityChecker
             ColDurationCb.IsChecked = Visible("Duration");
             ColSizeCb.IsChecked = Visible("Size");
             ColBitrateCb.IsChecked = Visible("Bitrate");
-            ColActualBRCb.IsChecked = Visible("Actual BR");
+            ColActualBRCb.IsChecked = Visible("Detected BR");
             ColFormatCb.IsChecked = Visible("Format");
             ColMaxFreqCb.IsChecked = Visible("Max Freq");
             ColClippingCb.IsChecked = Visible("Clipping");
@@ -482,6 +518,11 @@ namespace AudioQualityChecker
             ColReplayGainCb.IsChecked = Visible("Replay Gain");
             ColDRCb.IsChecked = Visible("DR");
             ColMqaCb.IsChecked = Visible("MQA");
+            ColResolutionCb.IsChecked = Visible("Resolution");
+            ColHdcdCb.IsChecked = Visible("HDCD");
+            Col8DCb.IsChecked = Visible("8D");
+            ColTrueHdCb.IsChecked = Visible("TrueHD");
+            ConfigureImmersiveSettings();
             ColAiCb.IsChecked = Visible("AI");
             ColStereoCb.IsChecked = Visible("Fake Stereo");
             ColSilenceCb.IsChecked = Visible("Silence");
@@ -489,15 +530,19 @@ namespace AudioQualityChecker
             ColDateCreatedCb.IsChecked = Visible("Date Created");
             ColTruePeakCb.IsChecked = Visible("True Peak");
             ColLufsCb.IsChecked = Visible("LUFS");
+            ColLraCb.IsChecked = Visible("LRA");
+            ColPlrCb.IsChecked = Visible("PLR");
             ColRipLogCb.IsChecked = Visible("Rip Log");
 
             // Hz cutoff allow (F13)
             ChkFreqCutoffAllow.IsChecked = ThemeManager.FrequencyCutoffAllowEnabled;
+            ChkFlagHiResUpsampling.IsChecked = ThemeManager.FlagHiResUpsamplingAsFake;
+            ChkMdctAlignment.IsChecked = ThemeManager.MdctAlignmentCheckEnabled;
             TxtFreqCutoffHz.Text = ThemeManager.FrequencyCutoffAllowHz.ToString();
 
             // Restore last active tab
-            if (SettingsTabControl != null && ThemeManager.LastSettingsTab >= 0 && ThemeManager.LastSettingsTab < SettingsTabControl.Items.Count)
-                SettingsTabControl.SelectedIndex = ThemeManager.LastSettingsTab;
+            BuildSettingsCategories();
+            Loaded += (_, _) => RequestDetectorPackStatus();
 
             _initializing = false;
 
@@ -579,20 +624,33 @@ namespace AudioQualityChecker
                     case System.Windows.Controls.ListBoxItem:
                     case System.Windows.Controls.TabItem:
                     case System.Windows.Controls.Primitives.Thumb:
+                    case System.Windows.Documents.Hyperlink:
                         return true;
                 }
-                src = System.Windows.Media.VisualTreeHelper.GetParent(src)
-                      ?? (src as FrameworkElement)?.Parent;
+                src = UiTree.GetParent(src);
             }
             return false;
         }
 
         private void AppFontCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (_initializing) return;
+            if (_initializing || _fontPickerSyncing) return;
             if (AppFontCombo.SelectedItem is not string selected) return;
             bool isCustomEntry = _customFontPath != null && selected == Path.GetFileName(_customFontPath);
-            ThemeManager.ApplyFont(isCustomEntry ? _customFontPath! : selected);
+            try { ThemeManager.ApplyFont(isCustomEntry ? _customFontPath! : selected); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.IO.FileFormatException)
+            {
+                _fontPickerSyncing = true;
+                try
+                {
+                    string previous = ThemeManager.AppFontFamily;
+                    _customFontPath = Path.IsPathRooted(previous) ? previous : null;
+                    AppFontCombo.SelectedItem = AppFontCombo.Items.Cast<string>()
+                        .FirstOrDefault(name => name == previous || name == Path.GetFileName(previous));
+                }
+                finally { _fontPickerSyncing = false; }
+                ErrorDialog.ShowWarning("Unable to change font", "The selected font could not be loaded. Choose an installed font or a valid TTF or OTF file.", this);
+            }
         }
 
         private void BrowseCustomFont_Click(object sender, RoutedEventArgs e)
@@ -616,7 +674,8 @@ namespace AudioQualityChecker
             if (_initializing) return;
             if (ThemeCombo.SelectedItem is string theme)
             {
-                ThemeManager.ApplyTheme(theme);
+                SeasonalTheme.ClearAutoApplied();
+                UiMotion.CrossfadeThemeChange(() => ThemeManager.ApplyTheme(theme));
                 LoadCustomThemeEditor(ThemeManager.GetThemeDefinition(theme)
                     ?? (CreateThemeFromEditor() with { Name = $"{theme} Custom", BaseTheme = theme }));
             }
@@ -705,6 +764,14 @@ namespace AudioQualityChecker
             ThemeManager.SpatialAudioEnabled = ChkSpatialAudio.IsChecked == true;
             ThemeManager.CheckForUpdates = ChkCheckForUpdates.IsChecked == true;
             ThemeManager.SavePlayOptions();
+        }
+
+        private void SpatialStrength_Changed(object sender, SelectionChangedEventArgs e)
+        {
+            if (_initializing || SpatialStrengthCombo.SelectedIndex < 0) return;
+            ThemeManager.SpatialAudioStrength = SpatialStrengthCombo.SelectedIndex;
+            ThemeManager.SavePlayOptions();
+            (Application.Current.MainWindow as MainWindow)?.ApplySpatialAudioSettings();
         }
 
         private void CrossfadeSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -936,6 +1003,14 @@ namespace AudioQualityChecker
             (Owner as MainWindow)?.ApplyToolbarButtonVisibility();
         }
 
+        private void ShowRefreshButton_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_initializing) return;
+            ThemeManager.ShowRefreshButton = ChkShowRefreshButton.IsChecked == true;
+            ThemeManager.SavePlayOptions();
+            (Owner as MainWindow)?.ApplyToolbarButtonVisibility();
+        }
+
         private void ShowMiniPlayerButton_Changed(object sender, RoutedEventArgs e)
         {
             if (_initializing) return;
@@ -970,7 +1045,7 @@ namespace AudioQualityChecker
             if (wantsOffline == ThemeManager.OfflineModeEnabled) return;
 
             string msg = wantsOffline
-                ? "Offline mode disables internet-dependent features such as lyrics fetching, update checks, SH Labs AI detection, Last.fm scrobbling, lyric translation, and Discord Rich Presence album art.\n\nNearly all other features — including local audio analysis, BPM detection, spectrogram generation, playback, metadata editing, and file management — work completely offline without any connection.\n\nEnable offline mode?"
+                ? "Offline mode disables internet-dependent features such as lyrics fetching, update checks, COSMIC and other online AI checks, Last.fm scrobbling, lyric translation, and Discord Rich Presence album art.\n\nNearly all other features — including local audio analysis, BPM detection, spectrogram generation, playback, metadata editing, and file management — work completely offline without any connection.\n\nEnable offline mode?"
                 : "Online mode allows AudioAuditor to use internet-connected features including lyrics lookup, update checks, AI detection, Last.fm scrobbling, lyric translation, and Discord Rich Presence album art.\n\nEnable online mode?";
             string title = wantsOffline ? "Enable Offline Mode" : "Enable Online Mode";
 
@@ -1016,9 +1091,30 @@ namespace AudioQualityChecker
             }
         }
 
+        private bool _syncingLoudnessColumns;
+
+        /// <summary>
+        /// LRA is measured by the LUFS check and PLR needs both LUFS and True Peak, so a column
+        /// without its checks would stay "-". Showing one turns its checks on; turning a check off
+        /// hides what depends on it.
+        /// </summary>
+        private void SyncLoudnessColumnDependencies(object sender)
+        {
+            _syncingLoudnessColumns = true;
+            try
+            {
+                if (sender == ColLraCb && ColLraCb.IsChecked == true) ColLufsCb.IsChecked = true;
+                if (sender == ColPlrCb && ColPlrCb.IsChecked == true) ColLufsCb.IsChecked = ColTruePeakCb.IsChecked = true;
+                if (sender == ColLufsCb && ColLufsCb.IsChecked != true) ColLraCb.IsChecked = ColPlrCb.IsChecked = false;
+                if (sender == ColTruePeakCb && ColTruePeakCb.IsChecked != true) ColPlrCb.IsChecked = false;
+            }
+            finally { _syncingLoudnessColumns = false; }
+        }
+
         private void ColumnVisibility_Changed(object sender, RoutedEventArgs e)
         {
-            if (_initializing) return;
+            if (_initializing || _syncingLoudnessColumns) return;
+            SyncLoudnessColumnDependencies(sender);
 
             // Track analysis features that flip OFF→ON so we can backfill just that column for
             // already-loaded rows (instead of forcing the user to clear + re-add everything).
@@ -1027,6 +1123,7 @@ namespace AudioQualityChecker
             {
                 bool wasEnabled = ThemeManager.IsAnalysisColumnEnabled(header);
                 ThemeManager.SetAnalysisColumnEnabled(header, nowEnabled);
+                if (header == "8D" && nowEnabled && !wasEnabled) RevealSurroundForEightD();
                 if (nowEnabled && !wasEnabled) newlyEnabled.Add(header);
             }
 
@@ -1034,6 +1131,9 @@ namespace AudioQualityChecker
             SetFeature("BPM", ColBpmCb.IsChecked == true);
             SetFeature("DR", ColDRCb.IsChecked == true);
             SetFeature("MQA", ColMqaCb.IsChecked == true);
+            SetFeature("Resolution", ColResolutionCb.IsChecked == true);
+            SetFeature("HDCD", ColHdcdCb.IsChecked == true);
+            SetFeature("8D", Col8DCb.IsChecked == true);
             SetFeature("AI", ColAiCb.IsChecked == true);
             SetFeature("Fake Stereo", ColStereoCb.IsChecked == true);
             SetFeature("Silence", ColSilenceCb.IsChecked == true);
@@ -1056,6 +1156,8 @@ namespace AudioQualityChecker
             // consistent; SetColumnUserShown() is what actually makes the choice stick.
             ThemeManager.SetColumnUserShown("★", ColFavoriteCb.IsChecked == true);
             ThemeManager.SetColumnUserShown("Date Created", ColDateCreatedCb.IsChecked == true);
+            ThemeManager.SetColumnUserShown("LRA", ColLraCb.IsChecked == true);
+            ThemeManager.SetColumnUserShown("PLR", ColPlrCb.IsChecked == true);
             Check(ColFavoriteCb, "★");
             Check(ColStatusCb, "Status");
             Check(ColTitleCb, "Title");
@@ -1068,7 +1170,7 @@ namespace AudioQualityChecker
             Check(ColDurationCb, "Duration");
             Check(ColSizeCb, "Size");
             Check(ColBitrateCb, "Bitrate");
-            Check(ColActualBRCb, "Actual BR");
+            Check(ColActualBRCb, "Detected BR");
             Check(ColFormatCb, "Format");
             Check(ColMaxFreqCb, "Max Freq");
             Check(ColClippingCb, "Clipping");
@@ -1076,6 +1178,10 @@ namespace AudioQualityChecker
             Check(ColReplayGainCb, "Replay Gain");
             Check(ColDRCb, "DR");
             Check(ColMqaCb, "MQA");
+            Check(ColResolutionCb, "Resolution");
+            Check(ColHdcdCb, "HDCD");
+            Check(Col8DCb, "8D");
+            Check(ColTrueHdCb, "TrueHD");
             Check(ColAiCb, "AI");
             Check(ColStereoCb, "Fake Stereo");
             Check(ColSilenceCb, "Silence");
@@ -1083,6 +1189,8 @@ namespace AudioQualityChecker
             Check(ColDateCreatedCb, "Date Created");
             Check(ColTruePeakCb, "True Peak");
             Check(ColLufsCb, "LUFS");
+            Check(ColLraCb, "LRA");
+            Check(ColPlrCb, "PLR");
             Check(ColRipLogCb, "Rip Log");
 
             ThemeManager.HiddenColumns = string.Join(",", hidden);
@@ -1119,7 +1227,14 @@ namespace AudioQualityChecker
         {
             if (_initializing) return;
             if (e.Source is not System.Windows.Controls.TabControl tc) return;
-            ThemeManager.LastSettingsTab = tc.SelectedIndex;
+            if (tc.SelectedItem is not TabItem selected) return;
+            if (ReferenceEquals(tc, SettingsTabControl))
+                UiMotion.FadeIn(selected.Content as UIElement, fromY: 4, ms: 140);
+            EnsureShortcutRowsIfSelected();
+            RequestDetectorPackStatus();
+            ThemeManager.LastSettingsCategory = selected.Tag as string ?? "appearance";
+            int legacy = Array.IndexOf(LegacyCategoryIds, ThemeManager.LastSettingsCategory);
+            if (legacy >= 0) ThemeManager.LastSettingsTab = legacy;
             ThemeManager.SavePlayOptions();
         }
 
@@ -1133,11 +1248,15 @@ namespace AudioQualityChecker
         internal sealed class SettingsSearchHit
         {
             public TabItem Tab = null!;
-            public string TabName = "";
-            public string Label = "";
+            // The result rows bind to these two, and WPF only binds to properties.
+            public string TabName { get; init; } = "";
+            public string Label { get; init; } = "";
             public FrameworkElement Target = null!;
             /// <summary>Collapsed Expander the target lives in, expanded on jump so it's visible.</summary>
             public Expander? Owner;
+            public string? ShortcutActionId;
+            // Read out by screen readers.
+            public override string ToString() => $"{Label}, {TabName}";
         }
 
         private readonly List<SettingsSearchHit> _settingsSearchIndex = new();
@@ -1162,6 +1281,10 @@ namespace AudioQualityChecker
                 if (item is not TabItem tab) continue;
                 string tabName = tab.Header as string ?? "";
                 IndexSettingsSearchTree(tab, tabName, tab.Content, null, seen);
+                if (tab.Tag is "shortcuts")
+                    foreach (var action in FileActionShortcuts.Actions)
+                        _settingsSearchIndex.Add(new SettingsSearchHit { Tab = tab, TabName = tabName, Label = action.Label + " shortcut", Target = tab,
+                            ShortcutActionId = action.Id });
             }
         }
 
@@ -1331,13 +1454,22 @@ namespace AudioQualityChecker
             CloseSearchResults();
             SettingsTabControl.SelectedItem = hit.Tab;
             if (hit.Owner != null) hit.Owner.IsExpanded = true;
+            for (DependencyObject? parent = hit.Target; parent != null; parent = LogicalTreeHelper.GetParent(parent))
+                if (parent is Expander ancestor) ancestor.IsExpanded = true;
 
             // The tab's content is only realized once the switch (and the expand) have laid out, so
             // BringIntoView has to wait for that pass — otherwise it scrolls an unmeasured element.
             var target = hit.Target;
+            if (hit.ShortcutActionId is string shortcutId)
+            {
+                EnsureShortcutRows();
+                target = _shortcutChangeButtons[shortcutId];
+            }
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 target.BringIntoView();
+                target.Focus();
+                if (!ThemeManager.AnimationsEnabled) return;
                 var flash = new DoubleAnimation(1.0, 0.25, TimeSpan.FromMilliseconds(150))
                 {
                     AutoReverse = true,
@@ -1369,6 +1501,34 @@ namespace AudioQualityChecker
             }
         }
 
+        private void AiCapabilities_Click(object sender, RoutedEventArgs e)
+        {
+            var capabilities = new AiCapabilityWindow(this);
+            double opacity = Opacity;
+            bool hitTest = IsHitTestVisible;
+            bool taskbar = ShowInTaskbar;
+            var focused = Keyboard.FocusedElement;
+            try
+            {
+                // Hide() ends Settings' ShowDialog session and runs its caller's close actions.
+                Opacity = 0;
+                IsHitTestVisible = false;
+                ShowInTaskbar = false;
+                capabilities.ShowDialog();
+            }
+            finally
+            {
+                Opacity = opacity;
+                IsHitTestVisible = hitTest;
+                ShowInTaskbar = taskbar;
+                if (IsVisible)
+                {
+                    Activate();
+                    focused?.Focus();
+                }
+            }
+        }
+
         private void DefaultAi_Changed(object sender, RoutedEventArgs e)
         {
             if (_initializing) return;
@@ -1396,69 +1556,175 @@ namespace AudioQualityChecker
             ThemeManager.SavePlayOptions();
         }
 
-        private void SHLabsAi_Changed(object sender, RoutedEventArgs e)
+        private void AiMode_Changed(object sender, SelectionChangedEventArgs e)
+        {
+            if (_initializing) return;
+            ThemeManager.DefaultAiDetectionMode = AiModeCombo.SelectedIndex switch
+            {
+                0 => AiDetectionMode.Fast,
+                2 => AiDetectionMode.Thorough,
+                _ => AiDetectionMode.Standard
+            };
+            AudioAnalyzer.DefaultAiDetectionMode = ThemeManager.DefaultAiDetectionMode;
+            ThemeManager.SavePlayOptions();
+        }
+
+        private void OpenAiBatch_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_initializing) return;
+            bool enabled = ChkOpenAiBatch.IsChecked == true;
+            if (enabled && !ThemeManager.OpenAiProvenancePrivacyAccepted)
+            {
+                var answer = MessageBox.Show(this,
+                    "OpenAI verification uploads each supported file, or up to three representative excerpts, to OpenAI. Provenance checks are not eligible for Zero Data Retention. Enable automatic verification during scans?",
+                    "Enable OpenAI provenance verification", MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (answer != MessageBoxResult.Yes)
+                {
+                    ChkOpenAiBatch.IsChecked = false;
+                    return;
+                }
+                ThemeManager.OpenAiProvenancePrivacyAccepted = true;
+            }
+            ThemeManager.OpenAiProvenanceBatchEnabled = enabled;
+            ThemeManager.SavePlayOptions();
+        }
+
+        private void ResembleWatermark_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_initializing) return;
+            bool enabled = ChkResembleWatermark.IsChecked == true;
+            // Its own consent: the staging step has to be stated rather than implied by having
+            // agreed to OpenAI's upload earlier.
+            if (enabled && (!ThemeManager.ResembleUploadPrivacyAccepted
+                || ThemeManager.ResembleUploadPrivacyVersion != ResembleWatermarkVerifier.CurrentConsentVersion))
+            {
+                var answer = MessageBox.Show(this,
+                    "Each check uploads the full audio file directly to Resemble using your own API key. This route runs Detect plus Watermark analysis and can charge your account for both. AudioAuditor requests zero-retention mode: Resemble deletes submitted media after analysis, while detection results remain. Cancellation stops waiting but may not stop processing or charges. Enable automatic verification during scans?",
+                    "Enable Resemble watermark verification", MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (answer != MessageBoxResult.Yes)
+                {
+                    ChkResembleWatermark.IsChecked = false;
+                    return;
+                }
+                ThemeManager.ResembleUploadPrivacyAccepted = true;
+                ThemeManager.ResembleUploadPrivacyVersion = ResembleWatermarkVerifier.CurrentConsentVersion;
+            }
+            ThemeManager.ResembleWatermarkEnabled = enabled;
+            ThemeManager.SavePlayOptions();
+        }
+
+        private void OpenAiApiKey_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_initializing) return;
+            CredentialStore.Save(new[]
+            {
+                new KeyValuePair<string, string>(OpenAiProvenanceVerifier.CredentialKey,
+                    OpenAiApiKeyBox.Password.Trim())
+            });
+        }
+
+        private void OpenAiApiKeyClear_Click(object sender, RoutedEventArgs e) =>
+            OpenAiApiKeyBox.Password = "";
+
+        private void ResembleApiKey_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_initializing) return;
+            CredentialStore.Save(new[]
+            {
+                new KeyValuePair<string, string>(ResembleWatermarkVerifier.CredentialKey,
+                    ResembleApiKeyBox.Password.Trim())
+            });
+        }
+
+        private void ResembleApiKeyClear_Click(object sender, RoutedEventArgs e) =>
+            ResembleApiKeyBox.Password = "";
+
+        private void OfficialVerifierLink_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button { Tag: string url })
+            {
+                try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+                {
+                    ErrorDialog.ShowWarning("Unable to open link",
+                        "The link could not be opened in your browser. Please check your default browser settings.", this);
+                }
+            }
+        }
+
+        private void CosmicAi_Changed(object sender, RoutedEventArgs e)
         {
             if (_initializing) return;
 
-            bool wantsSHLabs = ChkSHLabsAi.IsChecked == true;
+            bool wantsCosmic = ChkCosmicAi.IsChecked == true;
 
-            // If enabling and privacy not yet accepted, close Settings and show privacy on MainWindow
-            if (wantsSHLabs && !ThemeManager.SHLabsPrivacyAccepted)
+            // Turning COSMIC on for the first time: close Settings and show what it receives and
+            // keeps on MainWindow. Accepting there is what turns it on.
+            if (wantsCosmic && !ThemeManager.CosmicPrivacyAccepted)
             {
-                ChkSHLabsAi.IsChecked = false;
+                ChkCosmicAi.IsChecked = false;
                 RequestPrivacyOnClose = true;
                 Close();
                 return;
             }
 
-            ThemeManager.SHLabsAiDetection = wantsSHLabs;
+            ThemeManager.CosmicAiDetection = wantsCosmic;
             ThemeManager.SavePlayOptions();
-            UpdateSHLabsQuota();
+            UpdateCosmicKeyStatus();
         }
 
-        private void SHLabsPrivacyIcon_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        private void CosmicPrivacyIcon_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
         {
-            // Close Settings and show the privacy notice on MainWindow
             RequestPrivacyOnClose = true;
             Close();
         }
 
-        private void SHLabsApiKey_Changed(object sender, TextChangedEventArgs e)
+        private void AboutCosmic_Click(object sender, RoutedEventArgs e)
+        {
+            RequestCosmicNoticeOnClose = true;
+            Close();
+        }
+
+        private void CosmicApiKey_Changed(object sender, RoutedEventArgs e)
         {
             if (_initializing) return;
-            ThemeManager.SHLabsCustomApiKey = SHLabsApiKeyBox.Text.Trim();
-            SHLabsDetectionService.CustomApiKey = ThemeManager.SHLabsCustomApiKey;
-            ThemeManager.SavePlayOptions();
-            UpdateSHLabsQuota();
+            CredentialStore.Save(new[]
+            {
+                new KeyValuePair<string, string>(CosmicDetectionService.CredentialKey,
+                    CosmicApiKeyBox.Password.Trim())
+            });
+            UpdateCosmicKeyStatus();
         }
 
-        private void SHLabsApiKeyClear_Click(object sender, RoutedEventArgs e)
+        private void CosmicApiKeyClear_Click(object sender, RoutedEventArgs e) =>
+            CosmicApiKeyBox.Password = "";
+
+        private void SlowScanPrompt_Changed(object sender, RoutedEventArgs e)
         {
-            SHLabsApiKeyBox.Text = "";
-            ThemeManager.SHLabsCustomApiKey = "";
-            SHLabsDetectionService.CustomApiKey = "";
+            if (_initializing) return;
+            ThemeManager.SlowScanPromptEnabled = ChkSlowScanPrompt.IsChecked == true;
             ThemeManager.SavePlayOptions();
-            UpdateSHLabsQuota();
         }
 
-        private void UpdateSHLabsQuota()
+        private void CosmicAskEachScan_Changed(object sender, RoutedEventArgs e)
         {
-            if (ThemeManager.SHLabsAiDetection)
-            {
-                if (SHLabsDetectionService.HasCustomApiKey)
-                {
-                    SHLabsQuotaText.Text = "Using your own API key — no rate limits apply";
-                }
-                else
-                {
-                    var (daily, monthly) = SHLabsDetectionService.GetQuota();
-                    SHLabsQuotaText.Text = $"Remaining today: {daily}  •  This month: {monthly}";
-                }
-            }
-            else
-            {
-                SHLabsQuotaText.Text = "";
-            }
+            if (_initializing) return;
+            ThemeManager.CosmicSkipBatchConfirm = ChkCosmicAskEachScan.IsChecked != true;
+            ThemeManager.SavePlayOptions();
+        }
+
+        // A light format check only: whether the key works is known after the first upload.
+        private void UpdateCosmicKeyStatus()
+        {
+            string key = CosmicApiKeyBox.Password.Trim();
+            CosmicKeyStatusText.Text =
+                !ThemeManager.CosmicAiDetection ? ""
+                : key.Length == 0 ? "Add your API key to start checking files with COSMIC."
+                : !key.StartsWith("csk_", StringComparison.Ordinal) ? "COSMIC API keys start with csk_. Check that the whole key was pasted."
+                : ThemeManager.OfflineModeEnabled ? "Offline Mode is on, so COSMIC is skipped."
+                : "Ready. COSMIC runs during your next scan.";
         }
 
         private void VisualizerFullVolume_Changed(object sender, RoutedEventArgs e)
@@ -1540,6 +1806,13 @@ namespace AudioQualityChecker
         // ═══════════════════════════════════════════
         //  Scan Cache
         // ═══════════════════════════════════════════
+
+        private void SmoothTransitions_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_initializing) return;
+            ThemeManager.SmoothTransitionsEnabled = ChkSmoothTransitions.IsChecked == true;
+            ThemeManager.SavePlayOptions();
+        }
 
         private void ReduceMotion_Changed(object sender, RoutedEventArgs e)
         {
@@ -1676,10 +1949,21 @@ namespace AudioQualityChecker
             ThemeManager.SavePlayOptions();
         }
 
-        private void ClearCache_Click(object sender, RoutedEventArgs e)
+        private async void ClearCache_Click(object sender, RoutedEventArgs e)
         {
-            ScanCacheService.Clear();
-            UpdateCacheStatus();
+            var button = sender as UIElement;
+            if (button != null) button.IsEnabled = false;
+            try
+            {
+                // Clearing compacts the database file, which can take a moment on a large cache.
+                if (!await Task.Run(ScanCacheService.TryClear))
+                {
+                    ErrorDialog.Show("Clear Cache", "The shared scan cache could not be cleared.", this);
+                    return;
+                }
+                UpdateCacheStatus();
+            }
+            finally { if (button != null) button.IsEnabled = true; }
         }
 
         // ═══════════════════════════════════════════
@@ -1724,44 +2008,55 @@ namespace AudioQualityChecker
         }
 
         // ═══════════════════════════════════════════
-        //  Spectrogram export quality
+        //  Spectrogram rendering
         // ═══════════════════════════════════════════
 
         private void SpectOption_Changed(object sender, RoutedEventArgs e)
         {
             if (_initializing) return;
             ThemeManager.SpectrogramHiFiMode = ChkSpectHiFi.IsChecked == true;
-            ThemeManager.SpectrogramMagmaColormap = ChkSpectMagma.IsChecked == true;
             ThemeManager.SavePlayOptions();
+            (Owner as MainWindow)?.ApplySpectrogramLook();
+            SpectrogramViewWindow.RefreshOpenViewers();
         }
 
-        private void UpdateCacheStatus()
+        private void SpectCombo_Changed(object sender, SelectionChangedEventArgs e)
         {
-            if (ThemeManager.ScanCacheEnabled)
+            if (_initializing) return;
+            ThemeManager.SpectrogramColormap = SpectrogramLookOptions.Selected(SpectColormapCombo, ThemeManager.SpectrogramColormap);
+            ThemeManager.SpectrogramWindowFunction = SpectrogramLookOptions.Selected(SpectWindowCombo, ThemeManager.SpectrogramWindowFunction);
+            ThemeManager.SavePlayOptions();
+            (Owner as MainWindow)?.ApplySpectrogramLook();
+            SpectrogramViewWindow.RefreshOpenViewers();
+        }
+
+        private int _cacheStatusVersion;
+
+        /// <summary>
+        /// Loading the cache and measuring it wait on the database, which a save in progress holds
+        /// for seconds on a large library, so both run off the UI thread. Only the latest request
+        /// updates the text.
+        /// </summary>
+        private async void UpdateCacheStatus()
+        {
+            int version = ++_cacheStatusVersion;
+            bool enabled = ThemeManager.ScanCacheEnabled;
+            var (count, sizeBytes) = await Task.Run(() =>
             {
-                ScanCacheService.EnsureLoaded();
-                int count = ScanCacheService.EntryCount;
-                long sizeBytes = ScanCacheService.GetCacheSizeBytes();
-                string sizeStr = sizeBytes < 1024 ? $"{sizeBytes} B"
-                    : sizeBytes < 1024 * 1024 ? $"{sizeBytes / 1024.0:F1} KB"
-                    : $"{sizeBytes / (1024.0 * 1024.0):F1} MB";
-                CacheStatusText.Text = count > 0
-                    ? $"{count:N0} files cached ({sizeStr})"
+                if (enabled) ScanCacheService.EnsureLoaded();
+                return (enabled ? ScanCacheService.EntryCount : 0, ScanCacheService.GetCacheSizeBytes());
+            });
+            if (version != _cacheStatusVersion) return;
+            string sizeStr = sizeBytes < 1024 ? $"{sizeBytes} B"
+                : sizeBytes < 1024 * 1024 ? $"{sizeBytes / 1024.0:F1} KB"
+                : $"{sizeBytes / (1024.0 * 1024.0):F1} MB";
+            if (enabled)
+                CacheStatusText.Text = count > 0 ? $"{count:N0} files cached ({sizeStr})"
+                    // Audio fingerprints from duplicate matching share the file.
+                    : sizeBytes > 0 ? $"No scan results ({sizeStr} of audio fingerprints)"
                     : "Cache is empty";
-            }
             else
-            {
-                long sizeBytes = ScanCacheService.GetCacheSizeBytes();
-                if (sizeBytes > 0)
-                {
-                    string sizeStr = sizeBytes < 1024 * 1024
-                        ? $"{sizeBytes / 1024.0:F1} KB"
-                        : $"{sizeBytes / (1024.0 * 1024.0):F1} MB";
-                    CacheStatusText.Text = sizeStr + " on disk";
-                }
-                else
-                    CacheStatusText.Text = "No cache file";
-            }
+                CacheStatusText.Text = sizeBytes > 0 ? sizeStr + " on disk" : "No cache file";
         }
 
         private void UpdateFavoritesStatus()
@@ -2053,33 +2348,57 @@ namespace AudioQualityChecker
         /// </summary>
         private async void EditCache_Click(object sender, RoutedEventArgs e)
         {
-            if (ScanCacheService.EntryCount == 0 && ScanCacheService.GetCacheSizeBytes() == 0)
-            {
-                ErrorDialog.ShowInfo("Edit Cache",
-                    "Cache file not found. Scan some files first to create it.", this);
-                return;
-            }
-
-            string temp = Path.Combine(Path.GetTempPath(), "AudioAuditor-scan_cache.json");
-            if (!ScanCacheService.ExportPlainJson(temp))
-            {
-                ErrorDialog.Show("Edit Cache", "Could not read the scan cache.", this);
-                return;
-            }
-
+            // One editing session at a time: a second one would import or delete the first's edits.
+            if (_cacheEditOpen) return;
+            _cacheEditOpen = true;
+            var button = sender as UIElement;
+            if (button != null) button.IsEnabled = false;
+            string temp = Path.Combine(Path.GetTempPath(), "AudioAuditor-scan_cache-" + Guid.NewGuid().ToString("N") + ".json");
             try
             {
-                using var proc = Process.Start(new ProcessStartInfo("notepad.exe")
+                // Export and import read and write the whole database: off the UI thread.
+                if (await Task.Run(() => ScanCacheService.EntryCount == 0 && ScanCacheService.GetCacheSizeBytes() == 0))
                 {
-                    ArgumentList = { temp },
-                    UseShellExecute = true
+                    ErrorDialog.ShowInfo("Edit Cache",
+                        "Cache file not found. Scan some files first to create it.", this);
+                    return;
+                }
+                if (!await Task.Run(() => ScanCacheService.ExportPlainJson(temp)))
+                {
+                    ErrorDialog.Show("Edit Cache", "Could not read the scan cache.", this);
+                    return;
+                }
+                byte[] exported = await Task.Run(() => SHA256.HashData(File.ReadAllBytes(temp)));
+
+                if (CacheEditorOverride != null) await CacheEditorOverride(temp);
+                else
+                {
+                    using var proc = Process.Start(new ProcessStartInfo("notepad.exe")
+                    {
+                        ArgumentList = { temp },
+                        UseShellExecute = true
+                    });
+
+                    if (proc == null) return;
+                    await proc.WaitForExitAsync();
+                }
+
+                // Closing the editor without saving changes nothing. Importing anyway would replace
+                // every row, including results another window or the CLI saved in the meantime.
+                if (!File.Exists(temp) || (await Task.Run(() => SHA256.HashData(File.ReadAllBytes(temp)))).AsSpan().SequenceEqual(exported))
+                    return;
+                var (imported, persistenceFailed) = await Task.Run(() =>
+                {
+                    bool ok = ScanCacheService.ImportPlainJson(temp, out bool failed);
+                    return (ok, failed);
                 });
-
-                if (proc == null) return;
-                await proc.WaitForExitAsync();
-
-                if (!ScanCacheService.ImportPlainJson(temp))
+                if (!imported)
                 {
+                    if (persistenceFailed)
+                    {
+                        ErrorDialog.Show("Edit Cache", "The edited cache could not be saved. The existing cache was kept.", this);
+                        return;
+                    }
                     ErrorDialog.Show("Edit Cache",
                         "The edited cache was not valid JSON, so it was discarded and the existing cache kept.",
                         this);
@@ -2092,8 +2411,15 @@ namespace AudioQualityChecker
             finally
             {
                 try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                _cacheEditOpen = false;
+                if (button != null) button.IsEnabled = true;
             }
         }
+
+        private bool _cacheEditOpen;
+
+        /// <summary>Replaces Notepad in tests; returns when editing of the given file is finished.</summary>
+        internal Func<string, Task>? CacheEditorOverride { get; set; }
 
         // ═══════════════════════════════════════════
         //  F9 — Favorites management
@@ -2132,6 +2458,22 @@ namespace AudioQualityChecker
             if (_initializing) return;
             ThemeManager.FrequencyCutoffAllowEnabled = ChkFreqCutoffAllow.IsChecked == true;
             AudioAnalyzer.FrequencyCutoffAllowEnabled = ThemeManager.FrequencyCutoffAllowEnabled;
+            ThemeManager.SavePlayOptions();
+        }
+
+        private void HiResUpsampling_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_initializing) return;
+            ThemeManager.FlagHiResUpsamplingAsFake = ChkFlagHiResUpsampling.IsChecked == true;
+            AudioAnalyzer.FlagHiResUpsamplingAsFake = ThemeManager.FlagHiResUpsamplingAsFake;
+            ThemeManager.SavePlayOptions();
+        }
+
+        private void MdctAlignment_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_initializing) return;
+            ThemeManager.MdctAlignmentCheckEnabled = ChkMdctAlignment.IsChecked == true;
+            AudioAnalyzer.EnableMdctAlignmentCheck = ThemeManager.MdctAlignmentCheckEnabled;
             ThemeManager.SavePlayOptions();
         }
 

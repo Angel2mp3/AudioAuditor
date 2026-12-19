@@ -71,6 +71,8 @@ public sealed class AnalysisTagWriteService
     public static readonly IReadOnlyList<AnalysisFieldDef> Fields = new List<AnalysisFieldDef>
     {
         // ── Core quality ──
+        new("AUDIOAUDITOR_QUALITY_REASON", "Quality explanation", AnalysisFieldCategory.CoreQuality,
+            f => f.QualityEvidence?.Summary),
         new("AUDIOAUDITOR_ACTUAL_BITRATE", "Actual bitrate", AnalysisFieldCategory.CoreQuality,
             f => f.ActualBitrate > 0 ? $"{f.ActualBitrate} kbps" : null),
         new("AUDIOAUDITOR_STATED_BITRATE", "Stated bitrate", AnalysisFieldCategory.CoreQuality,
@@ -87,12 +89,18 @@ public sealed class AnalysisTagWriteService
             f => f.BitsPerSample > 0 ? $"{f.BitsPerSample}-bit" : null),
         new("AUDIOAUDITOR_FREQ_CUTOFF", "Frequency cutoff", AnalysisFieldCategory.CoreQuality,
             f => f.EffectiveFrequency > 0 ? $"{f.EffectiveFrequency} Hz" : null),
+        new("AUDIOAUDITOR_RESOLUTION", "Resolution", AnalysisFieldCategory.CoreQuality,
+            f => f.Resolution is { } r && r.Summary != "-" ? r.Summary : null),
 
         // ── Detections ──
         new("AUDIOAUDITOR_MQA", "MQA", AnalysisFieldCategory.Detections,
             f => f.IsMqa ? f.MqaDisplay : null),
+        new("AUDIOAUDITOR_HDCD", "HDCD", AnalysisFieldCategory.Detections,
+            f => f.IsHdcd ? f.HdcdDisplay : null),
+        new("AUDIOAUDITOR_8D", "8D", AnalysisFieldCategory.Detections,
+            f => f.Is8D ? f.SpatialMotionDisplay : null),
         new("AUDIOAUDITOR_AI", "AI", AnalysisFieldCategory.Detections,
-            f => f.IsAnyAiDetected ? f.AiDisplay : null),
+            f => f.AiAssessment != AiAssessment.NotChecked ? f.AiAssessmentDisplay : null),
         new("AUDIOAUDITOR_FAKE_STEREO", "Fake stereo", AnalysisFieldCategory.Detections,
             f => f.IsFakeStereo ? f.FakeStereoDisplay : null),
         new("AUDIOAUDITOR_CLIPPING", "Clipping", AnalysisFieldCategory.Detections,
@@ -154,10 +162,8 @@ public sealed class AnalysisTagWriteService
 
                 try
                 {
-                    if (options.CreateBackups)
-                        FileRenamer.CreateBackup(file.FilePath);
-
-                    using var tagFile = TagLib.File.Create(file.FilePath);
+                    MetadataWriteTransaction.Edit(file.FilePath, options.CreateBackups, tagFile =>
+                    {
 
                     if (options.WriteCustomTags)
                         foreach (var (def, val) in values)
@@ -170,7 +176,7 @@ public sealed class AnalysisTagWriteService
                         tagFile.Tag.Comment = MergeCommentSummary(tagFile.Tag.Comment, line);
                     }
 
-                    tagFile.Save();
+                    });
                     summary.FilesChanged++;
                 }
                 catch (Exception ex)
@@ -187,14 +193,16 @@ public sealed class AnalysisTagWriteService
     }
 
     /// <summary>
-    /// Order matters for the create-a-tag fallback below: Xiph and Apple come first because only
-    /// Ogg/FLAC and MP4 respectively accept them, so an untagged file lands on its container's
-    /// native tag. Id3v2 is last-but-one because FLAC and WAV will happily create one otherwise.
-    /// The read pass writes to every type present, so the order is irrelevant there.
+    /// Order matters for the create-a-tag fallback below: Matroska, Xiph and Apple come first
+    /// because only MKA/WebM, Ogg/FLAC and MP4 respectively accept them, so an untagged file lands
+    /// on its container's native tag. Id3v2 is last-but-one because FLAC and WAV will happily
+    /// create one otherwise. The read pass writes to every type present, so the order is
+    /// irrelevant there.
     /// </summary>
     private static readonly TagLib.TagTypes[] CustomFieldTagTypes =
     {
-        TagLib.TagTypes.Xiph, TagLib.TagTypes.Apple, TagLib.TagTypes.Id3v2, TagLib.TagTypes.Ape
+        TagLib.TagTypes.Matroska, TagLib.TagTypes.Xiph, TagLib.TagTypes.Apple,
+        TagLib.TagTypes.Id3v2, TagLib.TagTypes.Ape
     };
 
     /// <summary>
@@ -227,6 +235,12 @@ public sealed class AnalysisTagWriteService
             case TagLib.Ogg.XiphComment xiph: xiph.SetField(key, value); return true;
             case TagLib.Ape.Tag ape: ape.SetValue(key, value); return true;
             case TagLib.Mpeg4.AppleTag apple: apple.SetDashBox(AppleMean, key, value); return true;
+
+            // These are per-track measurements, so they go to Matroska's TRACK target level rather
+            // than the album-level tag TagLib's generic accessor hands back — see MatroskaTagFields.
+            case TagLib.Matroska.Tag mka:
+                return MatroskaTagFields.TrySet(mka, TagLib.Matroska.TargetType.TRACK, key, value);
+
             default: return false;
         }
     }

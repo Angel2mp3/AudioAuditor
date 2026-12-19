@@ -49,16 +49,12 @@ namespace AudioQualityChecker
                 var bandPanel = new StackPanel
                 {
                     Orientation = Orientation.Vertical,
-                    Width = 34,
-                    // Wider gaps now that the controls row moved off to the side and freed horizontal
-                    // space — spreads the 10 bands out so there's less empty area in the popup.
-                    Margin = new Thickness(5, 0, 5, 0),
-                    HorizontalAlignment = HorizontalAlignment.Center
+                    HorizontalAlignment = HorizontalAlignment.Center // the grid spaces the bands evenly
                 };
 
                 var valueLabel = new TextBlock
                 {
-                    Text = "0",
+                    Text = FormatGain(ThemeManager.EqualizerGains[i]),
                     FontSize = 9,
                     FontFamily = new FontFamily("Segoe UI"),
                     HorizontalAlignment = HorizontalAlignment.Center,
@@ -112,7 +108,7 @@ namespace AudioQualityChecker
             string trackColor;
             string strokeColor;
 
-            if (NpGetEffectiveColorMatchPalette(out var cmPrimary, out var cmSecondary, out _, out var cmBackground, out _))
+            if (!NpMenuOpen && NpGetEffectiveColorMatchPalette(out var cmPrimary, out var cmSecondary, out _, out var cmBackground, out _))
             {
                 // ColorMatch ON: album-or-neutral colors only — never the theme accent.
                 accentColor = EnsureMinLuminance(cmPrimary, 150).ToString();
@@ -143,7 +139,7 @@ namespace AudioQualityChecker
         <!-- Track background -->
         <Border Width='4' CornerRadius='2' Background='{trackColor}'
                 HorizontalAlignment='Center'/>
-        <Track x:Name='PART_Track' IsDirectionReversed='true' Orientation='Vertical'>
+        <Track x:Name='PART_Track' Orientation='Vertical'>
             <Track.DecreaseRepeatButton>
                 <RepeatButton IsTabStop='False' Focusable='False'>
                     <RepeatButton.Template>
@@ -182,12 +178,14 @@ namespace AudioQualityChecker
             return _eqSliderTemplateCache;
         }
 
+        private static string FormatGain(float gain) => gain > 0 ? $"+{(int)gain}" : $"{(int)gain}";
+
         private void EqSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
             if (sender is not Slider slider || slider.Tag is not int idx) return;
 
             float gain = (float)slider.Value;
-            _eqValueLabels[idx].Text = gain >= 0 ? $"+{(int)gain}" : $"{(int)gain}";
+            _eqValueLabels[idx].Text = FormatGain(gain);
 
             ThemeManager.EqualizerGains[idx] = gain;
 
@@ -205,17 +203,14 @@ namespace AudioQualityChecker
 
         private void NpEq_Click(object sender, RoutedEventArgs e)
         {
-            if (NpEqPopup?.IsOpen == true)
-                NpEqPopup.IsOpen = false;
-            else
-                SetEqualizerPanelVisible(true);
+            NpToggleQuickPopup("eq", NpEqPopup, () => NpPrepareEqualizer(null));
         }
 
         private void SetEqualizerPanelVisible(bool visible)
         {
             if (_npVisible && visible)
             {
-                ShowNowPlayingEqualizerPanel();
+                NpEq_Click(this, new RoutedEventArgs());
                 return;
             }
 
@@ -233,20 +228,26 @@ namespace AudioQualityChecker
             }
         }
 
-        private void ShowNowPlayingEqualizerPanel()
+        /// <summary>Moves the equalizer into the Player controls menu, or into its own popup when <paramref name="menu"/> is null.</summary>
+        private void NpPrepareEqualizer(Border? menu)
         {
             _eqSliderTemplateCache = null;
             InitializeEqualizerSliders();
 
-            if (NpEqPopup.Child != EqPanel)
+            ReturnEqualizerPanelHome(collapse: false);
+            if (EqPanel.Parent is Panel currentParent)
             {
-                if (EqPanel.Parent is Panel currentParent)
-                {
-                    _eqPanelHome ??= currentParent;
-                    _eqPanelHomeIndex = currentParent.Children.IndexOf(EqPanel);
-                    currentParent.Children.Remove(EqPanel);
-                }
+                _eqPanelHome ??= currentParent;
+                _eqPanelHomeIndex = currentParent.Children.IndexOf(EqPanel);
+                currentParent.Children.Remove(EqPanel);
+            }
 
+            // The menu gives the bands whatever width it has; elsewhere they keep their usual spacing.
+            EqSlidersPanel.Width = menu != null ? double.NaN : 440;
+            if (menu != null)
+                menu.Child = EqPanel;
+            else
+            {
                 NpEqPopup.Child = EqPanel;
                 NpEqPopup.CustomPopupPlacementCallback = (popupSize, targetSize, offset) =>
                 {
@@ -258,12 +259,11 @@ namespace AudioQualityChecker
 
             EqPanel.Visibility = Visibility.Visible;
             ApplyEqualizerPanelTheme();
-            NpEqPopup.IsOpen = true;
         }
 
         private void ApplyEqualizerPanelTheme()
         {
-            if (_npVisible && _npColorMatchEnabled && (_npAlbumPrimary != default || NpHasColorPickerOverridesForCurrentTrack()))
+            if (_npVisible && !NpMenuOpen && _npColorMatchEnabled && (_npAlbumPrimary != default || NpHasColorPickerOverridesForCurrentTrack()))
             {
                 var panel = System.Windows.Media.Color.FromArgb(238,
                     (byte)Math.Max(14, _npAlbumBackground.R / 3),
@@ -300,13 +300,17 @@ namespace AudioQualityChecker
 
         private void NpEqPopup_Closed(object? sender, EventArgs e)
         {
-            ReturnEqualizerPanelHome(collapse: true);
+            // Opening the menu also closes the popup, after the equalizer has moved into the menu.
+            if (!NpMenuOpen) ReturnEqualizerPanelHome(collapse: true);
         }
 
         private void ReturnEqualizerPanelHome(bool collapse)
         {
             if (NpEqPopup?.Child == EqPanel)
                 NpEqPopup.Child = null;
+            if (NpEqHost?.Child == EqPanel)
+                NpEqHost.Child = null;
+            EqSlidersPanel.Width = 440;
 
             if (_eqPanelHome != null && EqPanel.Parent == null)
             {

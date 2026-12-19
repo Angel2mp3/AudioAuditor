@@ -8,23 +8,26 @@ using TagLib;
 namespace AudioQualityChecker.Services
 {
     /// <summary>
-    /// Detects verifiable AI watermarks and metadata signatures embedded by
+    /// Scans self-declared AI metadata and raw container markers emitted by
     /// AI music generation services (Suno, Udio, AIVA, Boomy, etc.).
     ///
-    /// Detection methods (verifiable evidence ONLY):
+    /// Detection methods (declared marker evidence; not cryptographic validation):
     ///   1. Metadata tag scanning — known AI service markers in ID3v2, Vorbis, APE, MP4 tags
     ///   2. Raw byte pattern scanning — AI service identifiers embedded in file headers/trailers
-    ///   3. C2PA / Content Credentials — provenance manifest markers
+    ///   3. C2PA / Content Credentials — raw marker hints only
     ///   4. Known custom chunks/atoms — service-specific embedded data
     ///
-    /// This detector does NOT use heuristic or statistical methods (spectral analysis,
-    /// fingerprinting, etc.). It only flags files with concrete, verifiable evidence.
+    /// This detector does NOT validate C2PA signatures or decode waveform watermarks. It also does not use heuristic or statistical methods (spectral analysis,
+    /// fingerprinting, etc.). Its results are self-declared evidence and must be presented separately from verified provenance.
     /// </summary>
     public static class AiWatermarkDetector
     {
         // ══════════════════════════════════════════════════════════════
         //  Known AI service metadata markers
         // ══════════════════════════════════════════════════════════════
+
+        /// <summary>Marker strings this scanner recognizes. Surfaced by the capability report.</summary>
+        public static int KnownMarkerCount => AiMetaMarkers.Length + RawTextPatterns.Length;
 
         private static readonly string[] AiMetaMarkers =
         {
@@ -134,7 +137,7 @@ namespace AudioQualityChecker.Services
         }
 
         /// <summary>
-        /// Scans an audio file for verifiable AI watermarks and metadata signatures.
+        /// Scans an audio file for self-declared AI metadata and raw marker strings.
         /// Returns detection result with found evidence.
         /// </summary>
         public static AiDetectionResult Detect(string filePath, TagLib.File? sharedTagFile = null)
@@ -190,7 +193,7 @@ namespace AudioQualityChecker.Services
 
         /// <summary>
         /// Scores the found markers by strength, not by count. A strong marker (a named generator,
-        /// an AudioSeal/SynthID watermark, a C2PA manifest) is verifiable evidence and alone clears
+        /// an AudioSeal/SynthID string, or a C2PA marker) is a strong declaration and alone clears
         /// the "Yes" verdict threshold at 0.75; weak generic phrases contribute 0.2 each, so a
         /// single one can never reach the 0.5 reporting threshold on its own.
         /// </summary>
@@ -349,6 +352,25 @@ namespace AudioQualityChecker.Services
                 }
             }
 
+            // ── Matroska SimpleTags (MKA, WebM) ──
+            // Enumerate rather than probe by name: Matroska has no fixed key set, the interesting
+            // strings sit at whichever target level the tagger chose, and generators nest their
+            // own keys underneath. Everything text lands in allTagText, so the marker sweep below
+            // reaches an .mka the same way it reaches a FLAC.
+            foreach (var (key, val) in MatroskaTagFields.Enumerate(tagFile))
+            {
+                foreach (var fieldName in AiTagFieldNames)
+                {
+                    if (key.Contains(fieldName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        found.Add($"Tag:{key}={val}");
+                        break;
+                    }
+                }
+
+                AppendIfNotEmpty(allTagText, key, val);
+            }
+
             // ── Collect encoder info ──
             string[] encoderFields = { "ENCODER", "TOOL", "SOFTWARE", "ENCODED_BY", "ENCODING", "TSSE" };
             if (tagFile.GetTag(TagTypes.Xiph) is TagLib.Ogg.XiphComment xiphEnc)
@@ -372,6 +394,11 @@ namespace AudioQualityChecker.Services
                         if (!string.IsNullOrWhiteSpace(val)) encoderInfo.Add(val);
                     }
                 }
+            }
+            foreach (var ef in encoderFields)
+            {
+                string? val = MatroskaTagFields.Get(tagFile, ef);
+                if (!string.IsNullOrWhiteSpace(val)) encoderInfo.Add(val!);
             }
 
             // ── Search collected text for AI markers ──
@@ -532,9 +559,9 @@ namespace AudioQualityChecker.Services
             if (lower.Contains("cassetteai") || lower.Contains("cassette.ai")) return "CassetteAI";
             if (lower.Contains("sonauto")) return "Sonauto";
             if (lower.Contains("lyria")) return "Google Lyria";
-            if (lower.Contains("audioseal") || lower.Contains("audio_seal")) return "AudioSeal Watermark";
-            if (lower.Contains("synthid") || lower.Contains("synth_id")) return "SynthID Watermark";
-            if (lower.Contains("wavmark") || lower.Contains("wav_mark")) return "WavMark Watermark";
+            if (lower.Contains("audioseal") || lower.Contains("audio_seal")) return "AudioSeal marker";
+            if (lower.Contains("synthid") || lower.Contains("synth_id")) return "SynthID marker";
+            if (lower.Contains("wavmark") || lower.Contains("wav_mark")) return "WavMark marker";
             if (lower.Contains("contentcredential") || lower.Contains("content credential")) return "Content Credentials";
             if (lower.Contains("contentauthenticity") || lower.Contains("content authenticity")) return "Content Authenticity";
             if (lower.Contains("ai-generated") || lower.Contains("ai_generated")) return "AI Generated";

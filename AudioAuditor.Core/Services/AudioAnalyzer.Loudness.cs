@@ -7,32 +7,33 @@ namespace AudioQualityChecker.Services
         //  True Peak Measurement (4x oversampled inter-sample peaks)
         // ═══════════════════════════════════════════════════════
 
+        internal const int TruePeakFactor = 4;
+        internal const int TruePeakTaps = 33;
+        internal const int TruePeakWarmupFrames = TruePeakTaps - 1;
+        private const double TruePeakKaiserBeta = 8.0;
         private static readonly Lazy<double[][]> _oversamplingPhases = new(ComputeOversamplingPhases);
         internal static double[][] GetOversamplingPhases() => _oversamplingPhases.Value;
 
         private static double[][] ComputeOversamplingPhases()
         {
-            // Precomputed 4x oversampling lowpass filter (12-tap sinc * Kaiser window)
-            // Phase 0 = original sample (identity), phases 1-3 = interpolated positions
-            const int taps = 12;
-            var phases = new double[4][];
-            for (int p = 0; p < 4; p++)
+            // Odd-length 4x sinc/Kaiser filter. Phase 0 is a delayed identity, so original
+            // samples and phases 1-3 cover a uniform 4x time grid without duplicating phase 2.
+            var phases = new double[TruePeakFactor][];
+            for (int p = 0; p < TruePeakFactor; p++)
             {
-                phases[p] = new double[taps];
+                phases[p] = new double[TruePeakTaps];
                 double sum = 0;
-                for (int k = 0; k < taps; k++)
+                for (int k = 0; k < TruePeakTaps; k++)
                 {
-                    double n = k - (taps - 1) / 2.0 + p / 4.0;
+                    double n = k - (TruePeakTaps - 1) / 2.0 + p / (double)TruePeakFactor;
                     double sinc = Math.Abs(n) < 1e-10 ? 1.0 : Math.Sin(Math.PI * n) / (Math.PI * n);
-                    // Kaiser window (beta=6)
-                    double x = 2.0 * k / (taps - 1) - 1.0;
-                    double kaiser = BesselI0(6.0 * Math.Sqrt(Math.Max(0, 1.0 - x * x))) / BesselI0(6.0);
+                    double x = 2.0 * k / (TruePeakTaps - 1) - 1.0;
+                    double kaiser = BesselI0(TruePeakKaiserBeta * Math.Sqrt(Math.Max(0, 1.0 - x * x))) / BesselI0(TruePeakKaiserBeta);
                     phases[p][k] = sinc * kaiser;
                     sum += phases[p][k];
                 }
-                // Normalize so filter has unity gain
                 if (Math.Abs(sum) > 1e-10)
-                    for (int k = 0; k < taps; k++)
+                    for (int k = 0; k < TruePeakTaps; k++)
                         phases[p][k] /= sum;
             }
             return phases;
@@ -54,17 +55,17 @@ namespace AudioQualityChecker.Services
         //  Integrated LUFS (ITU-R BS.1770 / EBU R128 simplified)
         // ═══════════════════════════════════════════════════════
 
-        private struct BiquadCoefficients
+        internal struct BiquadCoefficients
         {
             public double b0, b1, b2, a1, a2;
         }
 
-        private struct BiquadState
+        internal struct BiquadState
         {
             public double z1, z2;
         }
 
-        private static double ApplyBiquad(ref BiquadState state, BiquadCoefficients c, double input)
+        internal static double ApplyBiquad(ref BiquadState state, BiquadCoefficients c, double input)
         {
             double output = c.b0 * input + state.z1;
             state.z1 = c.b1 * input - c.a1 * output + state.z2;
@@ -72,7 +73,7 @@ namespace AudioQualityChecker.Services
             return output;
         }
 
-        private static void GetKWeightingCoefficients(int sampleRate,
+        internal static void GetKWeightingCoefficients(int sampleRate,
             out BiquadCoefficients preFilter, out BiquadCoefficients rlbFilter)
         {
             // ITU-R BS.1770-4 K-weighting filter coefficients

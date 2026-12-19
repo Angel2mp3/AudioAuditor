@@ -35,6 +35,7 @@ namespace AudioQualityChecker.Services
 
         private const int NumBars = 32;
         private const int FftSize = 256;
+        private readonly VisualizerSpectrumTables _tables = new(FftSize, clampHighToLow: false);
 
         public bool IsActive { get; set; }
         public int Style { get; set; } // 0=Bars, 1=Mirror, 2=Scope, 3=Off, 4=Circles
@@ -83,6 +84,7 @@ namespace AudioQualityChecker.Services
             }
 
             _clearedInactive = false;
+            if (_player.IsPaused && _canvas.Children.Count > 0) return;
 
             double w = _canvas.ActualWidth;
             double h = _canvas.ActualHeight;
@@ -104,15 +106,19 @@ namespace AudioQualityChecker.Services
             if (rms < 0.0001f && wasSilent)
                 return;
 
+            if (Style == 2)
+            {
+                RenderScope(w, h, samples);
+                return;
+            }
+
             // Fill FFT buffers with Hann window
             Array.Clear(_fftReal);
             Array.Clear(_fftImag);
             int offset = Math.Max(0, sampleCount - FftSize);
+            var window = _tables.Window;
             for (int i = 0; i < FftSize && (offset + i) < sampleCount; i++)
-            {
-                double win = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * i / (FftSize - 1)));
-                _fftReal[i] = samples[offset + i] * win;
-            }
+                _fftReal[i] = samples[offset + i] * window[i];
 
             // Compensate for volume when VisualizerFullVolume is enabled, so the bars stay lively
             // at any playback volume (mirrors Spectrogram.cs and the main visualizer).
@@ -126,16 +132,12 @@ namespace AudioQualityChecker.Services
             FFT(_fftReal, _fftImag);
 
             int specLen = FftSize / 2;
-            double logMin = Math.Log10(20);
             int sr = _player.VisualizerSampleRate > 0 ? _player.VisualizerSampleRate : 44100;
-            double logMax = Math.Log10(sr / 2.0);
+            var bands = _tables.Bands(sr, NumBars);
 
             for (int b = 0; b < NumBars; b++)
             {
-                double freqLow = Math.Pow(10, logMin + (logMax - logMin) * b / NumBars);
-                double freqHigh = Math.Pow(10, logMin + (logMax - logMin) * (b + 1) / NumBars);
-                int binLow = Math.Clamp((int)(freqLow / (sr / 2.0) * specLen), 0, specLen - 1);
-                int binHigh = Math.Clamp((int)(freqHigh / (sr / 2.0) * specLen), 0, specLen - 1);
+                var (binLow, binHigh) = bands[b];
 
                 double sum = 0;
                 int cnt = 0;
@@ -168,7 +170,6 @@ namespace AudioQualityChecker.Services
             {
                 case 0: RenderBars(w, h, NumBars, gradient); break;
                 case 1: RenderMirror(w, h, NumBars, gradient); break;
-                case 2: RenderScope(w, h, samples); break;
                 case 4: RenderCircles(w, h, NumBars, gradient); break;
             }
         }
@@ -256,7 +257,6 @@ namespace AudioQualityChecker.Services
                         Fill = _mirrorBrushes[b],
                         RadiusX = 1.5,
                         RadiusY = 1.5,
-                        Opacity = 0.5,
                         IsHitTestVisible = false
                     };
                     Canvas.SetLeft(_mirrorBars[b], b * (barWidth + gap) + gap / 2);
@@ -284,7 +284,8 @@ namespace AudioQualityChecker.Services
 
                 var color = GetBarColor(b, numBars, _smoothed[b], gradient, rainbow, time);
                 _barBrushes![b].Color = color;
-                _mirrorBrushes![b].Color = color;
+                // Dimmed in the brush's alpha: element Opacity costs each bar its own layer.
+                _mirrorBrushes![b].Color = Color.FromArgb((byte)(color.A * 0.5), color.R, color.G, color.B);
             }
         }
 

@@ -33,12 +33,22 @@ namespace AudioQualityChecker
         private void ToggleNowPlaying(bool show)
         {
             _npVisible = show;
-            NowPlayingPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            MainContent.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+            void Swap()
+            {
+                NowPlayingPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                MainContent.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+            }
+            if (show)
+            {
+                Swap();
+                UiMotion.FadeIn(NowPlayingPanel, fromScale: 0.985, ms: 200);
+            }
+            else UiMotion.Crossfade(this, Swap, ms: 200); // Now Playing dissolves into the library
             Debug.WriteLine($"Now Playing visible={show}; discordEnabled={_discord.IsEnabled}; scrobbleTrackActive={_scrobbler.HasCurrentTrack}");
 
             if (show)
             {
+                EnsurePlaybarAnimRendering(false);
                 _miniPlayerWindow?.SetExternalVisualizerSuspended(true);
                 NpLoadPreferences();
                 NpEnsureUpdateTimer();
@@ -76,9 +86,8 @@ namespace AudioQualityChecker
             }
             else
             {
+                NpCloseControls();
                 _miniPlayerWindow?.SetExternalVisualizerSuspended(false);
-                if (NpEqPopup?.IsOpen == true)
-                    NpEqPopup.IsOpen = false;
                 ReturnEqualizerPanelHome(collapse: true);
                 NpSuspendVisibleWork(markPendingRefresh: false);
 
@@ -107,6 +116,11 @@ namespace AudioQualityChecker
                     ApplyThemeTitleBar();
                 }
                 RefreshVisualizerOwnershipAfterMiniChange();
+                FlushDeferredSpectrogram();
+
+                // The main playbar isn't drawn while Now Playing covers it, and a paused track has
+                // no timer to redraw it, so bring it up to date once its canvas has been laid out again.
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, RenderPlaybarAnim);
             }
         }
 
@@ -120,7 +134,7 @@ namespace AudioQualityChecker
             MiniPlayerVisualizerEnabled: _miniPlayerWindow?.IsMiniVisualizerActive == true,
             MiniPlayerExternallySuspended: _miniPlayerWindow?.IsExternalVisualizerSuspended == true,
             MainVisualizerEnabled: _visualizerMode,
-            PlaybackActive: _player.IsPlaying);
+            PlaybackActive: _player.IsPlaying || _player.IsPaused);
 
         private bool IsNowPlayingUiActive() =>
             NowPlayingWorkCoordinator.CanRunNowPlayingWork(CaptureNowPlayingWorkState());
@@ -144,7 +158,8 @@ namespace AudioQualityChecker
             // of rebuilding — the rebuild was the visible "restart on reopen/minimize".
             NpFreezeParticleMotion();
             NpStopGlowPulse();
-            NpStopVisualizer();
+            if (_npVisible) SuspendVisualizer();
+            else NpStopVisualizer();
             NpEnsurePlaybarCycleRendering(false); // stop the 60fps CompositionTarget.Rendering hook while hidden
             NpWaveformCanvas?.Children.Clear();
             if (!IsVisible || WindowState == WindowState.Minimized)
@@ -213,7 +228,7 @@ namespace AudioQualityChecker
                     NpStartVisualizer();
                 if (ThemeManager.NpPlaybarAnimationStyle == PlaybarAnimationStyle.Wave && _player.CurrentFile != null)
                 {
-                    if (_waveformBaseData.Length == 0)
+                    if (_waveformBaseData is not { Length: > 0 })
                         GenerateWaveformData();
                     StartWaveformAnimation();
                 }
@@ -286,9 +301,7 @@ namespace AudioQualityChecker
             NpSeekSlider.ValueChanged += NpSeekSlider_ValueChanged;
             NpRenderPlaybarStyle();
 
-            var displayTitle = file.Title
-                ?? (file.FileName != null ? System.IO.Path.GetFileNameWithoutExtension(file.FileName) : null)
-                ?? "Unknown";
+            var displayTitle = file.DisplayTitle;
             NpSongTitle.Text = displayTitle;
             NpBigTitle.Text = displayTitle;
             NpSongArtist.Text = file.Artist ?? "";
@@ -296,6 +309,7 @@ namespace AudioQualityChecker
             // Reset lyrics when switching tracks — clear immediately to prevent stale state
             bool isSameTrack = string.Equals(_npLastTrackPath, file.FilePath, StringComparison.OrdinalIgnoreCase);
             _npLastTrackPath = file.FilePath;
+            if (NpMenuOpen) NpPrepareSearch();
 
             if (!isSameTrack)
             {
@@ -360,6 +374,7 @@ namespace AudioQualityChecker
 
         private async Task NpLoadCoverAsync(string filePath)
         {
+            if (await TryUpdateNowPlayingCoverAsync(filePath)) return;
             int gen = _npColorGeneration;
             string pathHash = HashPath(filePath);
             try
@@ -427,7 +442,7 @@ namespace AudioQualityChecker
 
         private static byte[]? NpReadCoverImageData(string filePath)
         {
-            using var tagFile = TagLib.File.Create(filePath);
+            using var tagFile = TagLib.File.Create(CueVirtualTracks.RealPath(filePath));
             if (tagFile.Tag.Pictures.Length == 0)
                 return null;
 
@@ -483,7 +498,7 @@ namespace AudioQualityChecker
             NpApplyNowPlayingBackdrop(bitmap, cacheKey);
             NpCoverImage.ClearValue(FrameworkElement.WidthProperty);
             NpCoverImage.ClearValue(FrameworkElement.HeightProperty);
-            NpApplyFullscreenScaling(WindowState == WindowState.Maximized);
+            NpApplyLayoutSizes();
             NpApplyCoverShape();
         }
 
@@ -655,6 +670,7 @@ namespace AudioQualityChecker
         {
             NpCoverClip.Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height);
             NpApplyCoverShape();
+            NpQueueGlowMaskRebuild(e.NewSize);
         }
 
         /// <summary>
@@ -667,11 +683,11 @@ namespace AudioQualityChecker
             if (!ThemeManager.PreloadNextTrackEnabled) return;
             // A click burst is still in flight: this prediction is about to be invalidated, and its
             // decoder open + TagLib cover read + palette extraction would compete for the same disk
-            // and CPU as the load the user is waiting on. WarmPendingDecoder is already warming the
-            // real target; the burst's final PlayFile re-arms this prediction.
+            // and CPU as the load the user is waiting on. The burst's final PlayFile re-arms this prediction.
             if (_pendingPlayRequest != null) return;
 
             _npPreloadCts?.Cancel();
+            _npPreloadCts?.Dispose();
             _npPreloadCts = new CancellationTokenSource();
             var ct = _npPreloadCts.Token;
 
@@ -710,6 +726,7 @@ namespace AudioQualityChecker
             {
                 try
                 {
+                    if (await TryPreloadTrackArtworkAsync(path, ct)) return;
                     byte[]? imageData = cachedBytes
                         ?? await Task.Run(() => NpReadCoverImageData(path), ct);
                     if (imageData == null || ct.IsCancellationRequested) return;
@@ -792,6 +809,7 @@ namespace AudioQualityChecker
 
         private void ApplyNpExtractedColors(AlbumColorExtractor.DominantColors colors)
         {
+            int colorGeneration = _npColorGeneration;
             colors = AlbumColorExtractor.SanitizeDominantColors(colors);
             var primaryColor = System.Windows.Media.Color.FromRgb(
                 colors.Primary.R, colors.Primary.G, colors.Primary.B);
@@ -835,6 +853,7 @@ namespace AudioQualityChecker
             // screen wins shared resources — when on main, main runs last; when on NP, NP runs last.
             Dispatcher.BeginInvoke(new Action(() =>
             {
+                if (_mainWindowClosed || colorGeneration != _npColorGeneration) return;
                 if (_npVisible)
                 {
                     if (ThemeManager.MainColorMatchEnabled && _mainAlbumPrimary != default)
@@ -920,7 +939,9 @@ namespace AudioQualityChecker
                                  || Math.Abs((position - _npLastPlaybarRenderPosition).TotalMilliseconds) >= 180;
             bool intervalElapsed = (now - _npLastPlaybarRenderUtc).TotalMilliseconds >= minIntervalMs;
 
-            if (!positionMoved && !intervalElapsed)
+            // Paused and not moved: the bar on screen is already correct. The interval path used to
+            // rebuild it 4-8 times a second for as long as playback stayed paused.
+            if (!positionMoved && (!intervalElapsed || _player?.IsPlaying != true))
                 return false;
 
             _npLastPlaybarRenderPosition = position;
@@ -940,21 +961,29 @@ namespace AudioQualityChecker
             var pos = _player.CurrentPosition;
             var total = _player.TotalDuration;
 
-            NpTimeElapsed.Text = NpFormatTime(pos);
-            NpTimeTotal.Text = NpFormatTime(total);
+            if (_npDisplayedPositionSecond != (long)pos.TotalSeconds)
+            {
+                _npDisplayedPositionSecond = (long)pos.TotalSeconds;
+                NpTimeElapsed.Text = NpFormatTime(pos);
+            }
+            if (_npDisplayedDuration != total)
+            {
+                _npDisplayedDuration = total;
+                NpTimeTotal.Text = NpFormatTime(total);
+            }
 
             // Don't update slider while user is dragging, and respect seek cooldown
             if (total.TotalSeconds > 0 && !_npIsSeeking &&
                 (DateTime.UtcNow - _lastSeekTime).TotalMilliseconds > 500)
             {
-                NpSeekSlider.Maximum = total.TotalSeconds;
+                if (NpSeekSlider.Maximum != total.TotalSeconds) NpSeekSlider.Maximum = total.TotalSeconds;
                 NpSeekSlider.ValueChanged -= NpSeekSlider_ValueChanged;
                 NpSeekSlider.Value = pos.TotalSeconds;
                 NpSeekSlider.ValueChanged += NpSeekSlider_ValueChanged;
             }
             else if (total.TotalSeconds > 0)
             {
-                NpSeekSlider.Maximum = total.TotalSeconds;
+                if (NpSeekSlider.Maximum != total.TotalSeconds) NpSeekSlider.Maximum = total.TotalSeconds;
             }
 
             NpUpdatePlayState();
@@ -1013,6 +1042,9 @@ namespace AudioQualityChecker
         }
 
         private SolidColorBrush? _npControlTintBrush;
+        private long _npDisplayedPositionSecond = -1;
+        private TimeSpan _npDisplayedDuration = TimeSpan.MinValue;
+        private bool? _npDisplayedPlaying;
         private System.Windows.Media.Color _npControlTintColor;
 
         private void NpUpdatePlayState()
@@ -1022,8 +1054,12 @@ namespace AudioQualityChecker
             // "paused" before the next track starts. The visualizer block below still keys off the
             // real playing state.
             bool iconPlaying = playing || _pendingPlaybackVisual;
-            NpPlayPath.Visibility = iconPlaying ? Visibility.Collapsed : Visibility.Visible;
-            NpPausePath.Visibility = iconPlaying ? Visibility.Visible : Visibility.Collapsed;
+            if (_npDisplayedPlaying != iconPlaying)
+            {
+                _npDisplayedPlaying = iconPlaying;
+                NpPlayPath.Visibility = iconPlaying ? Visibility.Collapsed : Visibility.Visible;
+                NpPausePath.Visibility = iconPlaying ? Visibility.Visible : Visibility.Collapsed;
+            }
 
             // Ensure play/pause buttons have correct color (respects color match). Cache the
             // brush so the 50ms tick doesn't allocate a new one every time — only rebuild when
@@ -1074,13 +1110,11 @@ namespace AudioQualityChecker
             {
                 _npLyricRendering = true;
                 CompositionTarget.Rendering += NpLyricRendering_Tick;
-                NpApplyLyricFxThrottle(true);
             }
             else if (!enable && _npLyricRendering)
             {
                 _npLyricRendering = false;
                 CompositionTarget.Rendering -= NpLyricRendering_Tick;
-                NpApplyLyricFxThrottle(false);
             }
         }
 
@@ -1101,15 +1135,6 @@ namespace AudioQualityChecker
             NpUpdateLyricHighlight(lyricPos);
         }
 
-        // While the per-frame lyric loop is live, halve the decorative Color Drift gradient timer's
-        // UI-thread wakeups (50→100ms). The drift is a very slow rotation, so the change is
-        // imperceptible, but it frees UI-thread time for the lyric highlight under load.
-        private void NpApplyLyricFxThrottle(bool throttle)
-        {
-            if (_npBgAnimTimer == null) return;
-            _npBgAnimTimer.Interval = TimeSpan.FromMilliseconds(throttle ? 100 : 50);
-        }
-
         private void NpEnsurePlaybarCycleRendering(bool enable)
         {
             if (enable && !_npPlaybarCycleRendering)
@@ -1124,9 +1149,18 @@ namespace AudioQualityChecker
             }
         }
 
+        private TimeSpan _npLastPlaybarCycleRenderTime;
+
         private void NpPlaybarCycleRendering_Tick(object? sender, EventArgs e)
         {
             if (!_npVisible || !IsNowPlayingUiActive() || !AnimationPolicy.IsMotionAllowed(AnimationArea.Playbar)) return;
+            // 30 fps is plenty for a colour cycle; the monitor's rate (up to 144+) rebuilt the
+            // canvas far more often than the eye can see.
+            if (e is RenderingEventArgs re)
+            {
+                if ((re.RenderingTime - _npLastPlaybarCycleRenderTime).TotalMilliseconds < 33) return;
+                _npLastPlaybarCycleRenderTime = re.RenderingTime;
+            }
             // Render if ColorMatch is cycling colors or the style animates. Wave is driven by the
             // waveform animation instead, so skip it here.
             var style = ThemeManager.NpPlaybarAnimationStyle;
@@ -1146,7 +1180,10 @@ namespace AudioQualityChecker
             // throttled 50ms update timer, which makes animated styles look choppy.
             bool playbarMotion = AnimationPolicy.IsMotionAllowed(AnimationArea.Playbar);
             bool animated = IsAnimatedPlaybarStyle(style) || (_npColorMatchEnabled && playbarMotion);
-            NpEnsurePlaybarCycleRendering(_npVisible && animated && playbarMotion);
+            // Wave is drawn by the waveform animation (the cycle tick returns at once for it), and a
+            // paused track holds its last frame. Neither needs a per-frame hook.
+            NpEnsurePlaybarCycleRendering(_npVisible && animated && playbarMotion
+                && style != PlaybarAnimationStyle.Wave && _player?.IsPlaying == true);
 
             // Wave style uses the full waveform background animation, not the small playbar canvas
             if (style == PlaybarAnimationStyle.Wave)
@@ -1225,6 +1262,9 @@ namespace AudioQualityChecker
         private void NpSaveLyricsToLrc(string audioFilePath)
         {
             if (!_npCurrentLyrics.HasLyrics) return;
+            // Every track of a sheet would otherwise overwrite the same album.lrc.
+            if (CueVirtualTracks.TryGetRange(audioFilePath, out _, out _, out _))
+                throw new InvalidOperationException("Lyrics can't be saved for a track of a cue sheet.");
             string lrcPath = System.IO.Path.Combine(
                 System.IO.Path.GetDirectoryName(audioFilePath)!,
                 System.IO.Path.GetFileNameWithoutExtension(audioFilePath) + ".lrc");
@@ -1257,11 +1297,7 @@ namespace AudioQualityChecker
             File.WriteAllLines(lrcPath, lines);
         }
 
-        private void NpSaveLyrics_Click(object sender, RoutedEventArgs e)
-        {
-            if (NpSaveLyricsBtn?.ContextMenu != null)
-                NpSaveLyricsBtn.ContextMenu.IsOpen = true;
-        }
+        private void NpSaveLyrics_Click(object sender, RoutedEventArgs e) => NpRevealControl("savelyrics");
 
         private void NpSaveLyricsMenu_Opened(object sender, RoutedEventArgs e)
         {
@@ -1378,6 +1414,8 @@ namespace AudioQualityChecker
             if (NpSaveLyricsBtn == null || NpSaveLyricsIcon == null) return;
             bool hasLyrics = _player?.CurrentFile != null && _npCurrentLyrics.HasLyrics;
             NpSaveLyricsBtn.IsEnabled = hasLyrics;
+            NpMenuSaveNow.IsEnabled = hasLyrics;
+            NpMenuSaveAll.IsEnabled = _player?.CurrentFile != null;
             if (!hasLyrics)
             {
                 NpSaveLyricsIcon.Stroke = (Brush)FindResource("TextMuted");
@@ -1395,8 +1433,7 @@ namespace AudioQualityChecker
 
         private void NpPlayPause_Click(object sender, RoutedEventArgs e)
         {
-            if (_player == null) return;
-            if (_player.IsPlaying) _player.Pause(); else _player.Resume();
+            TogglePlayback();
             NpUpdatePlayState();
         }
 
@@ -1429,11 +1466,16 @@ namespace AudioQualityChecker
         }
 
         private void NpLyricSource_Click(object sender, RoutedEventArgs e)
+            => NpSetLyricProvider((_npProviderIndex + 1) % NpLyricProviders.Length);
+
+        private void NpSetLyricProvider(int index)
         {
+            if (index < 0 || index >= NpLyricProviders.Length || index == _npProviderIndex) return;
             NpCancelLyricsWork(invalidateVersion: true);
-            _npProviderIndex = (_npProviderIndex + 1) % NpLyricProviders.Length;
+            _npProviderIndex = index;
             _npLyricProvider = NpLyricProviders[_npProviderIndex].Provider;
             NpProviderBtn.ToolTip = $"Provider: {NpLyricProviders[_npProviderIndex].Name}";
+            NpSavePreferences();
 
             if (_player.CurrentFile != null)
             {
@@ -1475,20 +1517,21 @@ namespace AudioQualityChecker
             NpUpdateVolumeIcon();
         }
 
+        private static readonly Geometry NpVolumeMuted = ParseFrozen("M 2,5 L 5,5 L 9,2 L 9,14 L 5,11 L 2,11 Z M 12,5 L 16,11 M 16,5 L 12,11");
+        private static readonly Geometry NpVolumeLow = ParseFrozen("M 2,5 L 5,5 L 9,2 L 9,14 L 5,11 L 2,11 Z");
+        private static readonly Geometry NpVolumeMedium = ParseFrozen("M 2,5 L 5,5 L 9,2 L 9,14 L 5,11 L 2,11 Z M 11,5 Q 13,8 11,11");
+        private static readonly Geometry NpVolumeHigh = ParseFrozen("M 2,5 L 5,5 L 9,2 L 9,14 L 5,11 L 2,11 Z M 11,5 Q 13,8 11,11 M 13,3 Q 16,8 13,13");
+
         private void NpUpdateVolumeIcon()
         {
             if (NpVolumeSlider == null || NpVolumeIconPath == null) return;
             double vol = NpVolumeSlider.Value;
-            string pathData;
-            if (vol <= 0 || _isMuted)
-                pathData = "M 2,5 L 5,5 L 9,2 L 9,14 L 5,11 L 2,11 Z M 12,5 L 16,11 M 16,5 L 12,11"; // mute X
-            else if (vol <= 33)
-                pathData = "M 2,5 L 5,5 L 9,2 L 9,14 L 5,11 L 2,11 Z"; // speaker only
-            else if (vol <= 66)
-                pathData = "M 2,5 L 5,5 L 9,2 L 9,14 L 5,11 L 2,11 Z M 11,5 Q 13,8 11,11"; // one wave
-            else
-                pathData = "M 2,5 L 5,5 L 9,2 L 9,14 L 5,11 L 2,11 Z M 11,5 Q 13,8 11,11 M 13,3 Q 16,8 13,13"; // two waves
-            try { NpVolumeIconPath.Data = Geometry.Parse(pathData); } catch { }
+            NpVolumeIconPath.Data = (vol <= 0 || _isMuted) ? NpVolumeMuted : vol switch
+            {
+                <= 33 => NpVolumeLow,
+                <= 66 => NpVolumeMedium,
+                _ => NpVolumeHigh
+            };
         }
 
         // ─── NP Visualizer Resize ───
@@ -1548,23 +1591,8 @@ namespace AudioQualityChecker
             // Track click — compute position and seek immediately to avoid snap-back races
             if (NpSeekSlider.ActualWidth > 0 && _player != null && _player.TotalDuration.TotalSeconds > 0)
             {
-                double ratio = Math.Clamp(e.GetPosition(NpSeekSlider).X / NpSeekSlider.ActualWidth, 0, 1);
-                double posSec = ratio * _player.TotalDuration.TotalSeconds;
-
-                NpSeekSlider.Value = posSec;
-                _player.Seek(posSec);
-                _lastSeekTime = DateTime.UtcNow;
-                _lastSeekTargetPosition = TimeSpan.FromSeconds(posSec);
                 _npIsSeeking = true;
-
-                // Sync main slider
-                if (SeekSlider.Maximum > 0)
-                    SeekSlider.Value = posSec / _player.TotalDuration.TotalSeconds * SeekSlider.Maximum;
-
-                // Force immediate lyric re-sync to seek target
-                _npCurrentLyricIndex = -1;
-                NpUpdateLyricHighlight(_lastSeekTargetPosition);
-                NpRenderPlaybarStyle();
+                CommitPlayerSeek(SeekBarInput.PositionSeconds(NpSeekSlider, e, _player.TotalDuration.TotalSeconds));
             }
             e.Handled = true;
         }
@@ -1585,16 +1613,7 @@ namespace AudioQualityChecker
         {
             if (_player != null && _player.TotalDuration.TotalSeconds > 0 && NpSeekSlider.Maximum > 0)
             {
-                _player.Seek(NpSeekSlider.Value);
-                _lastSeekTime = DateTime.UtcNow;
-                _lastSeekTargetPosition = TimeSpan.FromSeconds(NpSeekSlider.Value);
-
-                // Sync main slider
-                SeekSlider.Value = NpSeekSlider.Value / NpSeekSlider.Maximum * SeekSlider.Maximum;
-
-                // Force immediate lyric re-sync to seek target
-                _npCurrentLyricIndex = -1;
-                NpUpdateLyricHighlight(_lastSeekTargetPosition);
+                CommitPlayerSeek(NpSeekSlider.Value);
             }
             _npIsSeeking = false;
             NpRenderPlaybarStyle();
@@ -1611,10 +1630,12 @@ namespace AudioQualityChecker
 
         private void NpQueue_Click(object sender, RoutedEventArgs e)
         {
-            var queueWindow = new QueueWindow(_queue) { Owner = this, UpNext = GetUpNextTracks() };
+            var queueWindow = new QueueWindow(_queue, GetUpNextTracks) { Owner = this };
             if (NpGetEffectiveColorMatchPalette(out var primary, out var secondary, out var tertiary, out var background, out _))
                 queueWindow.ApplyColorMatch(primary, secondary, tertiary, background);
-            queueWindow.ShowDialog();
+            _openQueueWindow = queueWindow;
+            try { queueWindow.ShowDialog(); }
+            finally { _openQueueWindow = null; }
             NpUpdateQueuePopup();
         }
 
@@ -1687,15 +1708,11 @@ namespace AudioQualityChecker
 
         // ─── Crossfade popup ───
 
-        private void NpCrossfade_Click(object sender, RoutedEventArgs e)
-        {
-            if (NpCrossfadePopup == null) return;
-            if (NpCrossfadePopup.IsOpen)
-            {
-                NpCrossfadePopup.IsOpen = false;
-                return;
-            }
+        private void NpCrossfade_Click(object sender, RoutedEventArgs e) =>
+            NpToggleQuickPopup("crossfade", NpCrossfadePopup, NpPrepareCrossfade);
 
+        private void NpPrepareCrossfade()
+        {
             // Populate curve combo once
             if (NpCrossfadeCurveCombo.Items.Count == 0)
             {
@@ -1719,7 +1736,6 @@ namespace AudioQualityChecker
             NpUpdateCrossfadeToggleText();
             NpUpdateCrossfadeSkipText();
             NpUpdateCrossfadeIcon();
-            NpCrossfadePopup.IsOpen = true;
         }
 
         private void NpCrossfadeToggle_Click(object sender, RoutedEventArgs e)
@@ -1816,7 +1832,7 @@ namespace AudioQualityChecker
             else
                 NpStopVisualizer();
 
-            NpApplyFullscreenScaling(WindowState == WindowState.Maximized);
+            NpApplyLayoutSizes();
 
             NpSavePreferences();
         }
@@ -1840,7 +1856,7 @@ namespace AudioQualityChecker
         private void NpStartVisualizer()
         {
             if (NowPlayingWorkCoordinator.ResolveVisualizerOwner(CaptureNowPlayingWorkState()) != VisualizerSurfaceOwner.NowPlaying) return;
-            if (_npVizRedirected) return; // already redirected
+            if (_npVizRedirected) { StartVisualizer(); return; }
             _npVizRedirected = true;
 
             // Clear cached elements so they rebuild on the active canvas via VizTarget
@@ -1904,15 +1920,11 @@ namespace AudioQualityChecker
 
         // ─── NP Visualizer Style Picker ───
 
-        private void NpVisualizerStyle_Click(object sender, RoutedEventArgs e)
-        {
-            // Toggle: if already open, close it
-            if (NpVizStylePopup.IsOpen)
-            {
-                NpVizStylePopup.IsOpen = false;
-                return;
-            }
+        private void NpVisualizerStyle_Click(object sender, RoutedEventArgs e) =>
+            NpToggleQuickPopup("vizstyle", NpVizStylePopup, NpPrepareVizStyles);
 
+        private void NpPrepareVizStyles()
+        {
             NpVizStyleMenu.Children.Clear();
             for (int i = 0; i < _vizStyleNames.Length; i++)
             {
@@ -1933,7 +1945,6 @@ namespace AudioQualityChecker
                 };
                 NpVizStyleMenu.Children.Add(tb);
             }
-            NpVizStylePopup.IsOpen = true;
         }
 
         private void NpApplyVisualizerStyle(int style)
@@ -2023,7 +2034,7 @@ namespace AudioQualityChecker
 
             if (nextTrack != null && ThemeManager.AutoPlayNext)
             {
-                string name = nextTrack.Title ?? nextTrack.FileName ?? "Unknown";
+                string name = nextTrack.DisplayTitle;
                 if (!string.IsNullOrWhiteSpace(nextTrack.Artist))
                     name = $"{nextTrack.Artist} — {name}";
                 NpNextTrackLabel.Text = "Up next:  ";
@@ -2063,8 +2074,8 @@ namespace AudioQualityChecker
                 foreach (var p in EqProfileManager.Custom)
                     EqProfileCombo.Items.Add(p.Name);
             }
-            // Pick the profile that matches current gains, else "Flat"
-            string match = "Flat";
+            // Pick the profile that matches current gains, else show none.
+            string? match = null;
             foreach (var p in EqProfileManager.All())
             {
                 if (GainsEqual(p.Gains, ThemeManager.EqualizerGains))
@@ -2114,7 +2125,7 @@ namespace AudioQualityChecker
             var saved = EqProfileManager.SaveCustom(name.Trim(), ThemeManager.EqualizerGains);
             if (saved == null)
             {
-                StatusText.Text = $"Couldn't save EQ profile '{name}' — name may collide with a built-in.";
+                StatusText.Text = $"Couldn't save EQ profile '{name}'. Check the profile name, storage permissions, and available disk space.";
                 return;
             }
 
@@ -2137,6 +2148,7 @@ namespace AudioQualityChecker
                 StatusText.Text = $"EQ profile '{name}' deleted.";
                 RefreshEqProfileCombo();
             }
+            else StatusText.Text = $"Couldn't delete EQ profile '{name}'. Check storage permissions and available disk space.";
         }
 
         private void UpdateEqDeleteButtonVisibility()
@@ -2277,7 +2289,13 @@ namespace AudioQualityChecker
             // 'm' or a space into the in-window prompt (ThemedDialogInput, used by ShowThemedInput
             // for renames) muted the audio / toggled playback mid-word. A type check also covers
             // every text input added later without another named-control exception.
-            if (IsTextEntryFocused()) return;
+            bool mediaKey = e.Key is Key.MediaPlayPause or Key.MediaNextTrack or Key.MediaPreviousTrack or Key.MediaStop;
+            if (IsTextEntryFocused() && !mediaKey) return;
+            if (!mediaKey && Keyboard.Modifiers != ModifierKeys.None) return;
+            if (!mediaKey && e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Space
+                && FocusedControlOwnsNavigation()) return;
+            if (e.Key is Key.Enter or Key.Delete && !FileGrid.IsKeyboardFocusWithin) return;
+            if (_fileShortcutOverlays.Any(overlay => overlay.IsVisible)) return;
 
             if (e.Key == Key.Delete && FileGrid.SelectedItem is AudioFileInfo file)
             {
@@ -2312,8 +2330,7 @@ namespace AudioQualityChecker
             }
             else if (e.Key == Key.MediaStop)
             {
-                if (_player.IsPlaying)
-                    PlayPause_Click(this, new RoutedEventArgs());
+                Stop_Click(this, new RoutedEventArgs());
                 e.Handled = true;
             }
             // Arrow key controls: Left/Right = seek, Up/Down = volume

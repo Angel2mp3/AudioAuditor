@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using NAudio.Wave;
 
 namespace AudioQualityChecker.Services
@@ -14,7 +15,7 @@ namespace AudioQualityChecker.Services
     public sealed class FlacFileReader : WaveStream
     {
         private readonly WaveFormat _waveFormat;
-        private readonly byte[] _pcmData;
+        private byte[] _pcmData;
         private long _position;
         private readonly object _seekLock = new();
 
@@ -30,10 +31,29 @@ namespace AudioQualityChecker.Services
         /// Creates a FlacFileReader synchronously from pre-read file data.
         /// Use <see cref="CreateAsync"/> to avoid blocking the UI thread.
         /// </summary>
-        public FlacFileReader(string filePath) : this(File.ReadAllBytes(filePath)) { }
+        private CompatibilityDecodeBudget.Lease? _pcmReservation;
 
-        private FlacFileReader(byte[] fileData)
+        public FlacFileReader(string filePath) : this(filePath, default) { }
+
+        public FlacFileReader(string filePath, System.Threading.CancellationToken cancellation)
+            : this(filePath, cancellation, CompatibilityDecodeBudget.Shared) { }
+
+        internal FlacFileReader(string filePath, System.Threading.CancellationToken cancellation, CompatibilityDecodeBudget budget)
         {
+            cancellation.ThrowIfCancellationRequested();
+            using var input = File.OpenRead(filePath);
+            if (input.Length > budget.MaxEncodedBytes)
+                throw new AudioDecodeLimitException("This file exceeds the compatibility FLAC decoder's encoded input safety limit.");
+            using var encodedMemory = budget.Reserve(input.Length);
+            using var frameMemory = budget.Reserve(16L * 1024 * 1024);
+            byte[] fileData = new byte[checked((int)input.Length)];
+            for (int read = 0; read < fileData.Length;)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                int count = input.Read(fileData, read, Math.Min(81920, fileData.Length - read));
+                if (count == 0) throw new EndOfStreamException("FLAC input changed while being read.");
+                read += count;
+            }
             int offset = 0;
 
             // ── Verify magic number "fLaC" ──
@@ -47,6 +67,7 @@ namespace AudioQualityChecker.Services
             bool lastBlock = false;
             while (!lastBlock && offset + 4 <= fileData.Length)
             {
+                cancellation.ThrowIfCancellationRequested();
                 byte blockHeader = fileData[offset++];
                 lastBlock = (blockHeader & 0x80) != 0;
                 int blockType = blockHeader & 0x7F;
@@ -86,28 +107,9 @@ namespace AudioQualityChecker.Services
             // IEEE float preserves full dynamic range regardless of source bit depth
             _waveFormat = WaveFormat.CreateIeeeFloatWaveFormat(_streamSampleRate, _streamChannels);
 
-            var allSamples = new List<float>();
-            if (_totalSamples > 0)
-            {
-                // _totalSamples is a 36-bit field straight out of the header, so a tiny file can
-                // claim billions of samples and drive this reserve into the gigabytes. The frame
-                // data left in the buffer is the real ceiling: FLAC never expands beyond one
-                // sample per byte per channel, so remaining bytes bound the true sample count.
-                long remainingBytes = Math.Max(0, fileData.Length - offset);
-                long declared = _totalSamples * _streamChannels;
-                long ceiling = remainingBytes * _streamChannels;
-                allSamples.Capacity = (int)Math.Min(Math.Min(declared, ceiling), int.MaxValue / 4);
-            }
-
-            DecodeFrames(fileData, offset, allSamples);
-
-            // Convert float list to byte array (4 bytes per sample)
-            _pcmData = new byte[allSamples.Count * 4];
-            for (int i = 0; i < allSamples.Count; i++)
-            {
-                byte[] bytes = BitConverter.GetBytes(allSamples[i]);
-                Buffer.BlockCopy(bytes, 0, _pcmData, i * 4, 4);
-            }
+            using var allSamples = new BufferedPcm(budget);
+            DecodeFrames(fileData, offset, allSamples, cancellation);
+            _pcmData = allSamples.Finish(out _pcmReservation, cancellation);
             _position = 0;
         }
 
@@ -115,9 +117,11 @@ namespace AudioQualityChecker.Services
         /// Creates a FlacFileReader on a background thread to avoid UI lag.
         /// </summary>
         public static async System.Threading.Tasks.Task<FlacFileReader> CreateAsync(string filePath)
+            => await CreateAsync(filePath, default);
+
+        public static async System.Threading.Tasks.Task<FlacFileReader> CreateAsync(string filePath, System.Threading.CancellationToken cancellation)
         {
-            byte[] data = await System.Threading.Tasks.Task.Run(() => File.ReadAllBytes(filePath));
-            return await System.Threading.Tasks.Task.Run(() => new FlacFileReader(data));
+            return await System.Threading.Tasks.Task.Run(() => new FlacFileReader(filePath, cancellation), cancellation);
         }
 
         public override WaveFormat WaveFormat => _waveFormat;
@@ -154,14 +158,26 @@ namespace AudioQualityChecker.Services
         //  Frame Decoding
         // ═══════════════════════════════════════════════════════
 
-        private void DecodeFrames(byte[] data, int startOffset, List<float> output)
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) lock (_seekLock)
+            {
+                _pcmData = [];
+                _pcmReservation?.Dispose();
+                _pcmReservation = null;
+            }
+            base.Dispose(disposing);
+        }
+
+        private void DecodeFrames(byte[] data, int startOffset, BufferedPcm output, System.Threading.CancellationToken cancellation)
         {
             // Pre-compute scaling factor: maps signed int at native bps to -1.0..1.0 float
-            float scale = 1.0f / (1 << (_streamBitsPerSample - 1));
+            float scale = 1.0f / (1L << (_streamBitsPerSample - 1));
 
             int pos = startOffset;
             while (pos + 4 < data.Length)
             {
+                cancellation.ThrowIfCancellationRequested();
                 // Scan for frame sync: 0xFFF8 or 0xFFF9
                 if (data[pos] != 0xFF || (data[pos + 1] & 0xFC) != 0xF8)
                 {
@@ -220,8 +236,10 @@ namespace AudioQualityChecker.Services
                     br.AlignToByte();
                     br.ReadBits(8); // CRC-8
 
+                    output.EnsureAdditional(checked(blockSize * numChannels));
+
                     // Decode subframes
-                    int[][] subframeSamples = new int[numChannels][];
+                    long[][] subframeSamples = new long[numChannels][];
                     for (int ch = 0; ch < numChannels; ch++)
                     {
                         // Left-side: side channel has bps+1
@@ -239,7 +257,7 @@ namespace AudioQualityChecker.Services
                     ApplyChannelDecorrelation(channelAssignment, subframeSamples, blockSize);
 
                     // Interleave and scale samples to IEEE float output (-1.0..1.0)
-                    float bpsScale = 1.0f / (1 << (bps - 1));
+                    float bpsScale = 1.0f / (1L << (bps - 1));
                     for (int i = 0; i < blockSize; i++)
                     {
                         for (int ch = 0; ch < numChannels; ch++)
@@ -257,12 +275,126 @@ namespace AudioQualityChecker.Services
 
                     pos = br.BytePosition;
                 }
+                catch (OperationCanceledException) { throw; }
+                catch (AudioDecodeLimitException) { throw; }
                 catch
                 {
                     // Frame decode failed — skip this sync and try the next one
                     pos++;
                 }
             }
+        }
+
+        internal static (float[] Samples, int Bytes, long FrameNumber, bool Variable) DecodePlaybackFrame(
+            byte[] data, int length, int channels, int bitsPerSample, int sampleRate, int offset = 0,
+            Action<int[][]>? nativeSamples = null)
+        {
+            var br = new FlacBitReader(data, offset, length);
+            var (frameNumber, variable, blockSize, bits, assignment) = ReadPlaybackFrameHeader(br, data, channels, bitsPerSample, sampleRate, offset);
+            var decoded = new long[channels][];
+            for (int channel = 0; channel < channels; channel++)
+                decoded[channel] = DecodeSubframe(br, blockSize, bits +
+                    ((assignment == 8 && channel == 1) || (assignment == 9 && channel == 0) || (assignment == 10 && channel == 1) ? 1 : 0));
+            br.AlignToByte();
+            br.ReadBits(16);
+            int consumed = br.BytePosition - offset;
+            if (PlaybackCrc(data.AsSpan(offset, consumed), 16, 0x8005) != 0) throw new InvalidDataException("FLAC frame checksum failed.");
+            ApplyChannelDecorrelation(assignment, decoded, blockSize);
+            nativeSamples?.Invoke(decoded.Select(channel => channel.Select(sample => (int)sample).ToArray()).ToArray());
+            var samples = new float[blockSize * channels];
+            float scale = 1f / (1L << (bits - 1));
+            // Channel-outer: one bounds-checked source array per pass instead of a jagged lookup per sample.
+            for (int channel = 0; channel < channels; channel++)
+            {
+                long[] source = decoded[channel];
+                for (int frame = 0, target = channel; frame < blockSize; frame++, target += channels)
+                    samples[target] = source[frame] * scale;
+            }
+            return (samples, consumed, frameNumber, variable);
+        }
+
+        /// <summary>Validates a frame header (format against STREAMINFO, CRC-8) and leaves the reader at the first subframe.</summary>
+        private static (long FrameNumber, bool Variable, int BlockSize, int Bits, int Assignment) ReadPlaybackFrameHeader(
+            FlacBitReader br, byte[] data, int channels, int bitsPerSample, int sampleRate, int offset)
+        {
+            if (br.ReadBits(14) != 0x3FFE || br.ReadBits(1) != 0) throw new InvalidDataException("Invalid FLAC frame sync.");
+            bool variable = br.ReadBits(1) != 0;
+            int blockCode = br.ReadBits(4), rateCode = br.ReadBits(4), assignment = br.ReadBits(4);
+            int bits = ResolveBitsPerSample(br.ReadBits(3));
+            if (br.ReadBits(1) != 0 || assignment > 10) throw new InvalidDataException("Invalid FLAC frame header.");
+            long frameNumber = br.ReadUtf8Long();
+            int blockSize = ResolveBlockSize(blockCode, br);
+            int rate = ResolveSampleRate(rateCode, br);
+            if (bits == 0) bits = bitsPerSample;
+            if (blockSize is <= 0 or > 65535 || (rate != 0 && rate != sampleRate) || bits != bitsPerSample
+                || (assignment <= 7 ? assignment + 1 : 2) != channels)
+                throw new InvalidDataException("Unsupported FLAC frame format change.");
+            int headerLength = br.BytePosition - offset;
+            br.ReadBits(8);
+            if (PlaybackCrc(data.AsSpan(offset, headerLength + 1), 8, 7) != 0) throw new InvalidDataException("FLAC frame header checksum failed.");
+            return (frameNumber, variable, blockSize, bits, assignment);
+        }
+
+        /// <summary>
+        /// Header-only frame check for seeking: the same acceptance as <see cref="DecodePlaybackFrame"/>'s header,
+        /// without decoding the subframes. Cheap rejections come first so most false syncs never throw.
+        /// </summary>
+        internal static bool TryReadPlaybackFrameHeader(byte[] data, int length, int channels, int bitsPerSample, int sampleRate,
+            int offset, out long frameNumber, out bool variable)
+        {
+            frameNumber = 0; variable = false;
+            if (offset + 4 > length || data[offset] != 0xFF || (data[offset + 1] & 0xFE) != 0xF8) return false;
+            int blockCode = data[offset + 2] >> 4, assignment = data[offset + 3] >> 4;
+            if (blockCode == 0 || assignment > 10 || (data[offset + 3] & 1) != 0
+                || (assignment <= 7 ? assignment + 1 : 2) != channels) return false;
+            try
+            {
+                (frameNumber, variable, _, _, _) = ReadPlaybackFrameHeader(new FlacBitReader(data, offset, length), data, channels, bitsPerSample, sampleRate, offset);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException) { return false; }
+        }
+
+        // MSB-first CRCs with zero init, as the FLAC frame header (CRC-8, poly 0x07) and frame footer
+        // (CRC-16, poly 0x8005) define them. Table-driven: the bit-at-a-time loop ran eight steps per
+        // byte over every byte of every frame, a large share of deep integrity verification.
+        private static readonly byte[] Crc8Table = BuildCrcTable(8, 0x07).Select(v => (byte)v).ToArray();
+        private static readonly ushort[] Crc16Table = BuildCrcTable(16, 0x8005).Select(v => (ushort)v).ToArray();
+
+        private static int[] BuildCrcTable(int bits, int polynomial)
+        {
+            var table = new int[256];
+            int mask = (1 << bits) - 1;
+            for (int value = 0; value < 256; value++)
+            {
+                int crc = value << (bits - 8);
+                for (int bit = 0; bit < 8; bit++) crc = ((crc & (1 << (bits - 1))) != 0 ? (crc << 1) ^ polynomial : crc << 1) & mask;
+                table[value] = crc;
+            }
+            return table;
+        }
+
+        private static int PlaybackCrc(ReadOnlySpan<byte> data, int bits, int polynomial)
+        {
+            if (bits == 8 && polynomial == 0x07)
+            {
+                int crc8 = 0;
+                foreach (byte value in data) crc8 = Crc8Table[crc8 ^ value];
+                return crc8;
+            }
+            if (bits == 16 && polynomial == 0x8005)
+            {
+                int crc16 = 0;
+                foreach (byte value in data) crc16 = ((crc16 << 8) & 0xFFFF) ^ Crc16Table[(crc16 >> 8) ^ value];
+                return crc16;
+            }
+            int crc = 0, mask = (1 << bits) - 1;
+            foreach (byte value in data)
+            {
+                crc ^= value << (bits - 8);
+                for (int bit = 0; bit < 8; bit++) crc = ((crc & (1 << (bits - 1))) != 0 ? (crc << 1) ^ polynomial : crc << 1) & mask;
+            }
+            return crc;
         }
 
         private static int ResolveBlockSize(int code, FlacBitReader br)
@@ -320,7 +452,7 @@ namespace AudioQualityChecker.Services
             };
         }
 
-        private static void ApplyChannelDecorrelation(int assignment, int[][] samples, int blockSize)
+        private static void ApplyChannelDecorrelation(int assignment, long[][] samples, int blockSize)
         {
             if (assignment == 8) // left-side → ch0=left, ch1=side; right = left - side
             {
@@ -336,11 +468,11 @@ namespace AudioQualityChecker.Services
             {
                 for (int i = 0; i < blockSize; i++)
                 {
-                    int mid = samples[0][i];
-                    int side = samples[1][i];
+                    long mid = samples[0][i];
+                    long side = samples[1][i];
                     // mid is actually (left+right) and side is (left-right)
                     // but FLAC shifts mid: mid = (left+right) with side's LSB added
-                    mid = (mid << 1) | (side & 1);
+                    mid = (mid << 1) + (side & 1L);
                     samples[0][i] = (mid + side) >> 1;  // left
                     samples[1][i] = (mid - side) >> 1;  // right
                 }
@@ -352,7 +484,7 @@ namespace AudioQualityChecker.Services
         //  Subframe Decoding
         // ═══════════════════════════════════════════════════════
 
-        private static int[] DecodeSubframe(FlacBitReader br, int blockSize, int bps)
+        private static long[] DecodeSubframe(FlacBitReader br, int blockSize, int bps)
         {
             // Subframe header
             int zeroPad = br.ReadBits(1);
@@ -371,7 +503,7 @@ namespace AudioQualityChecker.Services
                 bps -= wastedBits;
             }
 
-            int[] samples;
+            long[] samples;
 
             if (subframeType == 0)
             {
@@ -410,37 +542,37 @@ namespace AudioQualityChecker.Services
             return samples;
         }
 
-        private static int[] DecodeConstant(FlacBitReader br, int blockSize, int bps)
+        private static long[] DecodeConstant(FlacBitReader br, int blockSize, int bps)
         {
-            int value = br.ReadSignedBits(bps);
-            int[] samples = new int[blockSize];
+            long value = br.ReadSignedBits64(bps);
+            long[] samples = new long[blockSize];
             Array.Fill(samples, value);
             return samples;
         }
 
-        private static int[] DecodeVerbatim(FlacBitReader br, int blockSize, int bps)
+        private static long[] DecodeVerbatim(FlacBitReader br, int blockSize, int bps)
         {
-            int[] samples = new int[blockSize];
+            long[] samples = new long[blockSize];
             for (int i = 0; i < blockSize; i++)
-                samples[i] = br.ReadSignedBits(bps);
+                samples[i] = br.ReadSignedBits64(bps);
             return samples;
         }
 
-        private static int[] DecodeFixed(FlacBitReader br, int blockSize, int bps, int order)
+        private static long[] DecodeFixed(FlacBitReader br, int blockSize, int bps, int order)
         {
-            int[] samples = new int[blockSize];
+            long[] samples = new long[blockSize];
 
             // Warm-up samples
             for (int i = 0; i < order; i++)
-                samples[i] = br.ReadSignedBits(bps);
+                samples[i] = br.ReadSignedBits64(bps);
 
             // Residual
-            int[] residual = DecodeResidual(br, blockSize, order);
+            long[] residual = DecodeResidual(br, blockSize, order);
 
             // Apply fixed predictor
             for (int i = order; i < blockSize; i++)
             {
-                int prediction = order switch
+                long prediction = order switch
                 {
                     0 => 0,
                     1 => samples[i - 1],
@@ -455,13 +587,13 @@ namespace AudioQualityChecker.Services
             return samples;
         }
 
-        private static int[] DecodeLpc(FlacBitReader br, int blockSize, int bps, int order)
+        private static long[] DecodeLpc(FlacBitReader br, int blockSize, int bps, int order)
         {
-            int[] samples = new int[blockSize];
+            long[] samples = new long[blockSize];
 
             // Warm-up samples
             for (int i = 0; i < order; i++)
-                samples[i] = br.ReadSignedBits(bps);
+                samples[i] = br.ReadSignedBits64(bps);
 
             // LPC precision (4 bits + 1)
             int qlpPrecision = br.ReadBits(4) + 1;
@@ -469,7 +601,7 @@ namespace AudioQualityChecker.Services
                 throw new InvalidDataException("Invalid QLP precision");
 
             // QLP shift (5 bits, signed)
-            int qlpShift = br.ReadSignedBits(5);
+            int qlpShift = (int)br.ReadSignedBits64(5);
 
             // QLP coefficients
             int[] qlpCoeffs = new int[order];
@@ -477,7 +609,7 @@ namespace AudioQualityChecker.Services
                 qlpCoeffs[i] = br.ReadSignedBits(qlpPrecision);
 
             // Residual
-            int[] residual = DecodeResidual(br, blockSize, order);
+            long[] residual = DecodeResidual(br, blockSize, order);
 
             // Apply LPC predictor
             for (int i = order; i < blockSize; i++)
@@ -491,7 +623,7 @@ namespace AudioQualityChecker.Services
                 else
                     prediction <<= -qlpShift;
 
-                samples[i] = (int)prediction + residual[i - order];
+                samples[i] = prediction + residual[i - order];
             }
 
             return samples;
@@ -501,7 +633,7 @@ namespace AudioQualityChecker.Services
         //  Rice Residual Decoding
         // ═══════════════════════════════════════════════════════
 
-        private static int[] DecodeResidual(FlacBitReader br, int blockSize, int predictorOrder)
+        private static long[] DecodeResidual(FlacBitReader br, int blockSize, int predictorOrder)
         {
             int codingMethod = br.ReadBits(2);
             // 0 = RICE (4-bit param), 1 = RICE2 (5-bit param)
@@ -515,7 +647,7 @@ namespace AudioQualityChecker.Services
             int numPartitions = 1 << partitionOrder;
 
             int residualCount = blockSize - predictorOrder;
-            int[] residual = new int[residualCount];
+            long[] residual = new long[residualCount];
             int sampleIdx = 0;
 
             for (int partition = 0; partition < numPartitions; partition++)
@@ -536,7 +668,7 @@ namespace AudioQualityChecker.Services
                     int escapeBps = br.ReadBits(5);
                     for (int i = 0; i < partitionSamples && sampleIdx < residualCount; i++)
                     {
-                        residual[sampleIdx++] = escapeBps > 0 ? br.ReadSignedBits(escapeBps) : 0;
+                        residual[sampleIdx++] = escapeBps > 0 ? br.ReadSignedBits64(escapeBps) : 0;
                     }
                 }
                 else
@@ -544,7 +676,7 @@ namespace AudioQualityChecker.Services
                     // Rice-coded samples
                     for (int i = 0; i < partitionSamples && sampleIdx < residualCount; i++)
                     {
-                        residual[sampleIdx++] = br.ReadRice(riceParam);
+                        residual[sampleIdx++] = br.ReadRice64(riceParam);
                     }
                 }
             }
@@ -560,17 +692,21 @@ namespace AudioQualityChecker.Services
     internal sealed class FlacBitReader
     {
         private readonly byte[] _data;
+        private readonly int _end;
         private int _bytePos;
         private int _bitPos; // bits consumed in current byte (0-7), 0 = none consumed
 
         public FlacBitReader(byte[] data, int offset)
         {
             _data = data;
+            _end = data.Length;
             _bytePos = offset;
             _bitPos = 0;
         }
 
         public int BytePosition => _bitPos == 0 ? _bytePos : _bytePos + 1;
+
+        internal FlacBitReader(byte[] data, int offset, int length) : this(data, offset) => _end = length;
 
         public void AlignToByte()
         {
@@ -584,12 +720,23 @@ namespace AudioQualityChecker.Services
         public int ReadBits(int count)
         {
             if (count == 0) return 0;
+            // Fast path: the requested bits sit inside one big-endian 32-bit window that is fully
+            // within the data. Same result and same end-of-data behaviour as the loop below.
+            if (count + _bitPos <= 32 && _bytePos + 4 <= _end)
+            {
+                uint window = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(_data.AsSpan(_bytePos, 4));
+                int value = (int)((window << _bitPos) >> (32 - count));
+                int advanced = _bitPos + count;
+                _bytePos += advanced >> 3;
+                _bitPos = advanced & 7;
+                return value;
+            }
             int result = 0;
             int remaining = count;
 
             while (remaining > 0)
             {
-                if (_bytePos >= _data.Length)
+                if (_bytePos >= _end)
                     throw new EndOfStreamException("FLAC: unexpected end of data");
 
                 int bitsAvailable = 8 - _bitPos;
@@ -623,15 +770,98 @@ namespace AudioQualityChecker.Services
             return val;
         }
 
+        public long ReadSignedBits64(int count)
+        {
+            long value = count <= 31 ? ReadBits(count) : ReadBits64(count);
+            if (count > 0 && (value & (1L << (count - 1))) != 0)
+                value |= -1L << count;
+            return value;
+        }
+
+        private long ReadBits64(int count)
+        {
+            long result = 0;
+            int remaining = count;
+            while (remaining > 0)
+            {
+                if (_bytePos >= _end) throw new EndOfStreamException("FLAC: unexpected end of data");
+                int bitsAvailable = 8 - _bitPos;
+                int bitsToRead = Math.Min(remaining, bitsAvailable);
+                int shift = bitsAvailable - bitsToRead;
+                int mask = ((1 << bitsToRead) - 1) << shift;
+                int bits = (_data[_bytePos] & mask) >> shift;
+                result = (result << bitsToRead) | (uint)bits;
+                remaining -= bitsToRead;
+                _bitPos += bitsToRead;
+                if (_bitPos >= 8)
+                {
+                    _bytePos++;
+                    _bitPos = 0;
+                }
+            }
+            return result;
+        }
+
+        public long ReadRice64(int parameter)
+        {
+            long quotient = 0;
+            while (true)
+            {
+                if (_bytePos >= _end) throw new EndOfStreamException("FLAC: unexpected end of data");
+                int window = (_data[_bytePos] << _bitPos) & 0xFF;
+                if (window == 0)
+                {
+                    quotient += 8 - _bitPos;
+                    _bytePos++;
+                    _bitPos = 0;
+                    continue;
+                }
+                int zeros = System.Numerics.BitOperations.LeadingZeroCount((uint)window) - 24;
+                quotient += zeros;
+                _bitPos += zeros + 1;
+                if (_bitPos >= 8)
+                {
+                    _bytePos++;
+                    _bitPos = 0;
+                }
+                break;
+            }
+
+            long remainder = parameter > 0 ? ReadBits(parameter) : 0;
+            ulong value = ((ulong)quotient << parameter) | (ulong)remainder;
+            return (value & 1) == 0 ? (long)(value >> 1) : -(long)(value >> 1) - 1;
+        }
+
         /// <summary>
         /// Reads a Rice-coded signed integer with the given parameter.
         /// </summary>
         public int ReadRice(int parameter)
         {
-            // Quotient: unary coded (count of 0s before 1)
+            // Quotient: unary coded (count of 0s before 1), counted a byte at a time.
             int quotient = 0;
-            while (ReadBits(1) == 0)
-                quotient++;
+            while (true)
+            {
+                if (_bytePos >= _end)
+                    throw new EndOfStreamException("FLAC: unexpected end of data");
+                // Unread bits of the current byte, moved to the top of an 8-bit window.
+                int window = (_data[_bytePos] << _bitPos) & 0xFF;
+                if (window == 0)
+                {
+                    quotient += 8 - _bitPos;
+                    _bytePos++;
+                    _bitPos = 0;
+                    continue;
+                }
+                int zeros = System.Numerics.BitOperations.LeadingZeroCount((uint)window) - 24;
+                quotient += zeros;
+                _bitPos += zeros + 1;
+                if (_bitPos >= 8)
+                {
+                    _bytePos++;
+                    _bitPos = 0;
+                }
+                break;
+            }
 
             // Remainder: parameter bits
             int remainder = parameter > 0 ? ReadBits(parameter) : 0;

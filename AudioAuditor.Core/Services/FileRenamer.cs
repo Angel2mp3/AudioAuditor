@@ -55,12 +55,21 @@ public static class FileRenamer
     /// rather than an error, so callers can invoke this freely per file — the copy already on disk
     /// is the older, and therefore more original, state.
     /// </summary>
-    public static void CreateBackup(string filePath)
+    public static void CreateBackup(string filePath) => CreateBackup(filePath, copy: null);
+
+    /// <summary>
+    /// A writer changing the file mid-copy would leave a backup mixing two versions, which a later
+    /// restore would then write back as "the original". The copy is checked against the file's
+    /// stamp before it is published and discarded (with an <see cref="IOException"/>) if it moved.
+    /// </summary>
+    internal static void CreateBackup(string filePath, Action<string, string>? copy)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return;
         string backup = filePath + BackupSuffix + DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
-        if (!File.Exists(backup))
-            CopyAtomic(filePath, backup);
+        if (File.Exists(backup)) return;
+        var stamp = AudioFileStamp.Capture(filePath)
+            ?? throw new IOException("The file could not be identified before the backup.");
+        CopyAtomic(filePath, backup, copy: copy, validateBeforePublish: stamp.IsCurrent);
     }
 
     /// <summary>
@@ -100,6 +109,7 @@ public static class FileRenamer
     {
         if (string.IsNullOrWhiteSpace(backupPath) || !File.Exists(backupPath)) return RestoreOutcome.BackupMissing;
         if (string.IsNullOrWhiteSpace(targetPath)) return RestoreOutcome.BackupMissing;
+        using var mutation = AudioFileMutationGuard.AcquireWrite(targetPath);
 
         // A zero-byte backup is what a disk-full CreateBackup used to leave behind. Restoring it
         // would destroy the file it was supposed to protect.
@@ -114,6 +124,25 @@ public static class FileRenamer
         return RestoreOutcome.Restored;
     }
 
+    /// <summary>Copies a complete file into place, returning false when the destination exists.</summary>
+    public static bool TryCopyWithoutOverwrite(string source, string destination)
+        => TryCopyWithoutOverwrite(source, destination, copy: null);
+
+    internal static bool TryCopyWithoutOverwrite(string source, string destination, Action<string, string>? copy,
+        Func<bool>? validateBeforePublish = null)
+    {
+        if (File.Exists(destination)) return false;
+        // A writer that already holds the source open can change it mid-copy. Without this the
+        // destination could contain a mix of two versions while being reported as a good copy.
+        if (validateBeforePublish == null)
+        {
+            var stamp = AudioFileStamp.Capture(source)
+                ?? throw new IOException("The source file could not be identified before the copy.");
+            validateBeforePublish = stamp.IsCurrent;
+        }
+        return CopyAtomic(source, destination, skipExisting: true, copy: copy, validateBeforePublish: validateBeforePublish);
+    }
+
     /// <summary>
     /// Copy that never leaves a half-written file at <paramref name="destination"/>.
     ///
@@ -123,19 +152,76 @@ public static class FileRenamer
     /// Building the copy under a temp name and moving it into place makes the destination appear
     /// only once it is complete. Same shape as <c>CredentialStore</c>'s write.
     /// </summary>
-    private static void CopyAtomic(string source, string destination, bool overwrite = false)
+    private static bool CopyAtomic(string source, string destination, bool overwrite = false,
+        bool skipExisting = false, Action<string, string>? copy = null, Func<bool>? validateBeforePublish = null)
     {
-        string temp = destination + ".aa-tmp-" + Guid.NewGuid().ToString("N")[..8];
+        string? temp = Path.Combine(Path.GetDirectoryName(destination) ?? "", ".aa-tmp-" + Guid.NewGuid().ToString("N"));
         try
         {
-            File.Copy(source, temp, overwrite: false);
-            File.Move(temp, destination, overwrite);
+            if (copy == null) File.Copy(source, temp);
+            else copy(source, temp);
+            if (validateBeforePublish?.Invoke() == false)
+                throw new IOException("The source changed during the copy. The original file was preserved.");
+            try { File.Move(temp, destination, overwrite); }
+            catch (IOException) when (skipExisting && File.Exists(destination)) { return false; }
+            temp = null;
+            return true;
         }
-        catch
+        finally
         {
-            try { File.Delete(temp); } catch { /* the original error is the one worth reporting */ }
-            throw;
+            if (temp != null)
+                try { File.Delete(temp); } catch { /* preserve the copy or publication error */ }
         }
+    }
+
+    /// <summary>
+    /// Refuses to rename or move, on its own, an audio file a cue sheet beside it plays from: the
+    /// sheet's FILE line, its virtual tracks and their favorites would all point at a missing file.
+    /// <paramref name="action"/> completes the message, e.g. "renamed" or "moved".
+    /// </summary>
+    public static void ThrowIfCueSheetSource(string audioPath, string action)
+    {
+        if (CueSheetParser.FindReferencingSheet(audioPath) is { } sheet)
+            throw new IOException($"The cue sheet \"{Path.GetFileName(sheet)}\" plays its tracks from this file, so it was not {action}.");
+    }
+
+    /// <summary>Moves a file without leaving a partial destination after a failed cross-volume copy.</summary>
+    public static RenameOutcome MoveToFolder(string source, string target) => MoveToFolder(source, target, null, false);
+
+    internal static RenameOutcome MoveToFolder(string source, string target, Action<string, string>? copy, bool forceCopy)
+    {
+        using var mutation = AudioFileMutationGuard.AcquireWrite(source, target);
+        if (File.Exists(target)) return RenameOutcome.TargetExists;
+        string sourceRoot = Path.GetPathRoot(Path.GetFullPath(source)) ?? "";
+        string targetRoot = Path.GetPathRoot(Path.GetFullPath(target)) ?? "";
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (forceCopy || !string.Equals(sourceRoot, targetRoot, comparison))
+        {
+            return CopyThenDelete(source, target, copy);
+        }
+
+        try { File.Move(source, target, overwrite: false); }
+        catch (IOException ex) when ((ex.HResult & 0xFFFF) is 80 or 183 && File.Exists(target))
+        {
+            return RenameOutcome.TargetExists;
+        }
+        catch (IOException ex) when ((ex.HResult & 0xFFFF) is 17 or 18)
+        {
+            // Unix mount points share the "/" path root, so a cross-device rename arrives here as EXDEV.
+            return CopyThenDelete(source, target, copy);
+        }
+        return RenameOutcome.Renamed;
+    }
+
+    private static RenameOutcome CopyThenDelete(string source, string target, Action<string, string>? copy)
+    {
+        var stamp = AudioFileStamp.Capture(source)
+            ?? throw new IOException("The source file could not be identified before the move.");
+        if (!TryCopyWithoutOverwrite(source, target, copy, stamp.IsCurrent)) return RenameOutcome.TargetExists;
+        if (!stamp.IsCurrent())
+            throw new IOException("The source changed during the move. Both files were preserved; verify the destination before deleting either file.");
+        File.Delete(source);
+        return RenameOutcome.Renamed;
     }
 
     /// <summary>
@@ -147,6 +233,8 @@ public static class FileRenamer
         if (string.IsNullOrWhiteSpace(from) || string.IsNullOrWhiteSpace(to)) return RenameOutcome.Unchanged;
         if (!File.Exists(from)) return RenameOutcome.Unchanged;
         if (string.Equals(from, to, StringComparison.Ordinal)) return RenameOutcome.Unchanged;
+        ThrowIfCueSheetSource(from, "renamed");
+        using var mutation = AudioFileMutationGuard.AcquireWrite(from, to);
 
         // Windows paths are case-insensitive, so a target that differs only by case is this same
         // file — not a collision. Every call site used to conflate the two and silently skip,
@@ -154,19 +242,29 @@ public static class FileRenamer
         bool caseOnly = string.Equals(from, to, StringComparison.OrdinalIgnoreCase);
 
         if (!caseOnly && File.Exists(to)) return RenameOutcome.TargetExists;
+        if ((!caseOnly || !OperatingSystem.IsWindows()) && FindBackups(to).Count > 0)
+            throw new IOException("The destination filename already has backups. Choose a different name to keep backup histories separate.");
 
         string? targetDir = Path.GetDirectoryName(to);
         if (!string.IsNullOrEmpty(targetDir)) Directory.CreateDirectory(targetDir);
 
         if (!caseOnly)
         {
-            File.Move(from, to);
+            var copiedBackups = CopyBackupsForRename(from, to);
+            try { File.Move(from, to); }
+            catch
+            {
+                foreach (string copy in copiedBackups)
+                    try { File.Delete(copy); } catch { }
+                throw;
+            }
             return RenameOutcome.Renamed;
         }
 
         // A direct case-only Move is a no-op (or throws) on a case-insensitive filesystem, so bounce
         // through a temp name in the same directory to force the rename through.
         string temp = from + ".aa-rename-" + Guid.NewGuid().ToString("N")[..8];
+        if (!OperatingSystem.IsWindows()) CopyBackupsForRename(from, to);
         File.Move(from, temp);
         try
         {
@@ -179,6 +277,36 @@ public static class FileRenamer
             throw;
         }
         return RenameOutcome.Renamed;
+    }
+
+    private static List<string> CopyBackupsForRename(string from, string to)
+    {
+        var copied = new List<string>();
+        try
+        {
+            foreach (string backup in FindBackups(from))
+            {
+                string suffix = backup[(from.Length + BackupSuffix.Length)..];
+                DateTime stamp = DateTime.TryParseExact(suffix, "yyyyMMddHHmmss", CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed)
+                    ? parsed : File.GetLastWriteTimeUtc(backup);
+                string destination;
+                do
+                {
+                    destination = to + BackupSuffix + stamp.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+                    stamp = stamp.AddSeconds(1);
+                } while (File.Exists(destination));
+                CopyAtomic(backup, destination);
+                copied.Add(destination);
+            }
+            return copied;
+        }
+        catch
+        {
+            foreach (string copy in copied)
+                try { File.Delete(copy); } catch { }
+            throw;
+        }
     }
 
     /// <summary>Assert-based check for the case-only branch (no test framework in this repo).</summary>

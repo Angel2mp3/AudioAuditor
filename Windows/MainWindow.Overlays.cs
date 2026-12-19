@@ -13,12 +13,18 @@ namespace AudioQualityChecker
     /// <summary>
     /// Modal/overlay UI for the main window: donation prompts (timed + 30-day), the one-hour feedback
     /// nudge, the reusable themed-notice toast, crash-recovery notice, restore-last-session prompt,
-    /// the feature-configuration overlay, the SH Labs privacy + scan-limit overlays, and the footer
+    /// the feature-configuration overlay, the COSMIC consent, batch and announcement overlays, and the footer
     /// support link. Pure UI/flow code split out of MainWindow.xaml.cs. The Update-available overlay
     /// intentionally stays in MainWindow.xaml.cs.
     /// </summary>
     public partial class MainWindow
     {
+        static MainWindow()
+        {
+            if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AUDIOAUDITOR_SETTINGS_DIR")))
+                UsageDaysFile = AppPaths.AppDataPath("usage-days.txt");
+        }
+
         // Overlay-owned state (used only by the methods in this partial).
         private DispatcherTimer? _feedbackUsageTimer;
         private DispatcherTimer? _donationTimer;
@@ -26,8 +32,8 @@ namespace AudioQualityChecker
         private DispatcherTimer? _themedNoticeTimer;
         private List<string>? _pendingRestoreRoots;
         private List<string>? _pendingRestoreFiles;
-        private bool _shLabsPrivacyFromFeatureConfig;
-        private TaskCompletionSource<bool>? _shLabsLimitTcs;
+        private bool _cosmicPrivacyFromFeatureConfig;
+        private TaskCompletionSource<bool>? _cosmicBatchTcs;
 
         // ═══════════════════════════════════════════
         //  Crash-recovery notice (startup)
@@ -41,7 +47,7 @@ namespace AudioQualityChecker
                 {
                     ShowThemedNotice(
                         "Recovered from a problem",
-                        "AudioAuditor closed unexpectedly last time and has restarted. Your previous files can be restored if session restore is enabled.");
+                        "AudioAuditor closed unexpectedly last time and has restarted. Scan results saved before the problem are kept.");
                 }
             }
             catch { /* never block startup */ }
@@ -183,7 +189,11 @@ namespace AudioQualityChecker
                     return;
 
                 ThemeManager.FeedbackActiveUsageSeconds = Math.Min(3600, ThemeManager.FeedbackActiveUsageSeconds + 60);
-                ThemeManager.SavePlayOptions();
+                // Every 5 minutes is enough for a one-hour counter; the exit flush saves the rest.
+                if (ThemeManager.FeedbackActiveUsageSeconds % 300 < 60 || ThemeManager.FeedbackActiveUsageSeconds >= 3600)
+                    ThemeManager.SavePlayOptions();
+                else
+                    ThemeManager.MarkPlayOptionsDirty();
                 if (ThemeManager.FeedbackActiveUsageSeconds >= 3600)
                     ShowFeedbackOneHourOverlay();
             };
@@ -361,11 +371,12 @@ namespace AudioQualityChecker
 
                 _pendingRestoreRoots = state.Roots ?? new List<string>();
                 _pendingRestoreFiles = state.Files ?? new List<string>();
-                if (_pendingRestoreRoots.Count == 0 && _pendingRestoreFiles.Count == 0) return;
+                _pendingRestoreReportRows = state.ImportedRows ?? Array.Empty<AudioQualityChecker.Models.AudioFileInfo>();
+                if (_pendingRestoreRoots.Count == 0 && _pendingRestoreFiles.Count == 0 && _pendingRestoreReportRows.Length == 0) return;
 
                 // Describe by file count when we have it (most meaningful to the user),
                 // otherwise by the number of added items (folders/files).
-                int fileCount = _pendingRestoreFiles.Count;
+                int fileCount = _pendingRestoreFiles.Count + _pendingRestoreReportRows.Length;
                 int itemCount = _pendingRestoreRoots.Count;
                 string what = fileCount > 0
                     ? $"{fileCount} file{(fileCount == 1 ? "" : "s")}"
@@ -391,19 +402,21 @@ namespace AudioQualityChecker
         private void RestoreSessionRestore_Click(object sender, RoutedEventArgs e)
         {
             HideRestoreSessionOverlay();
-            // Prefer the user-added roots (picks up new files since last time); fall back
-            // to the resolved file list when no roots were recorded.
-            var toLoad = (_pendingRestoreRoots is { Count: > 0 })
-                ? _pendingRestoreRoots
-                : (_pendingRestoreFiles ?? new List<string>());
+            var roots = _pendingRestoreRoots?.ToArray() ?? Array.Empty<string>();
+            var savedAudio = _pendingRestoreFiles ?? new List<string>();
             _pendingRestoreRoots = null;
             _pendingRestoreFiles = null;
-            if (toLoad.Count > 0)
-                LoadPathsFromExternal(toLoad);
+            var reportRows = _pendingRestoreReportRows;
+            _pendingRestoreReportRows = Array.Empty<AudioQualityChecker.Models.AudioFileInfo>();
+            if (reportRows.Length > 0)
+                ObserveUiTask(RestoreReportRowsAsync(reportRows), "Restore report results");
+            if (roots.Length > 0 || savedAudio.Count > 0)
+                ObserveUiTask(PrepareAndAnalyzeSourcesAsync(roots, showEmptyNotice: false, savedAudio), "Restore session audio");
         }
 
         private void RestoreSessionDismiss_Click(object sender, RoutedEventArgs e)
         {
+            _pendingRestoreReportRows = Array.Empty<AudioQualityChecker.Models.AudioFileInfo>();
             _pendingRestoreRoots = null;
             _pendingRestoreFiles = null;
             HideRestoreSessionOverlay();
@@ -411,6 +424,7 @@ namespace AudioQualityChecker
 
         private void RestoreSessionBackdrop_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
         {
+            _pendingRestoreReportRows = Array.Empty<AudioQualityChecker.Models.AudioFileInfo>();
             _pendingRestoreRoots = null;
             _pendingRestoreFiles = null;
             HideRestoreSessionOverlay();
@@ -434,7 +448,7 @@ namespace AudioQualityChecker
             FcChkRipLog.IsChecked = ThemeManager.RipLogCheckEnabled;
             FcChkDefaultAi.IsChecked = ThemeManager.DefaultAiDetectionEnabled;
             FcChkExperimentalAi.IsChecked = ThemeManager.ExperimentalAiDetection;
-            FcChkSHLabs.IsChecked = ThemeManager.SHLabsAiDetection;
+            FcChkCosmic.IsChecked = ThemeManager.CosmicAiDetection;
 
             FeatureConfigOverlay.Visibility = Visibility.Visible;
             MainContent.Effect = new System.Windows.Media.Effects.BlurEffect { Radius = 6 };
@@ -483,7 +497,7 @@ namespace AudioQualityChecker
             // Persist CD Rip Checker (scan-time log check) opt-in
             ThemeManager.RipLogCheckEnabled = FcChkRipLog.IsChecked == true;
 
-            bool wantsSHLabs = FcChkSHLabs.IsChecked == true;
+            bool wantsCosmic = FcChkCosmic.IsChecked == true;
 
             // Mark this version as configured
             string currentVersion = System.Reflection.Assembly.GetExecutingAssembly()
@@ -497,14 +511,14 @@ namespace AudioQualityChecker
 
             HideFeatureConfigOverlay();
 
-            // If SH Labs was just enabled and privacy not yet accepted, show privacy notice
-            if (wantsSHLabs && !ThemeManager.SHLabsPrivacyAccepted)
+            // If COSMIC was just enabled and its upload explanation not yet accepted, show it first
+            if (wantsCosmic && !ThemeManager.CosmicPrivacyAccepted)
             {
-                ShowSHLabsPrivacyOverlay();
+                ShowCosmicPrivacyOverlay();
                 return;
             }
 
-            ThemeManager.SHLabsAiDetection = wantsSHLabs;
+            ThemeManager.CosmicAiDetection = wantsCosmic;
             ThemeManager.SavePlayOptions();
         }
 
@@ -513,100 +527,243 @@ namespace AudioQualityChecker
             // Clicking outside does nothing — user must press Save
         }
 
-        private void FcChkSHLabs_Checked(object sender, RoutedEventArgs e)
+        private void FcChkCosmic_Checked(object sender, RoutedEventArgs e)
         {
-            // When user checks SH Labs on the feature config screen, show privacy notice
-            // if they haven't already accepted it. If they decline, uncheck the box.
-            if (!ThemeManager.SHLabsPrivacyAccepted)
+            // Checking COSMIC on the feature config screen shows its upload explanation first, if
+            // it hasn't been accepted. Declining unchecks the box.
+            if (!ThemeManager.CosmicPrivacyAccepted)
             {
-                _shLabsPrivacyFromFeatureConfig = true;
-                ShowSHLabsPrivacyOverlay();
+                _cosmicPrivacyFromFeatureConfig = true;
+                ShowCosmicPrivacyOverlay();
             }
         }
 
         // ═══════════════════════════════════════════
-        //  SH Labs Privacy Notice Overlay
+        //  COSMIC upload consent
         // ═══════════════════════════════════════════
 
-        private void ShowSHLabsPrivacyOverlay()
+        private void ShowCosmicPrivacyOverlay()
         {
-            SHLabsPrivacyOverlay.Visibility = Visibility.Visible;
+            CosmicPrivacyOverlay.Visibility = Visibility.Visible;
             MainContent.Effect = new System.Windows.Media.Effects.BlurEffect { Radius = 6 };
         }
 
-        private void HideSHLabsPrivacyOverlay()
+        private void HideCosmicPrivacyOverlay()
         {
-            SHLabsPrivacyOverlay.Visibility = Visibility.Collapsed;
+            CosmicPrivacyOverlay.Visibility = Visibility.Collapsed;
             // Only clear blur if feature config overlay is NOT still showing
             if (FeatureConfigOverlay.Visibility != Visibility.Visible)
                 MainContent.Effect = null;
         }
 
-        private void SHLabsPrivacyAccept_Click(object sender, RoutedEventArgs e)
+        private void CosmicPrivacyAccept_Click(object sender, RoutedEventArgs e)
         {
-            ThemeManager.SHLabsPrivacyAccepted = true;
-            ThemeManager.SHLabsAiDetection = true;
+            ThemeManager.CosmicPrivacyAccepted = true;
+            ThemeManager.CosmicAiDetection = true;
             ThemeManager.SavePlayOptions();
-            HideSHLabsPrivacyOverlay();
-            _shLabsPrivacyFromFeatureConfig = false;
+            HideCosmicPrivacyOverlay();
+            _cosmicPrivacyFromFeatureConfig = false;
+
+            if (!HasCosmicApiKey())
+                ShowThemedNotice("COSMIC is on", "Add your COSMIC API key in Settings > Analysis > AI Detection to start checking files.");
         }
 
-        private void SHLabsPrivacyDecline_Click(object sender, RoutedEventArgs e)
+        private void CosmicPrivacyDecline_Click(object sender, RoutedEventArgs e)
         {
-            // User declined — SH Labs stays off
-            ThemeManager.SHLabsAiDetection = false;
+            ThemeManager.CosmicAiDetection = false;
             ThemeManager.SavePlayOptions();
-            HideSHLabsPrivacyOverlay();
-            // If triggered from the feature config checkbox, uncheck it
-            if (_shLabsPrivacyFromFeatureConfig)
+            HideCosmicPrivacyOverlay();
+            if (_cosmicPrivacyFromFeatureConfig)
             {
-                FcChkSHLabs.IsChecked = false;
-                _shLabsPrivacyFromFeatureConfig = false;
+                FcChkCosmic.IsChecked = false;
+                _cosmicPrivacyFromFeatureConfig = false;
             }
         }
 
-        private void SHLabsPrivacyBackdrop_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        private void CosmicPrivacyBackdrop_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+            => CosmicPrivacyDecline_Click(sender, e);
+
+        private static bool HasCosmicApiKey() =>
+            !string.IsNullOrWhiteSpace(CredentialStore.Load().GetValueOrDefault(CosmicDetectionService.CredentialKey, ""));
+
+        private void CosmicLink_RequestNavigate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
         {
-            // Clicking outside = decline
-            SHLabsPrivacyDecline_Click(sender, e);
+            OpenFeedbackLink(e.Uri.AbsoluteUri);
+            e.Handled = true;
         }
 
         // ═══════════════════════════════════════════
-        //  SH Labs Scan Limit Overlay
+        //  COSMIC batch confirmation
         // ═══════════════════════════════════════════
 
-        private Task<bool> ShowSHLabsLimitOverlayAsync(string message, bool showCancel)
+        /// <summary>
+        /// Asks before a scan sends files to COSMIC, since each new submission spends a check or a
+        /// credit. True means check them.
+        /// </summary>
+        private Task<bool> ShowCosmicBatchOverlayAsync(int fileCount)
         {
             // AnalyzeAndAddFiles is fire-and-forget from most call sites, so a second scan can
-            // reach this while the first overlay is still up. Overwriting the field used to orphan
-            // the first awaiter — it never resumed, and its whole batch was silently never added.
-            // Resolve the outgoing one as cancelled so that batch ends deliberately instead.
-            _shLabsLimitTcs?.TrySetResult(false);
+            // reach this while the first overlay is still up. Resolve the outgoing one as "skip" so
+            // that batch still scans, just without COSMIC, instead of hanging forever.
+            _cosmicBatchTcs?.TrySetResult(false);
 
             var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _shLabsLimitTcs = tcs;
-            SHLabsLimitMessage.Text = message;
-            SHLabsLimitCancelBtn.Visibility = showCancel ? Visibility.Visible : Visibility.Collapsed;
-            SHLabsLimitOverlay.Visibility = Visibility.Visible;
+            _cosmicBatchTcs = tcs;
+            CosmicBatchMessage.Text = fileCount == 1
+                ? "1 file will be uploaded to COSMIC. This submission uses one check from your plan or one credit, including repeat recordings."
+                : $"{fileCount:N0} files will be uploaded to COSMIC. Each submission uses one check from your plan or one credit, including repeat recordings.";
+            CosmicBatchDontAsk.IsChecked = false;
+            CosmicBatchOverlay.Visibility = Visibility.Visible;
             return tcs.Task;
         }
 
-        private void HideSHLabsLimitOverlay(bool result)
+        private void HideCosmicBatchOverlay(bool result)
         {
-            SHLabsLimitOverlay.Visibility = Visibility.Collapsed;
-            var tcs = _shLabsLimitTcs;
-            _shLabsLimitTcs = null;
+            CosmicBatchOverlay.Visibility = Visibility.Collapsed;
+            if (result && CosmicBatchDontAsk.IsChecked == true)
+            {
+                ThemeManager.CosmicSkipBatchConfirm = true;
+                ThemeManager.SavePlayOptions();
+            }
+            var tcs = _cosmicBatchTcs;
+            _cosmicBatchTcs = null;
             tcs?.TrySetResult(result);
         }
 
-        private void SHLabsLimitOk_Click(object sender, RoutedEventArgs e)
-            => HideSHLabsLimitOverlay(true);
+        private void CosmicBatchOk_Click(object sender, RoutedEventArgs e) => HideCosmicBatchOverlay(true);
 
-        private void SHLabsLimitCancel_Click(object sender, RoutedEventArgs e)
-            => HideSHLabsLimitOverlay(false);
+        private void CosmicBatchSkip_Click(object sender, RoutedEventArgs e) => HideCosmicBatchOverlay(false);
 
-        private void SHLabsLimitBackdrop_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
-            => HideSHLabsLimitOverlay(false);
+        private void CosmicBatchBackdrop_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+            => HideCosmicBatchOverlay(false);
+
+        // ═══════════════════════════════════════════
+        //  Slow scan: skip the slower checks for one scan
+        // ═══════════════════════════════════════════
+
+        private TaskCompletionSource<bool>? _slowScanTcs;
+
+        /// <summary>
+        /// Asks whether to leave out the slower checks for a scan expected to run long. True means
+        /// skip them for this scan; false means scan with everything.
+        /// </summary>
+        private Task<bool> ShowSlowScanOverlayAsync(int fileCount, ScanEstimate full, ScanEstimate reduced,
+            IReadOnlyList<CheckCost> skippable)
+        {
+            // AnalyzeAndAddFiles is fire-and-forget from most call sites, so a second scan can reach this
+            // while the first prompt is still up. Resolve the outgoing one as "scan with everything"
+            // so that batch still starts instead of waiting forever.
+            _slowScanTcs?.TrySetResult(false);
+
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _slowScanTcs = tcs;
+            string files = fileCount == 1 ? "1 file" : $"{fileCount:N0} files";
+            SlowScanMessage.Text = $"{files} with your current checks should take {AnalysisCostTable.Describe(full.Duration)}. " +
+                $"Without the slower checks it should take {AnalysisCostTable.Describe(reduced.Duration)}."
+                + (full.IncludesUnmeasured ? " Local AI models add time that depends on what is installed." : "");
+            SlowScanChecks.Text = "Slower checks that would be skipped: " + string.Join(", ",
+                skippable.Select(check => $"{check.Label} ({AnalysisCostTable.TierLabel(check.Tier).ToLowerInvariant()})")) + ".";
+            SlowScanDontAsk.IsChecked = false;
+            SlowScanOverlay.Visibility = Visibility.Visible;
+            return tcs.Task;
+        }
+
+        private void HideSlowScanOverlay(bool skipSlowChecks, bool rememberChoice)
+        {
+            SlowScanOverlay.Visibility = Visibility.Collapsed;
+            if (rememberChoice && SlowScanDontAsk.IsChecked == true)
+            {
+                ThemeManager.SlowScanPromptEnabled = false;
+                ThemeManager.SavePlayOptions();
+            }
+            var tcs = _slowScanTcs;
+            _slowScanTcs = null;
+            tcs?.TrySetResult(skipSlowChecks);
+        }
+
+        private void SlowScanSkip_Click(object sender, RoutedEventArgs e) => HideSlowScanOverlay(true, true);
+
+        private void SlowScanFull_Click(object sender, RoutedEventArgs e) => HideSlowScanOverlay(false, true);
+
+        private void SlowScanBackdrop_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+            => HideSlowScanOverlay(false, false);
+
+        // ═══════════════════════════════════════════
+        //  COSMIC announcement
+        // ═══════════════════════════════════════════
+
+        private static bool _cosmicSetupReminderShown;
+
+        internal static bool ClaimCosmicSetupReminder(DateTime utcNow)
+        {
+            if (_cosmicSetupReminderShown || utcNow - ThemeManager.CosmicSetupReminderLastShownUtc < TimeSpan.FromHours(4))
+                return false;
+            _cosmicSetupReminderShown = true;
+            ThemeManager.CosmicSetupReminderLastShownUtc = utcNow;
+            ThemeManager.SavePlayOptions();
+            return true;
+        }
+
+        private void MaybeShowCosmicSetupReminder()
+        {
+            if (!ClaimCosmicSetupReminder(DateTime.UtcNow)) return;
+            ShowThemedNotice("COSMIC needs an API key",
+                "COSMIC is on but has no API key, so this scan skips it. Add your key in Settings > Analysis > AI Detection.");
+        }
+
+        /// <summary>Shows the announcement once without stacking overlays.</summary>
+        private void MaybeShowCosmicNotice()
+        {
+            if (ThemeManager.CosmicNoticeDismissed || !string.IsNullOrWhiteSpace(ThemeManager.CosmicNoticeShownVersion)) return;
+            string version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version is { } v
+                ? $"{v.Major}.{v.Minor}.{v.Build}" : "0.0.0";
+            if (_guidanceOpen || _fileShortcutOverlays.Any(overlay => overlay.IsVisible)) return;
+
+            ThemeManager.CosmicNoticeShownVersion = version;
+            ThemeManager.SavePlayOptions();
+            ShowCosmicNotice();
+        }
+
+        /// <summary>Opens the announcement on demand (Settings' "About COSMIC").</summary>
+        public void ShowCosmicNotice()
+        {
+            if (string.IsNullOrWhiteSpace(ThemeManager.CosmicNoticeShownVersion))
+            {
+                ThemeManager.CosmicNoticeShownVersion = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
+                ThemeManager.SavePlayOptions();
+            }
+            CosmicNoticeDontShow.IsChecked = ThemeManager.CosmicNoticeDismissed;
+            CosmicNoticeDontShow.Visibility = Visibility.Collapsed;
+            CosmicNoticeOverlay.Visibility = Visibility.Visible;
+        }
+
+        private void HideCosmicNotice()
+        {
+            CosmicNoticeOverlay.Visibility = Visibility.Collapsed;
+            bool dismissed = CosmicNoticeDontShow.IsChecked == true;
+            if (dismissed != ThemeManager.CosmicNoticeDismissed)
+            {
+                ThemeManager.CosmicNoticeDismissed = dismissed;
+                ThemeManager.SavePlayOptions();
+            }
+        }
+
+        private void CosmicNoticeVisit_Click(object sender, RoutedEventArgs e)
+        {
+            OpenFeedbackLink(CosmicDetectionService.SiteUrl);
+            HideCosmicNotice();
+        }
+
+        private void CosmicNoticeSetUp_Click(object sender, RoutedEventArgs e)
+        {
+            HideCosmicNotice();
+            OpenSettingsAtAiDetection();
+        }
+
+        private void CosmicNoticeClose_Click(object sender, RoutedEventArgs e) => HideCosmicNotice();
+
+        private void CosmicNoticeBackdrop_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+            => HideCosmicNotice();
 
         // ═══════════════════════════════════════════
         //  Footer Support Link

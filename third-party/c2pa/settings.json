@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "verify": {
+    "verify_after_reading": true,
+    "verify_trust": true,
+    "verify_timestamp_trust": true,
+    "ocsp_fetch": false,
+    "remote_manifest_fetch": false
+  },
+  "core": {
+    "allowed_network_hosts": []
+  }
+}

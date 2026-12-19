@@ -130,7 +130,7 @@ namespace AudioQualityChecker
             }
 
             if (!ErrorDialog.Confirm("Write Analysis to Files",
-                $"Write {options.Fields.Count} field(s) into {_files.Count} file(s)?",
+                $"Write {DisplayText.Count(options.Fields.Count, "field")} into {DisplayText.Count(_files.Count, "file")}?",
                 this)) return;
 
             _cts = new CancellationTokenSource();

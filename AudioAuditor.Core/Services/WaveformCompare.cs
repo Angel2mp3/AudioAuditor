@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace AudioQualityChecker.Services
 {
@@ -26,7 +27,11 @@ namespace AudioQualityChecker.Services
         /// cannot be opened or decoded.
         /// </summary>
         public static double[]? Load(string filePath)
+            => Load(filePath, CancellationToken.None);
+
+        public static double[]? Load(string filePath, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 var (disposable, samples, format) = AudioAnalyzer.OpenAudioFile(filePath);
@@ -42,6 +47,7 @@ namespace AudioQualityChecker.Services
                     int read;
                     while ((read = samples.Read(buffer, 0, buffer.Length)) > 0)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         int frames = read / channels;
                         for (int i = 0; i < frames; i++)
                         {
@@ -55,6 +61,7 @@ namespace AudioQualityChecker.Services
                     return result.ToArray();
                 }
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch
             {
                 return null;
@@ -94,7 +101,11 @@ namespace AudioQualityChecker.Services
         /// Compares the overlapping portion of two waveforms. Returns null when either is empty.
         /// </summary>
         public static WaveformComparison? Compare(double[] a, double[] b)
+            => Compare(a, b, CancellationToken.None);
+
+        public static WaveformComparison? Compare(double[] a, double[] b, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int length = Math.Min(a.Length, b.Length);
             if (length == 0) return null;
 
@@ -103,13 +114,14 @@ namespace AudioQualityChecker.Services
 
             for (int i = 0; i < length; i++)
             {
+                if ((i & 8191) == 0) cancellationToken.ThrowIfCancellationRequested();
                 double diff = Math.Abs(a[i] - b[i]);
                 if (diff > peakDiff) peakDiff = diff;
                 sumDiffSquared += diff * diff;
             }
 
             return new WaveformComparison(
-                Correlation(a, b, length),
+                Correlation(a, b, length, cancellationToken),
                 Math.Sqrt(sumDiffSquared / length),
                 peakDiff,
                 length);
@@ -120,11 +132,16 @@ namespace AudioQualityChecker.Services
         /// either signal is flat, since a constant has no correlation to measure against.
         /// </summary>
         public static double Correlation(double[] a, double[] b, int length)
+            => Correlation(a, b, length, CancellationToken.None);
+
+        public static double Correlation(double[] a, double[] b, int length, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             double sumA = 0, sumB = 0, sumAB = 0, sumA2 = 0, sumB2 = 0;
 
             for (int i = 0; i < length; i++)
             {
+                if ((i & 8191) == 0) cancellationToken.ThrowIfCancellationRequested();
                 sumA += a[i];
                 sumB += b[i];
                 sumAB += a[i] * b[i];

@@ -7,11 +7,23 @@ namespace AudioQualityChecker.Services
 {
     public static class AppPaths
     {
-        public static string AppDataDirectory => Path.Combine(GetBaseDirectory(Environment.SpecialFolder.ApplicationData, config: true), "AudioAuditor");
+        public static string AppDataDirectory => ResolveAppDataDirectory();
         public static string LocalAppDataDirectory => Path.Combine(GetBaseDirectory(Environment.SpecialFolder.LocalApplicationData, config: false), "AudioAuditor");
         public static string DocumentsDirectory => Path.Combine(GetDocumentsBaseDirectory(), "AudioAuditor");
 
         public static string AppDataPath(params string[] parts) => Combine(AppDataDirectory, parts);
+
+        private static string ResolveAppDataDirectory()
+        {
+            // Match the existing desktop settings override for caches, sessions and CLI defaults.
+            var overrideDir = Environment.GetEnvironmentVariable("AUDIOAUDITOR_SETTINGS_DIR");
+            if (!string.IsNullOrWhiteSpace(overrideDir))
+            {
+                try { return Path.GetFullPath(Environment.ExpandEnvironmentVariables(overrideDir)); }
+                catch { }
+            }
+            return Path.Combine(GetBaseDirectory(Environment.SpecialFolder.ApplicationData, config: true), "AudioAuditor");
+        }
 
         /// <summary>
         /// The folder holding the app's own executable — stable across runs, and the only sane place
@@ -33,6 +45,8 @@ namespace AudioQualityChecker.Services
 
         private static string ResolveExecutableDirectory()
         {
+            if (!OperatingSystem.IsWindows())
+                return ResolveNativeExecutableDirectory(Environment.ProcessPath, Assembly.GetEntryAssembly()?.GetName().Name, AppContext.BaseDirectory);
             string fallback = TrimSeparator(AppContext.BaseDirectory);
 
             string? exe = Environment.ProcessPath;
@@ -47,6 +61,15 @@ namespace AudioQualityChecker.Services
 
             string? dir = Path.GetDirectoryName(exe);
             return string.IsNullOrWhiteSpace(dir) ? fallback : TrimSeparator(dir);
+        }
+
+        internal static string ResolveNativeExecutableDirectory(string? executablePath, string? entryName, string baseDirectory)
+        {
+            string fallback = TrimSeparator(baseDirectory);
+            if (string.IsNullOrWhiteSpace(executablePath) || string.IsNullOrEmpty(entryName)
+                || !string.Equals(Path.GetFileName(executablePath), entryName, StringComparison.Ordinal)) return fallback;
+            string? directory = Path.GetDirectoryName(executablePath);
+            return string.IsNullOrWhiteSpace(directory) ? fallback : TrimSeparator(directory);
         }
 
         private static IReadOnlyList<string> BuildSidecarSearchDirectories()

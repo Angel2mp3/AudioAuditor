@@ -18,6 +18,8 @@ namespace AudioQualityChecker.Services
         public static string? ReleaseUrl { get; private set; }
         public static string? LatestDownloadUrl { get; private set; }
         public static string? LatestSha256Url { get; private set; }
+        public static string? LatestSignedManifestUrl { get; private set; }
+        public static ReleaseAnnouncement LatestAnnouncement { get; private set; } = ReleaseAnnouncement.Default;
 
         private const string RepoPrefix = "https://github.com/Angel2mp3/AudioAuditor/";
 
@@ -77,75 +79,96 @@ namespace AudioQualityChecker.Services
         /// <summary>
         /// Silently checks GitHub for the latest release. Returns true if a newer version is available.
         /// </summary>
-        public static async Task<bool> CheckForUpdateAsync(string currentVersion)
+        public static Task<bool> CheckForUpdateAsync(string currentVersion) => CheckForUpdateAsync(currentVersion, CancellationToken.None);
+
+        public static async Task<bool> CheckForUpdateAsync(string currentVersion, CancellationToken cancellationToken)
         {
             if (AudioAuditorSettings.OfflineMode) return false;
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Get, LatestReleaseUrl);
-                request.Headers.Add("User-Agent", "AudioAuditor-UpdateCheck");
-
-                using var response = await _http.SendAsync(request);
-                if (!response.IsSuccessStatusCode) return false;
-
-                // The release JSON is a few KB; anything far past that is not a release listing.
-                var json = await ReadCappedAsync(response.Content, 512 * 1024, CancellationToken.None);
+                var json = await FetchReleaseJsonAsync(_http, cancellationToken);
                 if (json == null) return false;
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
 
-                if (!root.TryGetProperty("tag_name", out var tagEl)) return false;
-                string tag = tagEl.GetString() ?? "";
-                // Strip leading 'v' if present
-                string latest = tag.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? tag[1..] : tag;
-
-                LatestVersion = latest;
-
-                // The release page link is opened in the user's browser, so it must actually point
-                // at this repository rather than wherever the response says.
-                string resolvedUrl = root.TryGetProperty("html_url", out var urlEl) ? urlEl.GetString() ?? "" : "";
-                if (!resolvedUrl.StartsWith(RepoPrefix, StringComparison.OrdinalIgnoreCase))
-                    resolvedUrl = RepoPrefix + "releases";
-                ReleaseUrl = resolvedUrl;
-
-                // Find asset download URLs
-                LatestDownloadUrl = null;
-                LatestSha256Url = null;
-                if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var asset in assetsEl.EnumerateArray())
-                    {
-                        string? name = asset.TryGetProperty("name", out var nameProp)
-                            ? nameProp.GetString() : null;
-                        string? dl = asset.TryGetProperty("browser_download_url", out var dlProp)
-                            ? dlProp.GetString() : null;
-                        if (name != null && dl != null)
-                        {
-                            if (name.Equals("AudioAuditor.exe", StringComparison.OrdinalIgnoreCase))
-                                LatestDownloadUrl = dl;
-                            else if (name.Equals("AudioAuditor.exe.sha256", StringComparison.OrdinalIgnoreCase))
-                                LatestSha256Url = dl;
-                        }
-                    }
-                }
-
-                // Both the binary and the hash it is checked against arrive in this same response,
-                // so the hash alone proves nothing about origin. Requiring both to be GitHub-hosted
-                // is what keeps the pair anchored. If either fails, drop both and fall back to
-                // sending the user to the release page instead of downloading anything.
-                if (!IsTrustedReleaseAssetUrl(LatestDownloadUrl) ||
-                    !IsTrustedReleaseAssetUrl(LatestSha256Url))
-                {
-                    LatestDownloadUrl = null;
-                    LatestSha256Url = null;
-                }
-
-                return IsNewer(latest, currentVersion);
+                return ApplyRelease(root, currentVersion);
             }
             catch
             {
                 return false;
             }
+        }
+
+        internal static async Task<string?> FetchReleaseJsonAsync(HttpClient client, CancellationToken cancellationToken)
+        {
+            const int limit = 512 * 1024;
+            using var request = new HttpRequestMessage(HttpMethod.Get, LatestReleaseUrl);
+            request.Headers.Add("User-Agent", "AudioAuditor-UpdateCheck");
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > limit) return null;
+            return await ReadCappedAsync(response.Content, limit, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Announcement metadata is optional; legacy asset selection stays independent of it.
+        internal static bool ApplyRelease(JsonElement root, string currentVersion)
+        {
+            LatestAnnouncement = ReleaseAnnouncement.Default;
+
+            if (!root.TryGetProperty("tag_name", out var tagEl)) return false;
+            string tag = tagEl.GetString() ?? "";
+            // Strip leading 'v' if present
+            string latest = tag.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? tag[1..] : tag;
+
+            LatestVersion = latest;
+            if (root.TryGetProperty("body", out var body) && body.ValueKind == JsonValueKind.String)
+            {
+                try { LatestAnnouncement = ReleaseAnnouncement.Parse(body.GetString()); }
+                catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { }
+            }
+
+            // The release page link is opened in the user's browser, so it must actually point
+            // at this repository rather than wherever the response says.
+            string resolvedUrl = root.TryGetProperty("html_url", out var urlEl) ? urlEl.GetString() ?? "" : "";
+            if (!resolvedUrl.StartsWith(RepoPrefix, StringComparison.OrdinalIgnoreCase))
+                resolvedUrl = RepoPrefix + "releases";
+            ReleaseUrl = resolvedUrl;
+
+            // Find asset download URLs
+            LatestDownloadUrl = null;
+            LatestSha256Url = null;
+            LatestSignedManifestUrl = null;
+            if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var asset in assetsEl.EnumerateArray())
+                {
+                    string? name = asset.TryGetProperty("name", out var nameProp)
+                        ? nameProp.GetString() : null;
+                    string? dl = asset.TryGetProperty("browser_download_url", out var dlProp)
+                        ? dlProp.GetString() : null;
+                    if (name != null && dl != null)
+                    {
+                        if (name.Equals("AudioAuditor.exe", StringComparison.OrdinalIgnoreCase))
+                            LatestDownloadUrl = dl;
+                        else if (name.Equals("AudioAuditor.exe.sha256", StringComparison.OrdinalIgnoreCase))
+                            LatestSha256Url = dl;
+                        else if (name.Equals(UpdateMetadata.ManifestName, StringComparison.Ordinal) && IsTrustedReleaseAssetUrl(dl))
+                            LatestSignedManifestUrl = dl;
+                    }
+                }
+            }
+
+            // Both the binary and the hash it is checked against arrive in this same response,
+            // so the hash alone proves nothing about origin. Requiring both to be GitHub-hosted
+            // is what keeps the pair anchored. If either fails, drop both and fall back to
+            // sending the user to the release page instead of downloading anything.
+            if (!IsTrustedReleaseAssetUrl(LatestDownloadUrl) ||
+                !IsTrustedReleaseAssetUrl(LatestSha256Url))
+            {
+                LatestDownloadUrl = null;
+                LatestSha256Url = null;
+            }
+
+            return IsNewer(latest, currentVersion);
         }
 
         /// <summary>

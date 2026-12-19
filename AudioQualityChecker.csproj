@@ -2,19 +2,28 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows10.0.17763.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.17763.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <RootNamespace>AudioQualityChecker</RootNamespace>
     <AssemblyName>AudioAuditor</AssemblyName>
-    <Version>2.0.0</Version>
-    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <Version>3.0.0</Version>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
     <ApplicationIcon>Resources\app.ico</ApplicationIcon>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
 
   <!-- Exclude sub-projects from being compiled by this project -->
+  <ItemGroup>
+    <Compile Remove="AudioAuditor.TrueHd*/**;_local/**" />
+    <Page Remove="AudioAuditor.TrueHd*/**;_local/**" />
+    <ApplicationDefinition Remove="AudioAuditor.TrueHd*/**;_local/**" />
+    <Resource Remove="AudioAuditor.TrueHd*/**;_local/**" />
+    <EmbeddedResource Remove="AudioAuditor.TrueHd*/**;_local/**" />
+    <Content Remove="AudioAuditor.TrueHd*/**;_local/**" />
+    <None Remove="AudioAuditor.TrueHd*/**;_local/**" />
+  </ItemGroup>
   <ItemGroup>
     <Compile Remove="AudioAuditorCLI\**" />
     <None Remove="AudioAuditorCLI\**" />
@@ -25,27 +34,23 @@
     <Page Remove="AudioAuditor.Avalonia\**" />
     <Compile Remove="AudioAuditorMac\**" />
     <None Remove="AudioAuditorMac\**" />
-    <!-- Gitignored scratch. archive/ holds deliberately-removed code that no longer compiles,
-         and the default **/*.cs glob was picking it up and failing the build. -->
-    <Compile Remove="dev-tests\**" />
-    <None Remove="dev-tests\**" />
-    <Compile Remove="AudioAuditor.Tests\**" />
-    <None Remove="AudioAuditor.Tests\**" />
+    <!-- Local folders that may hold .cs or .xaml files are not application sources. -->
     <Compile Remove="AudioAuditor.Core.Tests\**" />
     <None Remove="AudioAuditor.Core.Tests\**" />
     <Compile Remove="AudioAuditor.Windows.Tests\**" />
     <None Remove="AudioAuditor.Windows.Tests\**" />
-    <Compile Remove="icon-test\**" />
-    <None Remove="icon-test\**" />
     <Compile Remove="temp\**" />
     <None Remove="temp\**" />
     <EmbeddedResource Remove="temp\**" />
     <Page Remove="temp\**" />
     <Compile Remove="archive\**" />
     <None Remove="archive\**" />
-    <Compile Remove="Experimental-Builds\**" />
-    <None Remove="Experimental-Builds\**" />
-    <Page Remove="Experimental-Builds\**" />
+    <!-- A backup holds a second copy of Windows/, which would compile into the same partial classes. -->
+    <Compile Remove="backups\**" />
+    <None Remove="backups\**" />
+    <EmbeddedResource Remove="backups\**" />
+    <Page Remove="backups\**" />
+    <Resource Remove="backups\**" />
   </ItemGroup>
 
   <ItemGroup>
@@ -68,6 +73,9 @@
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>AudioAuditor.Windows.Tests</_Parameter1>
     </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>AudioAuditor.Windows.RegressionTests</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
 
   <!-- Third-party license/notice files, embedded into the exe so the Credits window can open
@@ -76,20 +84,24 @@
     <Resource Include="Third.Party.Notices\**\*.txt" />
   </ItemGroup>
 
-  <!-- Bundled FFmpeg (LGPL build) for audio conversion, invoked as a separate process.
-       Drop the executable into third-party\ffmpeg\. The wildcard keeps the build working
-       before the binary is added, and copies it next to the app (where FindFfmpeg looks). -->
+  <!-- Optional user-supplied FFmpeg sidecar for audio conversion, invoked separately.
+       The wildcard copies the drop-in folder and its instructions next to the app. -->
   <ItemGroup>
     <None Include="third-party\ffmpeg\**\*" CopyToOutputDirectory="PreserveNewest"
           Link="third-party\ffmpeg\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
-  <!-- Bundled cambia (MIT) CD rip-log checker, invoked as a separate process by the
-       CD Rip Checker. Drop the executable into third-party\cambia\; the wildcard copies it
-       next to the app (where RipLogCheckService.FindCambia looks). -->
+  <!-- Optional user-supplied cambia sidecar, invoked separately by the CD Rip Checker.
+       The wildcard copies the drop-in folder and its instructions next to the app. -->
   <ItemGroup>
     <None Include="third-party\cambia\**\*" CopyToOutputDirectory="PreserveNewest"
           Link="third-party\cambia\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- Official C2PA verifier, invoked as a separate process for cryptographic provenance checks. -->
+  <ItemGroup>
+    <None Include="third-party\c2pa\**\*" CopyToOutputDirectory="PreserveNewest"
+          Link="third-party\c2pa\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>
@@ -104,6 +116,10 @@
     <Resource Include="Resources\Soundcloud.png" />
     <Resource Include="Resources\Deezer.png" />
     <Resource Include="Resources\last.fm.png" />
+    <Resource Include="Resources\cosmic-logo.png" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)AudioAuditor.TrueHd.Worker/AudioAuditor.TrueHd.Worker.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
 </Project>

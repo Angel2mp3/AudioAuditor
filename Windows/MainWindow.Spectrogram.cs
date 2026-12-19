@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -41,6 +41,21 @@ namespace AudioQualityChecker
         //  Spectrogram
         // ═══════════════════════════════════════════
 
+        internal bool TryGetSpectrogramPlaybackPosition(AudioFileInfo file, out double seconds)
+        {
+            seconds = 0;
+            if (!ReferenceEquals(_playbackTrack, file) || _playbackLoadCts != null || (!_player.IsPlaying && !_player.IsPaused)) return false;
+            seconds = _player.CurrentPosition.TotalSeconds;
+            return true;
+        }
+
+        internal bool TrySeekSpectrogram(AudioFileInfo file, double seconds)
+        {
+            if (!TryGetSpectrogramPlaybackPosition(file, out _)) return false;
+            CommitPlayerSeek(Math.Clamp(seconds, 0, Math.Max(0, _player.TotalDuration.TotalSeconds)));
+            return true;
+        }
+
         // Spectrogram serialization to prevent concurrent file access issues
         private readonly SemaphoreSlim _spectrogramSemaphore = new(1, 1);
 
@@ -48,11 +63,52 @@ namespace AudioQualityChecker
         // must never strand the "Generating…" spinner that a newer request now owns.
         private int _spectrogramRequestId;
 
-        private async void FileGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        // Stops an in-flight request from painting over a state that no longer wants it (Clear All,
+        // or a corrupt row's "Cannot generate" message); the reqId check drops its result.
+        private void InvalidateSpectrogramRequest()
         {
-            if (FileGrid.SelectedItem is not AudioFileInfo selectedFile)
+            _spectrogramCts?.Cancel();
+            _spectrogramRequestId++;
+        }
+
+        private async void FileGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+            => await RenderSelectedSpectrogramAsync(FileGrid.SelectedItem as AudioFileInfo, debounce: true);
+
+        // A render asked for while the strip could not be seen, to run when it can.
+        private bool _spectrogramRenderDeferred;
+
+        // Now Playing covers the library, or the window is minimized or in the tray: nobody can see
+        // the strip. Every track change selects a row, and each selection used to run a full spectrum
+        // pass for an image no one was looking at.
+        private bool IsSpectrogramStripHidden() =>
+            !NowPlayingWorkCoordinator.CanRenderLibrarySpectrogram(CaptureNowPlayingWorkState());
+
+        private void FlushDeferredSpectrogram()
+        {
+            if (!_spectrogramRenderDeferred || IsSpectrogramStripHidden()) return;
+            _spectrogramRenderDeferred = false;
+            ObserveUiTask(RenderSelectedSpectrogramAsync(FileGrid.SelectedItem as AudioFileInfo ?? _currentSpectrogramFile, debounce: false),
+                nameof(RenderSelectedSpectrogramAsync));
+        }
+
+        private async Task RenderSelectedSpectrogramAsync(AudioFileInfo? selectedFile, bool debounce)
+        {
+            ClearStripDetail();
+            if (selectedFile == null)
             {
+                InvalidateSpectrogramRequest();
                 SpectrogramPlaceholder.Text = "Select a file to view its spectrogram";
+                SpectrogramPlaceholder.Visibility = Visibility.Visible;
+                SpectrogramLoading.Visibility = Visibility.Collapsed;
+                SpectrogramPanel.Visibility = Visibility.Collapsed;
+                _currentSpectrogramFile = null;
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(selectedFile.ImportedReportPath) && selectedFile.ImportedAudioUnavailable)
+            {
+                InvalidateSpectrogramRequest();
+                SpectrogramPlaceholder.Text = "Source audio is unavailable. Saved report results remain available.";
                 SpectrogramPlaceholder.Visibility = Visibility.Visible;
                 SpectrogramLoading.Visibility = Visibility.Collapsed;
                 SpectrogramPanel.Visibility = Visibility.Collapsed;
@@ -62,6 +118,7 @@ namespace AudioQualityChecker
 
             if (selectedFile.Status == AudioStatus.Corrupt)
             {
+                InvalidateSpectrogramRequest();
                 SpectrogramPlaceholder.Text = $"Cannot generate spectrogram — {selectedFile.ErrorMessage}";
                 SpectrogramPlaceholder.Visibility = Visibility.Visible;
                 SpectrogramLoading.Visibility = Visibility.Collapsed;
@@ -70,12 +127,27 @@ namespace AudioQualityChecker
                 return;
             }
 
+            _currentSpectrogramFile = selectedFile;
+            object selectionAtRequest = FileGrid.SelectedItem;
             _spectrogramCts?.Cancel();
             _spectrogramCts = new CancellationTokenSource();
             var token = _spectrogramCts.Token;
+            bool renderLinear = _spectrogramLinearScale, renderHiFi = ThemeManager.SpectrogramHiFiMode,
+                renderEnd = _spectrogramEndZoom;
+            var renderOptions = ThemeManager.SpectrogramStripOptions.ForFile(selectedFile) with { Parallelism = ThemeManager.MaxConcurrency };
+            var renderChannel = _spectrogramChannel;
+            string audioPath = CueVirtualTracks.AudioPath(selectedFile);
             int reqId = ++_spectrogramRequestId;
 
             SpectrogramPlaceholder.Visibility = Visibility.Collapsed;
+
+            // Hidden strip: the request above already cancelled any render in flight. Remember the
+            // selection and draw it when the strip is next visible.
+            if (!_visualizerMode && IsSpectrogramStripHidden())
+            {
+                _spectrogramRenderDeferred = true;
+                return;
+            }
 
             // In visualizer mode, show visualizer immediately instead of "Generating spectrogram..."
             if (_visualizerMode)
@@ -100,25 +172,28 @@ namespace AudioQualityChecker
                     SpectrogramTitle.Text = BuildSpectrogramTitle(selectedFile);
                     _currentSpectrogramFile = selectedFile;
                 }
+                return;
             }
             else
             {
-                SpectrogramLoading.Visibility = Visibility.Visible;
-                SpectrogramPanel.Visibility = Visibility.Collapsed;
+                bool hasImage = SpectrogramImage.Source != null;
+                SpectrogramLoading.Visibility = hasImage ? Visibility.Collapsed : Visibility.Visible;
+                SpectrogramPanel.Visibility = hasImage ? Visibility.Visible : Visibility.Collapsed;
+                SpectrogramImage.Opacity = 0.45;
+                SpectrogramTitle.Text = "Generating spectrogram...";
             }
 
             // Debounce rapid selection changes. If the selection moved on during the delay, a
             // newer request is already running and owns the spectrogram UI, so just bail out.
             // (We intentionally no longer skip on double-click: playback starts on its own path,
             // and skipping here left the "Generating…" spinner stranded for every played file.)
-            var fileAtSelection = selectedFile;
-            await Task.Delay(200);
-            if (FileGrid.SelectedItem != fileAtSelection) return;
+            if (debounce) await Task.Delay(200);
+            if (token.IsCancellationRequested || reqId != _spectrogramRequestId || FileGrid.SelectedItem != selectionAtRequest) return;
 
             try
             {
                 // Check in-memory spectrogram cache first
-                string spectCacheKey = $"{fileAtSelection.FilePath}|{_spectrogramLinearScale}|{_spectrogramChannel}|{ThemeManager.SpectrogramMagmaColormap}|{ThemeManager.SpectrogramHiFiMode}|{_spectrogramEndZoom}";
+                string spectCacheKey = await Task.Run(() => SpectrogramCacheKey(audioPath, renderLinear, renderChannel, renderEnd, renderHiFi, renderOptions), token);
                 BitmapSource? bitmap;
                 if (_spectrogramCache.TryGetValue(spectCacheKey, out var cachedBitmap))
                 {
@@ -134,12 +209,7 @@ namespace AudioQualityChecker
                     try
                     {
                         bitmap = await Task.Run(() =>
-                            SpectrogramGenerator.Generate(selectedFile.FilePath, 1200, 400,
-                                _spectrogramLinearScale, _spectrogramChannel,
-                                _spectrogramEndZoom ? 10 : 0,
-                                ThemeManager.SpectrogramHiFiMode,
-                                ThemeManager.SpectrogramMagmaColormap,
-                                token), token);
+                            SpectrogramGenerator.GenerateChecked(audioPath, renderOptions, 1200, 400, renderLinear, renderChannel, renderEnd ? 10 : 0, renderHiFi, token), token);
                     }
                     finally
                     {
@@ -164,6 +234,7 @@ namespace AudioQualityChecker
                 if (bitmap != null)
                 {
                     SpectrogramImage.Source = bitmap;
+                    SpectrogramImage.Opacity = 1;
                     _currentSpectrogramFile = selectedFile;
                     _spectrogramZoomLevel = 1.0;
                     UpdateZoomButton();
@@ -193,28 +264,7 @@ namespace AudioQualityChecker
                         SpectrogramTitle.Text = BuildSpectrogramTitle(selectedFile);
                     }
 
-                    int nyquist = selectedFile.SampleRate / 2;
-
-                    if (_spectrogramLinearScale)
-                    {
-                        FreqLabelTop.Text = $"{nyquist:N0} Hz";
-                        FreqLabelUpperMid.Text = $"{(int)(nyquist * 0.75):N0} Hz";
-                        FreqLabelMid.Text = $"{(int)(nyquist * 0.50):N0} Hz";
-                        FreqLabelLowerMid.Text = $"{(int)(nyquist * 0.25):N0} Hz";
-                        FreqLabelBot.Text = "0 Hz";
-                    }
-                    else
-                    {
-                        double logMin = Math.Log10(20.0);
-                        double logMax = Math.Log10(nyquist);
-                        double logRange = logMax - logMin;
-
-                        FreqLabelTop.Text = $"{nyquist:N0} Hz";
-                        FreqLabelUpperMid.Text = $"{(int)Math.Pow(10, logMin + 0.75 * logRange):N0} Hz";
-                        FreqLabelMid.Text = $"{(int)Math.Pow(10, logMin + 0.5 * logRange):N0} Hz";
-                        FreqLabelLowerMid.Text = $"{(int)Math.Pow(10, logMin + 0.25 * logRange):N0} Hz";
-                        FreqLabelBot.Text = "20 Hz";
-                    }
+                    ApplySpectrogramLabels(bitmap);
 
                     SpectrogramLoading.Visibility = Visibility.Collapsed;
                     SpectrogramPanel.Visibility = Visibility.Visible;
@@ -268,10 +318,12 @@ namespace AudioQualityChecker
                     SpectrogramPlaceholder.Visibility = Visibility.Visible;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                if (!token.IsCancellationRequested)
+                if (!token.IsCancellationRequested && reqId == _spectrogramRequestId)
                 {
+                    string? missingSource = MissingSpectrogramSourceMessage(audioPath);
+                    SpectrogramFailed(ex, logError: missingSource == null);
                     SpectrogramLoading.Visibility = Visibility.Collapsed;
 
                     if (_visualizerMode)
@@ -285,7 +337,7 @@ namespace AudioQualityChecker
                     }
                     else
                     {
-                        SpectrogramPlaceholder.Text = "Error generating spectrogram";
+                        SpectrogramPlaceholder.Text = missingSource ?? "Could not generate spectrogram: " + ex.Message;
                         SpectrogramPlaceholder.Visibility = Visibility.Visible;
                     }
                 }

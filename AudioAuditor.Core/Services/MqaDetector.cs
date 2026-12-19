@@ -1,7 +1,9 @@
+using AudioQualityChecker.Services.Analysis;
 using System;
 using System.IO;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
+using System.Buffers;
 
 namespace AudioQualityChecker.Services
 {
@@ -52,13 +54,13 @@ namespace AudioQualityChecker.Services
         /// <summary>
         /// Extract bits from XOR'd stereo channels.
         /// </summary>
-        private static int ExtractBits(int[] leftChannel, int[] rightChannel,
+        private static int ExtractBits(int[] leftChannel, int[] rightChannel, int frameCount,
             int startPos, int numBits, int bitPosition)
         {
             int result = 0;
             for (int i = 0; i < numBits; i++)
             {
-                if (startPos + i < leftChannel.Length)
+                if (startPos + i < frameCount)
                 {
                     int left = leftChannel[startPos + i];
                     int right = rightChannel[startPos + i];
@@ -73,13 +75,25 @@ namespace AudioQualityChecker.Services
         /// Detect MQA encoding by analyzing raw PCM audio samples.
         /// Looks for the 36-bit MQA sync word embedded in the XOR of stereo channels.
         /// </summary>
-        public static MqaResult? Detect(string filePath, TagLib.File? sharedTagFile = null, bool runAudioSampleAnalysis = true)
+        public static MqaResult? Detect(string filePath, TagLib.File? sharedTagFile = null, bool runAudioSampleAnalysis = true) =>
+            Detect(filePath, sharedTagFile, runAudioSampleAnalysis, null);
+
+        internal static MqaResult? Detect(string filePath, TagLib.File? sharedTagFile,
+            bool runAudioSampleAnalysis, SharedAudioSource? shared, CancellationToken token = default)
         {
+            token.ThrowIfCancellationRequested();
             // Fast-skip: callers pass runAudioSampleAnalysis=false for files that can't possibly
             // be MQA (non-stereo, non-44.1k/48k, lossy formats). Saves a decoder open + bit scan.
             if (runAudioSampleAnalysis)
             {
-                var result = DetectFromAudioSamples(filePath, sharedTagFile);
+                MqaResult? result;
+                if (shared != null && shared.TryRewind())
+                {
+                    try { result = DetectFromSampleProvider(filePath, sharedTagFile, shared.Samples, shared.Format, token); }
+                    catch (OperationCanceledException) { throw; }
+                    catch { result = DetectFromAudioSamples(filePath, sharedTagFile, token); }
+                }
+                else result = DetectFromAudioSamples(filePath, sharedTagFile, token);
                 if (result != null) return result;
             }
 
@@ -87,10 +101,11 @@ namespace AudioQualityChecker.Services
             return DetectFromMetadata(filePath, sharedTagFile);
         }
 
-        private static MqaResult? DetectFromAudioSamples(string filePath, TagLib.File? sharedTagFile = null)
+        private static MqaResult? DetectFromAudioSamples(string filePath, TagLib.File? sharedTagFile, CancellationToken token)
         {
             try
             {
+                token.ThrowIfCancellationRequested();
                 IDisposable? reader = null;
                 WaveFormat waveFormat;
                 ISampleProvider sampleProvider;
@@ -122,11 +137,12 @@ namespace AudioQualityChecker.Services
 #else
                     try
                     {
-                        var (d, sp, fmt) = AudioAnalyzer.OpenAudioFile(filePath);
+                        var (d, sp, fmt) = AudioAnalyzer.OpenAudioFile(filePath, token);
                         reader = d;
                         sampleProvider = sp;
                         waveFormat = fmt;
                     }
+                    catch (OperationCanceledException) { throw; }
                     catch
                     {
                         return null;
@@ -136,43 +152,68 @@ namespace AudioQualityChecker.Services
 
                 using (reader)
                 {
-                    // MQA requires stereo (2 channels)
-                    if (waveFormat.Channels != 2)
-                        return null;
-
-                    int sampleRate = waveFormat.SampleRate;
-                    // Only scan first 3 seconds for performance
-                    int maxSamples = Math.Min(sampleRate * 3, sampleRate * 10);
-
-                    // Read interleaved float samples (L, R, L, R, ...)
-                    float[] buffer = new float[maxSamples * 2];
-                    int samplesRead = sampleProvider.Read(buffer, 0, buffer.Length);
-                    int frameCount = samplesRead / 2;
-
-                    if (frameCount < 100) return null;
-
-                    // Convert to int32 arrays (separate channels)
-                    // Scale float [-1,1] to int32 range
-                    int[] left = new int[frameCount];
-                    int[] right = new int[frameCount];
-
-                    for (int i = 0; i < frameCount; i++)
-                    {
-                        left[i] = (int)(buffer[i * 2] * 2147483647.0f);
-                        right[i] = (int)(buffer[i * 2 + 1] * 2147483647.0f);
-                    }
-
-                    var result = ScanSamplesForSync(left, right, frameCount);
-                    if (result == null) return null;
-
-                    // Embedded MQA found: enrich with the encoder name from tags if present.
-                    result.Encoder = ReadEmbeddedEncoder(filePath, sharedTagFile);
-                    return result;
+                    return DetectFromSampleProvider(filePath, sharedTagFile, sampleProvider, waveFormat, token);
                 }
             }
+            catch (OperationCanceledException) { throw; }
             catch
             {
                 return null;
+            }
+        }
+
+        internal static MqaResult? DetectFromSampleProvider(string filePath, TagLib.File? sharedTagFile,
+            ISampleProvider sampleProvider, WaveFormat waveFormat, CancellationToken token)
+        {
+            // MQA requires stereo (2 channels)
+            if (waveFormat.Channels != 2)
+                return null;
+
+            int sampleRate = waveFormat.SampleRate;
+            // Only scan first 3 seconds for performance
+            int maxSamples = Math.Min(sampleRate * 3, sampleRate * 10);
+
+            // Read interleaved float samples (L, R, L, R, ...)
+            float[] buffer = ArrayPool<float>.Shared.Rent(maxSamples * 2);
+            int[]? left = null, right = null;
+            try
+            {
+                int samplesRead = 0;
+                while (samplesRead < maxSamples * 2)
+                {
+                    token.ThrowIfCancellationRequested();
+                    int read = sampleProvider.Read(buffer, samplesRead, Math.Min(8192, maxSamples * 2 - samplesRead));
+                    if (read <= 0) break;
+                    samplesRead += read;
+                }
+                int frameCount = samplesRead / 2;
+
+                if (frameCount < 100) return null;
+
+                // Convert to int32 arrays (separate channels)
+                // Scale float [-1,1] to int32 range
+                left = ArrayPool<int>.Shared.Rent(frameCount);
+                right = ArrayPool<int>.Shared.Rent(frameCount);
+
+                for (int i = 0; i < frameCount; i++)
+                {
+                    if ((i & 8191) == 0) token.ThrowIfCancellationRequested();
+                    left[i] = (int)(buffer[i * 2] * 2147483647.0f);
+                    right[i] = (int)(buffer[i * 2 + 1] * 2147483647.0f);
+                }
+
+                var result = ScanSamplesForSync(left, right, frameCount, token);
+                if (result == null) return null;
+
+                // Embedded MQA found: enrich with the encoder name from tags if present.
+                result.Encoder = ReadEmbeddedEncoder(filePath, sharedTagFile);
+                return result;
+            }
+            finally
+            {
+                if (right != null) ArrayPool<int>.Shared.Return(right);
+                if (left != null) ArrayPool<int>.Shared.Return(left);
+                ArrayPool<float>.Shared.Return(buffer);
             }
         }
 
@@ -190,6 +231,9 @@ namespace AudioQualityChecker.Services
         /// can be unit-tested with synthetic signals.
         /// </summary>
         public static MqaResult? ScanSamplesForSync(int[] left, int[] right, int frameCount)
+            => ScanSamplesForSync(left, right, frameCount, default);
+
+        private static MqaResult? ScanSamplesForSync(int[] left, int[] right, int frameCount, CancellationToken token)
         {
             // Check multiple bit positions (16-23)
             for (int bitPos = 16; bitPos < 24; bitPos++)
@@ -200,6 +244,7 @@ namespace AudioQualityChecker.Services
 
                 for (int i = 0; i < frameCount; i++)
                 {
+                    if ((i & 8191) == 0) token.ThrowIfCancellationRequested();
                     // XOR samples and extract bit at current position
                     int bit = (int)(((uint)(left[i] ^ right[i]) >> bitPos) & 1);
 
@@ -217,11 +262,11 @@ namespace AudioQualityChecker.Services
                             // Decode from the first sync occurrence (every frame carries the
                             // same fields, so the first one is representative).
                             // Extract original sample rate (4 bits at sync+3)
-                            int sampleRateCode = ExtractBits(left, right, firstSyncPos + 3, 4, bitPos);
+                            int sampleRateCode = ExtractBits(left, right, frameCount, firstSyncPos + 3, 4, bitPos);
                             int originalSr = DecodeSampleRate(sampleRateCode);
 
                             // Extract provenance (5 bits at sync+29) for MQA Studio detection
-                            int provenance = ExtractBits(left, right, firstSyncPos + 29, 5, bitPos);
+                            int provenance = ExtractBits(left, right, frameCount, firstSyncPos + 29, 5, bitPos);
                             bool isStudio = provenance > 8;
 
                             return new MqaResult
@@ -270,6 +315,13 @@ namespace AudioQualityChecker.Services
                         if (mqaEnc != null && mqaEnc.Length > 0 && !string.IsNullOrEmpty(mqaEnc[0]))
                             return mqaEnc[0];
                     }
+                    else if (MatroskaTagFields.IsMatroska(tagFile))
+                    {
+                        // FLAC-in-MKA carries the same keys, as Matroska SimpleTags.
+                        string? enc = MatroskaTagFields.Get(tagFile, "ENCODER")
+                                   ?? MatroskaTagFields.Get(tagFile, "MQAENCODER");
+                        if (!string.IsNullOrEmpty(enc)) return enc;
+                    }
                 }
                 finally { ownedTagFile?.Dispose(); }
             }
@@ -303,6 +355,14 @@ namespace AudioQualityChecker.Services
                     if (enc != null && enc.Length > 0) encoder = enc[0] ?? "";
                     if (mqaEnc != null && mqaEnc.Length > 0) mqaEncoder = mqaEnc[0] ?? "";
                     if (origSr != null && origSr.Length > 0) originalSr = origSr[0] ?? "";
+                }
+                else if (MatroskaTagFields.IsMatroska(tagFile))
+                {
+                    // Matroska keeps the same keys as SimpleTags, so MQA-in-MKA is detectable
+                    // by exactly the same evidence once it is read at the right level.
+                    encoder = MatroskaTagFields.Get(tagFile, "ENCODER") ?? "";
+                    mqaEncoder = MatroskaTagFields.Get(tagFile, "MQAENCODER") ?? "";
+                    originalSr = MatroskaTagFields.Get(tagFile, "ORIGINALSAMPLERATE") ?? "";
                 }
 
                 bool isMqa = false;

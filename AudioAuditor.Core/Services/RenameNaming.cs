@@ -43,7 +43,8 @@ namespace AudioQualityChecker.Services
             switch (patternIndex)
             {
                 case 0:
-                    if (file.ReportedBitrate <= 0) return null;
+                    // The pattern labels the file FAKE, so it only applies to files that are.
+                    if (file.Status != AudioStatus.Fake || file.ReportedBitrate <= 0) return null;
                     suffix = $"[FAKE {file.ReportedBitrate}kbps]";
                     break;
                 case 1:

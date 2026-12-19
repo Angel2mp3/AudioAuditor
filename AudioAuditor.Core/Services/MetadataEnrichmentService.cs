@@ -134,6 +134,13 @@ public sealed class MetadataCandidate
 
 public sealed class MetadataEnrichmentChange
 {
+    public string SourceFilePath { get; set; } = "";
+    public string SourceFileName => string.IsNullOrWhiteSpace(SourceFilePath) ? "Pasted text" : Path.GetFileName(SourceFilePath);
+    public bool RequiresMatchReview { get; set; }
+    public bool SourceChosenByUser { get; set; }
+    public string MatchDescription => SourceChosenByUser ? "Chosen source" : RequiresMatchReview ? $"Review ({Confidence:P0})" : $"{Confidence:P0}";
+    public string Result { get; set; } = "";
+    public TagLib.IPicture[]? LocalPictures { get; set; }
     public string FilePath { get; set; } = "";
     public string FileName { get; set; } = "";
     public MetadataEnrichmentField Field { get; set; }
@@ -168,6 +175,7 @@ public sealed class MetadataEnrichmentPreview
 
 public sealed class MetadataEnrichmentApplySummary
 {
+    public bool Cancelled { get; set; }
     public int FilesChanged { get; set; }
     public int ChangesApplied { get; set; }
     public int FailedFiles { get; set; }
@@ -292,7 +300,7 @@ public sealed class MetadataEnrichmentService
                         };
                     }
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
                     throw;
                 }
@@ -301,7 +309,7 @@ public sealed class MetadataEnrichmentService
                     preview = new MetadataEnrichmentPreview
                     {
                         File = file,
-                        Status = ex.Message,
+                        Status = ex is OperationCanceledException ? "The request timed out." : ex.Message,
                         HadProviderErrors = true
                     };
                 }
@@ -343,39 +351,48 @@ public sealed class MetadataEnrichmentService
         _ => $"Error: {preview.Status}"
     };
 
-    public async Task<MetadataEnrichmentApplySummary> ApplyAsync(
+    public Task<MetadataEnrichmentApplySummary> ApplyAsync(
+        IEnumerable<MetadataEnrichmentChange> selectedChanges, bool createBackups, CancellationToken ct = default)
+    {
+        var snapshot = selectedChanges.Where(c => c.IsSelected).Select(MetadataTransferService.Clone).ToArray();
+        return Task.Run(() => ApplyCoreAsync(snapshot, createBackups, ct));
+    }
+
+    private async Task<MetadataEnrichmentApplySummary> ApplyCoreAsync(
         IEnumerable<MetadataEnrichmentChange> selectedChanges,
         bool createBackups,
         CancellationToken ct = default)
     {
+        var snapshot = selectedChanges.Where(c => c.IsSelected).ToList();
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var invalid = MetadataTransferService.ValidateNumbers(snapshot);
+        if (invalid.Count > 0)
+        {
+            var rejected = new MetadataEnrichmentApplySummary();
+            rejected.Errors.AddRange(invalid);
+            rejected.FailedFiles = snapshot.Select(c => c.FilePath).Distinct(pathComparer).Count();
+            return rejected;
+        }
         var summary = new MetadataEnrichmentApplySummary();
-        var grouped = selectedChanges
+        var grouped = snapshot
             .Where(c => c.IsSelected)
-            .GroupBy(c => c.FilePath, StringComparer.OrdinalIgnoreCase);
+            .GroupBy(c => c.FilePath, pathComparer);
 
         foreach (var group in grouped)
         {
-            ct.ThrowIfCancellationRequested();
+            if (ct.IsCancellationRequested) { summary.Cancelled = true; break; }
             try
             {
-                if (createBackups)
-                    FileRenamer.CreateBackup(group.Key);
-
-                using var tagFile = TagLib.File.Create(group.Key);
-                int staged = 0;
-                foreach (var change in group)
-                {
-                    await ApplyChangeAsync(tagFile, change, ct);
-                    staged++;
-                }
-
-                // Count only after Save() commits. Tallying inside the loop meant a failed save (or a
-                // cover download that threw partway) reported its changes as applied *and* the file
-                // as failed.
-                tagFile.Save();
+                int staged = await MetadataWriteTransaction.RunAsync(group.Key, createBackups,
+                    path => WriteTagsAsync(path, group, ct), ct);
                 summary.ChangesApplied += staged;
                 summary.FilesChanged++;
                 summary.WrittenPaths.Add(group.Key);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                summary.Cancelled = true;
+                break;
             }
             catch (Exception ex)
             {
@@ -384,7 +401,23 @@ public sealed class MetadataEnrichmentService
             }
         }
 
+        summary.Cancelled |= ct.IsCancellationRequested;
         return summary;
+    }
+
+    internal async Task<int> WriteTagsAsync(string path, IEnumerable<MetadataEnrichmentChange> changes, CancellationToken ct)
+    {
+        using var tagFile = TagLib.File.Create(path);
+        int applied = 0;
+        foreach (var change in changes)
+        {
+            ct.ThrowIfCancellationRequested();
+            await ApplyChangeAsync(tagFile, change, ct).ConfigureAwait(false);
+            applied++;
+        }
+        ct.ThrowIfCancellationRequested();
+        tagFile.Save();
+        return applied;
     }
 
     /// <summary>
@@ -456,13 +489,14 @@ public sealed class MetadataEnrichmentService
                 var candidate = await search();
                 if (candidate != null) candidates.Add(candidate);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
             }
             catch (Exception ex)
             {
-                errors.Add($"{name}: {ex.Message}");
+                // HttpClient reports its own timeout as a cancellation. Only this provider failed.
+                errors.Add($"{name}: {(ex is OperationCanceledException ? "timed out" : ex.Message)}");
             }
         }
 
@@ -1248,7 +1282,7 @@ public sealed class MetadataEnrichmentService
     /// <summary>
     /// Resolves the title / artist / track used to query providers. Falls back to parsing the
     /// file name (junk stripped, "Artist - Title" split) when the tagged fields are empty — this
-    /// is what lets untagged / messy-named files (e.g. "Pantheon Music S1 E4 01 Chanda's Revenge")
+    /// is what lets untagged / messy-named files (e.g. "Example Show S1 E4 01 Sample Theme")
     /// still match online.
     /// </summary>
     private static (string Title, string Artist, int Track) ResolveQueryFields(AudioFileInfo file)
@@ -1375,13 +1409,13 @@ public sealed class MetadataEnrichmentService
                 tagFile.Tag.AlbumArtists = Values(change.NewValue);
                 break;
             case MetadataEnrichmentField.Year:
-                tagFile.Tag.Year = uint.TryParse(change.NewValue, out var year) ? year : 0;
+                tagFile.Tag.Year = uint.TryParse(change.NewValue.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var year) ? year : 0;
                 break;
             case MetadataEnrichmentField.TrackNumber:
-                tagFile.Tag.Track = uint.TryParse(change.NewValue, out var track) ? track : 0;
+                tagFile.Tag.Track = uint.TryParse(change.NewValue.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var track) ? track : 0;
                 break;
             case MetadataEnrichmentField.DiscNumber:
-                tagFile.Tag.Disc = uint.TryParse(change.NewValue, out var disc) ? disc : 0;
+                tagFile.Tag.Disc = uint.TryParse(change.NewValue.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var disc) ? disc : 0;
                 break;
             case MetadataEnrichmentField.Genre:
                 tagFile.Tag.Genres = Values(change.NewValue);
@@ -1415,6 +1449,11 @@ public sealed class MetadataEnrichmentService
                 break;
             }
             case MetadataEnrichmentField.CoverArt:
+                if (change.LocalPictures != null)
+                {
+                    tagFile.Tag.Pictures = change.LocalPictures;
+                    break;
+                }
                 // A preview taken before offline mode was switched on still carries cover URLs;
                 // applying it must not reach out for the bytes.
                 if (!string.IsNullOrWhiteSpace(change.CoverUrl) && !AudioAuditorSettings.OfflineMode)
@@ -1515,10 +1554,14 @@ public sealed class MetadataEnrichmentService
     /// <summary>Public 0..1 fuzzy name similarity, reused by the paste-metadata matcher.</summary>
     public static double NameSimilarity(string? a, string? b) => Similarity(a, b);
 
-    private static double Similarity(string? a, string? b)
+    private static double Similarity(string? a, string? b) => KeySimilarity(Normalize(a), Normalize(b));
+
+    /// <summary>The normalized form <see cref="NameSimilarity"/> compares; compute it once per name when matching many pairs.</summary>
+    internal static string NameKey(string? value) => Normalize(value);
+
+    /// <summary><see cref="NameSimilarity"/> for two names already passed through <see cref="NameKey"/>.</summary>
+    internal static double KeySimilarity(string left, string right)
     {
-        string left = Normalize(a);
-        string right = Normalize(b);
         if (left.Length == 0 || right.Length == 0) return 0;
         if (left == right) return 1;
         int distance = Levenshtein(left, right);
@@ -1526,7 +1569,8 @@ public sealed class MetadataEnrichmentService
         return Math.Clamp(1.0 - (double)distance / max, 0, 1);
     }
 
-    private static int Levenshtein(string a, string b)
+    /// <summary>Edit distance between two strings. Also used by the CLI's "did you mean" suggestions.</summary>
+    public static int Levenshtein(string a, string b)
     {
         var costs = new int[b.Length + 1];
         for (int j = 0; j <= b.Length; j++) costs[j] = j;
@@ -1649,10 +1693,10 @@ public sealed class MetadataEnrichmentService
     public static void SelfCheck()
     {
         var track = new MetadataTrackSnapshot(
-            FileName: "05 Wish You Were Here.flac",
-            Title: "Wish You Were Here",
-            Artist: "Pink Floyd",
-            Album: "Wish You Were Here",
+            FileName: "05 Sample Song.flac",
+            Title: "Sample Song",
+            Artist: "Example Band",
+            Album: "Example Album",
             DurationSeconds: 334,
             TrackNumber: 5,
             Year: 1975,
@@ -1662,13 +1706,13 @@ public sealed class MetadataEnrichmentService
         // used to come from the file's creation date, which inverted this whenever the rip was recent.
         var original = new MetadataCandidate
         {
-            Provider = "MusicBrainz", Title = "Wish You Were Here", Artist = "Pink Floyd",
-            Album = "Wish You Were Here", Year = 1975, TrackNumber = 5, DurationSeconds = 334
+            Provider = "MusicBrainz", Title = "Sample Song", Artist = "Example Band",
+            Album = "Example Album", Year = 1975, TrackNumber = 5, DurationSeconds = 334
         };
         var reissue = new MetadataCandidate
         {
-            Provider = "MusicBrainz", Title = "Wish You Were Here", Artist = "Pink Floyd",
-            Album = "Wish You Were Here", Year = 2023, TrackNumber = 5, DurationSeconds = 334
+            Provider = "MusicBrainz", Title = "Sample Song", Artist = "Example Band",
+            Album = "Example Album", Year = 2023, TrackNumber = 5, DurationSeconds = 334
         };
         Assert(ScoreCandidate(track, original) > ScoreCandidate(track, reissue),
             "the original-year release must outscore a later reissue");
@@ -1677,16 +1721,16 @@ public sealed class MetadataEnrichmentService
         // weight, so a shared title alone could score a perfect 1.00.
         var wrongArtist = new MetadataCandidate
         {
-            Provider = "Deezer", Title = "Wish You Were Here", Artist = "Incubus",
-            Album = "Morning View", Year = 2001, DurationSeconds = 334
+            Provider = "Deezer", Title = "Sample Song", Artist = "Other Band",
+            Album = "Other Album", Year = 2001, DurationSeconds = 334
         };
         Assert(ScoreCandidate(track, wrongArtist) < ScoreCandidate(track, original),
             "a mismatched artist must score below a matching one");
 
         // Title alone is a coincidence, not a match: it must not clear the auto-apply bar.
         var titleOnlyTrack = new MetadataTrackSnapshot(
-            "Hurt.mp3", "Hurt", "", "", 0, 0, 0, false);
-        var titleOnlyCandidate = new MetadataCandidate { Provider = "Deezer", Title = "Hurt" };
+            "Coincidence.mp3", "Coincidence", "", "", 0, 0, 0, false);
+        var titleOnlyCandidate = new MetadataCandidate { Provider = "Deezer", Title = "Coincidence" };
         Assert(ScoreCandidate(titleOnlyTrack, titleOnlyCandidate) < HighConfidenceThreshold,
             "a single matching field must stay below the auto-apply threshold");
 

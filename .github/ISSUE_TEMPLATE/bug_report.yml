@@ -1,0 +1,70 @@
+name: Bug report
+description: Something in AudioAuditor does not work as expected
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Please do not post security problems here; use the private report link on the issue chooser page instead.
+
+        Remove personal file paths, tags, and credentials from anything you paste.
+  - type: input
+    id: version
+    attributes:
+      label: AudioAuditor version
+      description: Shown in Settings > About, or run `audioauditor --version` for the command-line tool.
+      placeholder: "3.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Which one are you using?
+      options:
+        - Windows app
+        - Command-line tool on Windows
+        - Command-line tool on Linux
+        - Command-line tool on macOS
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What did you do, in order?
+      placeholder: |
+        1. Add this file...
+        2. Open Quality Details...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected to happen
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+      description: Include the exact text of any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: Sample file or format details
+      description: For an analysis or playback problem, give the file format, codec, sample rate, and bit depth. A small generated or redistributable sample helps most. Do not attach recordings you do not have the right to share.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Settings you changed, optional tools installed (for example FFmpeg), and window-only screenshots if they help.

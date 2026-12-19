@@ -41,6 +41,7 @@ namespace AudioQualityChecker.Services
 
             lock (_writeLock)
             {
+                using var transaction = SharedFileWriteLock.Acquire(path);
                 var existing = ReadAllLinesOrEmpty(path);
                 var result = new List<string>(existing.Length + order.Count);
                 var written = new HashSet<string>(StringComparer.Ordinal);
@@ -68,6 +69,11 @@ namespace AudioQualityChecker.Services
                         result.Add(key + "=" + Flatten(value));
                 }
 
+                // Most saves rewrite every key with the value it already has. Skip those: the
+                // file is identical, and a write per save is disk wear for nothing.
+                if (existing.Length > 0 && result.SequenceEqual(existing, StringComparer.Ordinal))
+                    return;
+
                 WriteAtomic(path, result);
             }
         }
@@ -94,8 +100,18 @@ namespace AudioQualityChecker.Services
 
         private static string[] ReadAllLinesOrEmpty(string path)
         {
-            try { return File.Exists(path) ? File.ReadAllLines(path) : Array.Empty<string>(); }
-            catch { return Array.Empty<string>(); }
+            // A missing file is empty. Any other read failure must not be treated as empty, or the
+            // write that follows would drop every key the caller did not pass. A sharing
+            // violation (antivirus, a sync client, the other build reading) is usually gone within
+            // a few milliseconds, so retry briefly before giving up.
+            const int attempts = 5;
+            for (int i = 1; ; i++)
+            {
+                try { return File.ReadAllLines(path); }
+                catch (FileNotFoundException) { return Array.Empty<string>(); }
+                catch (DirectoryNotFoundException) { return Array.Empty<string>(); }
+                catch (IOException) when (i < attempts) { Thread.Sleep(20 * i); }
+            }
         }
 
         /// <summary>
@@ -115,10 +131,9 @@ namespace AudioQualityChecker.Services
 
             var temp = path + "." + Environment.ProcessId + "."
                      + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp";
-            File.WriteAllLines(temp, lines);
-
             try
             {
+                File.WriteAllLines(temp, lines);
                 MoveWithRetry(temp, path);
             }
             catch

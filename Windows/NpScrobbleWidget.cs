@@ -203,7 +203,7 @@ namespace AudioQualityChecker
             BuildScrobbleMenu();
             ScrobbleWidgetButton.ContextMenu.PlacementTarget = ScrobbleWidgetButton;
             ScrobbleWidgetButton.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
-            ScrobbleWidgetButton.ContextMenu.IsOpen = true;
+            ScrobbleWidgetButton.ContextMenu.IsOpen = !ScrobbleWidgetButton.ContextMenu.IsOpen;
         }
 
         private void BuildScrobbleMenu()

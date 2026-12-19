@@ -10,33 +10,35 @@ namespace AudioQualityChecker.Services
     public static class CustomThemeStore
     {
         private static readonly string SettingsDir =
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AudioAuditor");
+            AppPaths.AppDataDirectory;
 
         private static readonly string ThemesFile = Path.Combine(SettingsDir, "custom-themes.json");
 
+        /// <summary>Themes for display. An unreadable file shows as none; saving refuses instead.</summary>
         public static IReadOnlyList<CustomThemeDefinition> LoadThemes()
         {
-            try
-            {
-                if (!File.Exists(ThemesFile))
-                    return Array.Empty<CustomThemeDefinition>();
-
-                var themes = JsonSerializer.Deserialize<List<CustomThemeDefinition>>(
-                    File.ReadAllText(ThemesFile),
-                    CustomThemeDefinition.JsonOptions) ?? new List<CustomThemeDefinition>();
-
-                return themes
-                    .Select(t => t.Sanitize())
-                    .Where(t => !t.Name.Equals("Liquid Glass", StringComparison.OrdinalIgnoreCase))
-                    .GroupBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
-                    .Select(g => g.Last())
-                    .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
-            }
-            catch
+            try { return ReadThemes(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 return Array.Empty<CustomThemeDefinition>();
             }
+        }
+
+        /// <summary>Themes to rewrite. Throws when the file exists but cannot be read, so a save never erases it.</summary>
+        private static IReadOnlyList<CustomThemeDefinition> ReadThemes()
+        {
+            var themes = JsonStoreFile.Load(ThemesFile, text =>
+                JsonSerializer.Deserialize<List<CustomThemeDefinition>>(text, CustomThemeDefinition.JsonOptions)
+                ?? new List<CustomThemeDefinition>());
+            if (themes == null) return Array.Empty<CustomThemeDefinition>();
+
+            return themes
+                .Select(t => t.Sanitize())
+                .Where(t => !t.Name.Equals("Liquid Glass", StringComparison.OrdinalIgnoreCase))
+                .GroupBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.Last())
+                .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
         }
 
         public static CustomThemeDefinition? FindTheme(string name)
@@ -54,7 +56,7 @@ namespace AudioQualityChecker.Services
             if (sanitized.Name.Equals("Liquid Glass", StringComparison.OrdinalIgnoreCase))
                 sanitized = sanitized with { Name = "Custom Theme" };
 
-            var themes = LoadThemes()
+            var themes = ReadThemes()
                 .Where(t => !t.Name.Equals(sanitized.Name, StringComparison.OrdinalIgnoreCase))
                 .Append(sanitized)
                 .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
@@ -68,7 +70,7 @@ namespace AudioQualityChecker.Services
             if (string.IsNullOrWhiteSpace(name))
                 return;
 
-            var themes = LoadThemes()
+            var themes = ReadThemes()
                 .Where(t => !t.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
@@ -98,10 +100,7 @@ namespace AudioQualityChecker.Services
 
         private static void SaveThemes(IReadOnlyCollection<CustomThemeDefinition> themes)
         {
-            Directory.CreateDirectory(SettingsDir);
-            File.WriteAllText(
-                ThemesFile,
-                JsonSerializer.Serialize(themes, CustomThemeDefinition.JsonOptions));
+            JsonStoreFile.WriteAtomic(ThemesFile, JsonSerializer.Serialize(themes, CustomThemeDefinition.JsonOptions));
         }
     }
 }
