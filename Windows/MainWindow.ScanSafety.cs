@@ -24,6 +24,7 @@ namespace AudioQualityChecker
         private long _cacheCheckpointIntervalMs = CacheCheckpointMinIntervalMs;
         private long _lastCacheCheckpointTick = Environment.TickCount64;
         private int _cacheCheckpointRunning;
+        private int _forcedCheckpointPending;
 
         private void CheckpointScanCacheIfDue(bool force = false)
         {
@@ -31,7 +32,11 @@ namespace AudioQualityChecker
             long now = Environment.TickCount64;
             if (!force && now - Interlocked.Read(ref _lastCacheCheckpointTick) < Interlocked.Read(ref _cacheCheckpointIntervalMs)) return;
             if (!ScanCacheService.HasPendingChanges) return;
+            // A running save may already have taken its snapshot. Publish the request before
+            // competing for the writer so either this save or its successor covers it.
+            if (force) Interlocked.Exchange(ref _forcedCheckpointPending, 1);
             if (Interlocked.CompareExchange(ref _cacheCheckpointRunning, 1, 0) != 0) return;
+            Interlocked.Exchange(ref _forcedCheckpointPending, 0);
             Interlocked.Exchange(ref _lastCacheCheckpointTick, now);
             _ = Task.Run(() =>
             {
@@ -45,6 +50,8 @@ namespace AudioQualityChecker
                 }
                 catch (Exception ex) { ReportScanCacheSaveFailure(ex, "Scan cache checkpoint"); }
                 finally { Volatile.Write(ref _cacheCheckpointRunning, 0); }
+                if (Interlocked.Exchange(ref _forcedCheckpointPending, 0) != 0)
+                    CheckpointScanCacheIfDue(force: true);
             });
         }
 
@@ -111,6 +118,7 @@ namespace AudioQualityChecker
                 if (!ErrorDialog.Confirm("Resume unfinished scan?",
                         $"Your last scan of {what} didn't finish. Resume it now?{cached}", this, "Resume", "Not now"))
                     return false;
+                _startupSessionAllowed?.TrySetResult(false);
                 ObserveUiTask(PrepareAndAnalyzeAsync(roots), "Resume interrupted scan");
                 return true;
             }

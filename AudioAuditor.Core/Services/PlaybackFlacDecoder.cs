@@ -49,7 +49,7 @@ internal sealed class PlaybackFlacDecoder : IPlaybackPcmDecoder
                     int rate = (int)(format >> 44), channels = (int)((format >> 41) & 7) + 1;
                     _bits = (int)((format >> 36) & 31) + 1;
                     SampleFrames = (long)(format & 0xFFFFFFFFF);
-                    if (rate <= 0 || SampleFrames == 0 || _bits > 24 || _fixedBlockSize == 0)
+                    if (rate <= 0 || _bits > 24 || _fixedBlockSize == 0)
                         throw new NotSupportedException("FLAC stream requires the compatibility decoder.");
                     WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(rate, channels);
                 }
@@ -61,7 +61,7 @@ internal sealed class PlaybackFlacDecoder : IPlaybackPcmDecoder
                         cancellation.ThrowIfCancellationRequested();
                         _file.ReadExactly(point);
                         long sample = BinaryPrimitives.ReadInt64BigEndian(point), offset = BinaryPrimitives.ReadInt64BigEndian(point.AsSpan(8));
-                        if (sample > 0 && sample < SampleFrames && offset >= 0 && offset < _file.Length) _seekPoints.Add((sample, offset));
+                        if (sample > 0 && offset >= 0 && offset < _file.Length) _seekPoints.Add((sample, offset));
                     }
                 }
                 else _file.Seek(length, SeekOrigin.Current);
@@ -73,12 +73,45 @@ internal sealed class PlaybackFlacDecoder : IPlaybackPcmDecoder
             int ceiling = checked(_fixedBlockSize * WaveFormat.Channels * 8 + 65536);
             if (maxFrameBytes > ceiling) throw new NotSupportedException("FLAC frame exceeds the playback buffer limit.");
             _encoded = new byte[maxFrameBytes > 0 ? maxFrameBytes : ceiling];
+            // An encoder writing to a pipe never learns the total and stores zero.
+            if (SampleFrames == 0) SampleFrames = LengthFromLastFrame(cancellation);
+            _seekPoints.RemoveAll(point => point.Sample >= SampleFrames);
+            _file.Position = _audioStart;
         }
         catch { _file.Dispose(); throw; }
     }
 
     public WaveFormat WaveFormat { get; } = null!;
     public long SampleFrames { get; }
+    internal long AudioBytes => _file.Length - _audioStart;
+
+    // The last frame that decodes intact names its own position, so its end is the recording's length.
+    private long LengthFromLastFrame(CancellationToken cancellation)
+    {
+        // Far more than any tag or damaged stretch at the end, without reading a whole file of garbage.
+        const long maximumSearch = 64L * 1024 * 1024;
+        int channels = WaveFormat.Channels;
+        // The header's largest frame size can be wrong, and tiny steps would take minutes.
+        int step = Math.Max(_encoded.Length, 65536);
+        var buffer = new byte[step * 2];
+        for (long end = _file.Length; end > _audioStart && _file.Length - end < maximumSearch; end -= step)
+        {
+            long start = Math.Max(_audioStart, end - step);
+            _file.Position = start;
+            int length = Fill(buffer, cancellation);
+            for (int offset = (int)Math.Min(length, end - start) - 1; offset >= 0; offset--)
+            {
+                if (!FlacFileReader.TryReadPlaybackFrameHeader(buffer, length, channels, _bits, WaveFormat.SampleRate, offset, out _, out _)) continue;
+                try
+                {
+                    var frame = FlacFileReader.DecodePlaybackFrame(buffer, length, channels, _bits, WaveFormat.SampleRate, offset);
+                    return checked((frame.Variable ? frame.FrameNumber : frame.FrameNumber * _fixedBlockSize) + frame.Samples.Length / channels);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or OverflowException) { }
+            }
+        }
+        throw new NotSupportedException("FLAC stream requires the compatibility decoder.");
+    }
 
     private void DecodeFrame(CancellationToken cancellation)
     {

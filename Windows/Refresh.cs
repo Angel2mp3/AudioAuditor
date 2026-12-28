@@ -115,17 +115,41 @@ namespace AudioQualityChecker
         }
         internal RefreshSummary? LastRefreshSummary { get; private set; }
 
+        /// <summary>
+        /// The tracks of a CUE image with their own results, read off the UI thread. When that is
+        /// cancelled or fails they are still listed, with their own checks marked as not run.
+        /// </summary>
+        private static async Task<List<AudioFileInfo>> BuildCueTracksAsync(CueSheet sheet, AudioFileInfo parent, HashSet<string> existing,
+            AnalysisSettingsSnapshot settings, CancellationToken ct)
+        {
+            bool useCache = ThemeManager.ScanCacheEnabled;
+            try
+            {
+                return await DecoderWorkers.RunAsync(token => CueVirtualTracks.BuildMeasured(sheet, parent, settings, existing, useCache, token),
+                    Math.Max(1, ThemeManager.MaxConcurrency), AudioDefectScanner.ScanTimeBudget(false, true), ct, System.IO.Path.GetExtension(parent.FilePath));
+            }
+            catch (Exception ex)
+            {
+                if (ex is not OperationCanceledException && ThemeManager.CrashLoggingEnabled) LocalCrashLogger.Write(ex);
+                return CueVirtualTracks.Build(sheet, parent, existing);
+            }
+        }
+
         private void CancelRefresh_Click(object sender, RoutedEventArgs e) => _refreshCts?.Cancel();
 
         private async Task RefreshFilesAsync(IReadOnlyList<AudioFileInfo> targets, IReadOnlyCollection<string>? onlyFields)
         {
             if (_isAnalyzing || _isRefreshing)
             {
-                StatusText.Text = "Can't refresh while analysis is running ? try again once it finishes.";
+                StatusText.Text = "A scan or refresh is running. Try again when it finishes.";
                 return;
             }
             var files = targets.Distinct(ReferenceEqualityComparer.Instance).Cast<AudioFileInfo>().ToArray();
             if (files.Length == 0) return;
+            // CUE tracks have no file of their own: they are measured again from their image, after it.
+            var cueImages = files.Where(file => file.IsCueVirtualTrack && string.IsNullOrEmpty(file.ImportedReportPath))
+                .GroupBy(CueVirtualTracks.AudioPath, StringComparer.OrdinalIgnoreCase).ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+            var freshImages = new System.Collections.Concurrent.ConcurrentDictionary<string, AudioFileInfo>(StringComparer.OrdinalIgnoreCase);
             int generation = _analysisGeneration;
             _isRefreshing = true;
             using var cts = new CancellationTokenSource();
@@ -149,6 +173,7 @@ namespace AudioQualityChecker
                     MaxDegreeOfParallelism = Math.Max(1, ThemeManager.MaxConcurrency), CancellationToken = ct
                 }, async (file, _) =>
                 {
+                    if (file.IsCueVirtualTrack && string.IsNullOrEmpty(file.ImportedReportPath)) return;
                     try
                     {
                         ct.ThrowIfCancellationRequested();
@@ -203,6 +228,7 @@ namespace AudioQualityChecker
                             failures.Enqueue($"{file.FilePath}: {fresh.ErrorMessage}; previous results were retained.");
                             return;
                         }
+                        if (cueImages.ContainsKey(source.Path)) freshImages[source.Path] = fresh;
                         bool applied = false;
                         bool changed = false;
                         await Dispatcher.InvokeAsync(() =>
@@ -244,6 +270,49 @@ namespace AudioQualityChecker
                         }, DispatcherPriority.Background);
                     }
                 });
+                foreach (var (imagePath, rows) in cueImages)
+                {
+                    string? problem = null;
+                    try
+                    {
+                        if (AudioFileStamp.Capture(imagePath) is not { } source) problem = "source audio is unavailable";
+                        else
+                        {
+                            var fresh = await DecoderWorkers.RunAsync(token =>
+                                {
+                                    var image = freshImages.TryGetValue(imagePath, out var done) ? done
+                                        : _scanFileAnalyzer != null ? _scanFileAnalyzer(imagePath, settings, token)
+                                        : AudioAnalyzer.AnalyzeFile(imagePath, settings, token, deferLocalNeuralChecks: true);
+                                    return string.IsNullOrWhiteSpace(image.ErrorMessage)
+                                        ? CueVirtualTracks.Remeasure(rows, image, settings, ThemeManager.ScanCacheEnabled, token, rereadSheet: onlyFields == null)
+                                        : throw new System.IO.InvalidDataException(image.ErrorMessage);
+                                }, Math.Max(1, ThemeManager.MaxConcurrency),
+                                RefreshFileTimeout + AudioDefectScanner.ScanTimeBudget(settings.EnableIntegrityVerification, true), ct, System.IO.Path.GetExtension(imagePath));
+                            if (!Current()) return;
+                            if (!source.IsCurrent()) problem = "the recording changed";
+                            else
+                            {
+                                var byId = fresh.ToDictionary(track => track.FilePath, StringComparer.OrdinalIgnoreCase);
+                                int unread = 0;
+                                foreach (var row in rows)
+                                {
+                                    if (!_sourcePositions.ContainsKey(row)) { skipped++; continue; }
+                                    if (!byId.TryGetValue(row.FilePath, out var track)) { unread++; continue; }
+                                    CueVirtualTracks.UpdateFrom(row, track, onlyFields);
+                                    refreshed++;
+                                }
+                                failed += unread;
+                                if (unread > 0) failures.Enqueue($"{imagePath}: {DisplayText.Count(unread, "CUE track")} could not be read; previous results were retained.");
+                            }
+                        }
+                        if (problem != null) skipped += rows.Length;
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested) { timedOut += rows.Length; problem = "timed out"; }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { failed += rows.Length; problem = ex.Message; }
+                    if (problem != null) failures.Enqueue($"{imagePath}: {problem}; previous results were retained.");
+                    completed += rows.Length;
+                    if (Current() && !_isAnalyzing) AnalysisProgress.Value = Math.Min(completed, files.Length);
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             finally

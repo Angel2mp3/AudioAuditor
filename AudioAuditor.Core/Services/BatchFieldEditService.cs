@@ -156,14 +156,14 @@ public sealed class BatchFieldEditService
             {
                 MetadataWriteTransaction.Edit(file.FilePath, createBackups, tagFile =>
                 {
-                var metadata = tagFile.Tag;
+                var metadata = TagFields.Of(tagFile);
 
                 if (options.SetTitle) metadata.Title = EmptyToNull(options.Title);
-                if (options.SetArtist) metadata.Performers = Values(options.Artist);
+                if (options.SetArtist) metadata.Performers = TagFields.EditedList(metadata, t => t.Performers, options.Artist);
                 if (options.SetAlbum) metadata.Album = EmptyToNull(options.Album);
-                if (options.SetAlbumArtist) metadata.AlbumArtists = Values(options.AlbumArtist);
-                if (options.SetGenre) metadata.Genres = Values(options.Genre);
-                if (options.SetComposer) metadata.Composers = Values(options.Composer);
+                if (options.SetAlbumArtist) metadata.AlbumArtists = TagFields.EditedList(metadata, t => t.AlbumArtists, options.AlbumArtist);
+                if (options.SetGenre) metadata.Genres = TagFields.EditedList(metadata, t => t.Genres, options.Genre);
+                if (options.SetComposer) metadata.Composers = TagFields.EditedList(metadata, t => t.Composers, options.Composer);
                 if (options.SetComment) metadata.Comment = EmptyToNull(options.Comment);
                 if (options.SetYear) metadata.Year = ParseUint(options.Year);
                 if (options.SetDisc) metadata.Disc = ParseUint(options.Disc);
@@ -296,6 +296,7 @@ public sealed class BatchFieldEditService
     {
         var errors = new List<string>();
         Check(options.SetYear, options.Year, "Year");
+        if (options.SetYear && MetadataEditService.YearError(options.Year) is { } yearError && errors.Count == 0) errors.Add(yearError);
         Check(options.SetDisc, options.Disc, "Disc");
         Check(options.TrackMode == BatchTrackMode.Fixed, options.TrackFixed, "Track number");
 
@@ -344,11 +345,6 @@ public sealed class BatchFieldEditService
     }
 
     private static string? EmptyToNull(string value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-
-    private static string[] Values(string value) =>
-        string.IsNullOrWhiteSpace(value)
-            ? Array.Empty<string>()
-            : value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     /// <summary>Assert-based checks for the input validation (no test framework in this repo).</summary>
     public static void SelfCheck()

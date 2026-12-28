@@ -131,7 +131,9 @@ namespace AudioQualityChecker.Services
                 // who leaves them off keeps every cached verdict.
                 + (EnableMqaDetection ? "|mqa-revision=1" : "")
                 + (EnableTruePeak ? "|true-peak-revision=2" : "")
-                + (EnableLufs ? "|lufs-revision=1" : "")
+                + (EnableLufs ? "|lufs-revision=2" : "")
+                + (EnableDynamicRange ? "|dr-revision=2" : "")
+                + (EnableSilenceDetection && Silence.SkipEdgesEnabled ? "|silence-edges=2" : "")
                 + (EnableBitDepthAnalysis ? "|resolution=1" : "")
                 + (FlagHiResUpsamplingAsFake ? "|flagHiResUpsample=1" : "")
                 + (EnableHdcdDetection ? "|hdcd=1" : "")

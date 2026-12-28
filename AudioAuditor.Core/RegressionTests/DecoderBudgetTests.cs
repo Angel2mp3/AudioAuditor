@@ -187,6 +187,40 @@ public sealed class DecoderBudgetTests : IDisposable
         } while (true);
     }
 
+    [Theory]
+    [InlineData(3)]
+    [InlineData(9)]
+    public void CorruptFrameDoesNotShiftChannelsOrTimeline(int badByte)
+    {
+        var data = ConstantFlac();
+        const int frameSize = 15;
+        for (int index = 0; index < 16; index++)
+        {
+            int start = 42 + frameSize * index;
+            data[start + 8] = 64;
+            int crc = Crc(data[start..(start + 13)], 16, 0x8005);
+            data[start + 13] = (byte)(crc >> 8);
+            data[start + 14] = (byte)crc;
+        }
+        data[42 + 5 * frameSize + badByte] ^= 0x10;
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".flac");
+        try
+        {
+            File.WriteAllBytes(path, data);
+            using var reader = new FlacFileReader(path);
+            using var decoded = new MemoryStream();
+            reader.CopyTo(decoded);
+            byte[] bytes = decoded.ToArray();
+            Assert.Equal(4096 * 8, bytes.Length);
+            for (int i = 0; i < 4096; i++)
+            {
+                Assert.Equal(i / 256 == 5 ? 0f : .5f, BitConverter.ToSingle(bytes, i * 8));
+                Assert.Equal(0f, BitConverter.ToSingle(bytes, i * 8 + 4));
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
     private static byte[] ConstantFlac()
     {
         using var output = new MemoryStream();

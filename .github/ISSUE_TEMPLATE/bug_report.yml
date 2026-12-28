@@ -13,7 +13,7 @@ body:
     attributes:
       label: AudioAuditor version
       description: Shown in Settings > About, or run `audioauditor --version` for the command-line tool.
-      placeholder: "3.0.0"
+      placeholder: "3.0.1"
     validations:
       required: true
   - type: dropdown

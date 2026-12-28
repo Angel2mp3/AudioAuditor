@@ -11,23 +11,22 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/.NET-10.0-512BD5?style=round" alt=".NET 10"/>
+  <a href="https://github.com/Angel2mp3/AudioAuditor/actions/workflows/regression.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/Angel2mp3/AudioAuditor/regression.yml?branch=main&amp;label=CI" alt="CI status on main"/>
+  </a>
   <img src="https://img.shields.io/badge/License-GPLv3-89276f?style=round" alt="GPL-3.0-only"/>
-  <br/>
   <a href="https://github.com/Angel2mp3/AudioAuditor/releases">
     <img src="assets/downloads.svg" alt="Downloads"/>
   </a>
-  <a href="https://ko-fi.com/angelsoftware">
-    <img src="https://img.shields.io/badge/Support-Ko--fi-f26b2e?style=round&logo=ko-fi&logoColor=white" alt="Support on Ko-fi"/>
-  </a>
-  <a href="https://github.com/Angel2mp3/AudioAuditor">
-    <img src="https://img.shields.io/badge/GUI-Windows-0060BF?style=round" alt="GUI: Windows"/>
-  </a>
+  <br/>
   <a href="https://github.com/Angel2mp3/AudioAuditor/releases">
-    <img src="https://img.shields.io/badge/GUI-Linux%20Beta-4f50c6?style=round" alt="GUI: Linux Beta"/>
+    <img src="https://img.shields.io/badge/GUI-Windows%20%2B%20Linux%20Beta-0060BF?style=round" alt="GUI: Windows + Linux Beta"/>
   </a>
   <a href="https://github.com/Angel2mp3/AudioAuditor/tree/main/AudioAuditorCLI">
     <img src="https://img.shields.io/badge/CLI-Windows%20%2B%20Linux-1B1C31?style=round" alt="CLI: Windows + Linux"/>
+  </a>
+  <a href="https://ko-fi.com/angelsoftware">
+    <img src="https://img.shields.io/badge/Support-Ko--fi-f26b2e?style=round&logo=ko-fi&logoColor=white" alt="Support on Ko-fi"/>
   </a>
 </p>
 
@@ -104,6 +103,8 @@ v3.0 makes large libraries easier to work with, brings COSMIC into the AI checks
 - **Faster, clearer scans:** every check is labelled quick, moderate, slow or very slow, long scans offer to skip the slower checks for that scan only, and the spectrogram and visualizer are no longer drawn while Now Playing or a minimized window hides them.
 - **A better spectrogram:** a redesigned large viewer with fitted axes and a level readout, a Look menu and Expand button on the small view, dBFS levels, more color maps and windows, and a cutoff line that shows the evidence behind a verdict.
 
+**v3.0.1** is a follow-up with many fixes. Playback can no longer jump far above the volume you chose, DR values follow the common DR meter, each CUE track gets its own results, and Audio Baseline shows when the sound in a file has changed. See the [changelog](CHANGELOG.md) for the full list.
+
 The [release highlights and three measured performance improvements](CHANGELOG.md#measured-performance-improvements) include measurement conditions and workload limits. Expand the changelog sections for the detailed changes.
 
 ---
@@ -172,7 +173,7 @@ The spectrogram is shown in two places that share their settings.
 
 - **Batch Editor** — manual edits, auto-tagging from MusicBrainz and other providers, pattern-based renaming, format conversion (including HDCD decoding) and tag clean-up, each with a preview before anything is written.
 - **Metadata tools** — paste metadata, transfer tags between folders, write analysis results into tags, strip tags.
-- **Organizing** — duplicate detection, playlist and CUE import, waveform comparison, sheet-music lookup, six configurable music-service search buttons.
+- **Organizing** — duplicate detection, an audio baseline that shows when the sound in a file has changed, playlist and CUE import, waveform comparison, sheet-music lookup, six configurable music-service search buttons.
 - **Export** — Excel, CSV, text, PDF and Word reports that can be reopened later, with exports running in the background.
 
 ### Appearance, integrations and housekeeping
@@ -239,6 +240,14 @@ Open **Guide** in the toolbar (or its **More** menu), or **Settings → About �
 - Visual Studio with .NET 10 support is optional; the `dotnet` CLI is enough
 - The Windows GUI must be built on Windows. The CLI builds on Windows, Linux, and macOS
 
+### Uninstall on Windows
+
+Close AudioAuditor and any running CLI commands. Open **Settings → Apps → Installed apps** (**Apps & features** on Windows 10), select **AudioAuditor** or **AudioAuditor CLI**, and choose **Uninstall**. The two programs have separate entries. For a portable copy, delete the executable when it is closed.
+
+Starting with the 3.0.1 installers, **Keep my AudioAuditor data for future use** is checked by default. Leave it checked if you plan to reinstall or still use another copy. Earlier installers keep the data without asking.
+
+To reset the default profile, clear the checkbox and confirm removal for the Windows account shown. This removes settings, saved sign-ins, favorites, history, statistics and scan caches shared by the desktop app, CLI and portable copies. Music, saved reports, backups, logs, downloaded tools, custom data locations and other Windows accounts are left alone. Silent uninstalls keep the profile.
+
 ### Welcome Dialog
 First launch offers skippable setup: an introduction, **Understanding results**, scan choices, privacy preferences, and getting started. Verdict explanations appear before the scan choices, and the results guide can be opened without losing setup choices. Optional online providers require separate setup and consent. Checks can be changed later in **Settings → Analysis**. Replay setup or the interface tour from **Settings → About**; returning users keep their preferences and can open the guide at any time.
 
@@ -269,6 +278,7 @@ Run `AudioAuditorCLI credits` for component credits and license names. Use `cred
 | `spectrogram <path>` | `spectro` | Generate spectrogram PNG(s) |
 | `rename <path>` | — | Batch-rename files from their tags (preview-first, `--dry-run`) |
 | `duplicates <path>` | `dupes`, `dupe` | Find duplicate tracks in a folder |
+| `baseline <save\|check\|accept\|forget> <path>` | | Remember the audio in your files and check later whether it changed |
 | `identify <file>` | `id` | Identify a track via AcoustID fingerprint |
 | `checklog <path>` | `riplog` | Score an EAC / XLD / whipper CD rip log |
 | `ai-capabilities` | `ai-caps`, `capabilities` | Show installed AI detectors and configured remote checks |
@@ -381,8 +391,13 @@ Clipping, MQA, fake-stereo, and bit-depth/hi-res resolution checks are enabled b
 --status <filter>   Show only: real, fake, unknown, corrupt, optimized
 --filter <query>    Show only matching files, using the interactive search terms:
                     words, status:fake, ext:mp3, folder:live, is:clip, or a flag
-                    (ai, clip, stereo, silence, error, mqa, hdcd, cue, flagged)
+                    (ai, clip, stereo, silence, error, mqa, hdcd, cue, flagged).
+                    Numbers: bitrate, rate, bits, duration, cutoff, lufs and dr,
+                    as in bitrate>=256. A leading - leaves matches out: -ext:mp3
 --sort <key>        Order files in each folder: name, cutoff, bitrate, status
+--display <mode>    adaptive, classic, compact or detailed
+--wrap <mode>       smart, middle or none
+--no-truncate       Same as --wrap none
 --columns <list>    Listing columns: format, bitrate, cutoff, lufs, tp, dr, bpm, rg,
                     defects, integrity, riplog, flags. Without it, every measurement
                     you enabled (LUFS, DR, BPM, ...) gets its own column
@@ -532,6 +547,7 @@ audioauditorcli convert "D:\Music\album" --format flac --output "D:\Converted" -
 audioauditorcli convert "D:\Music\album" --format flac --output "D:\Converted" --yes
 audioauditorcli replaygain "D:\Music\album" --dry-run
 audioauditorcli replaygain "D:\Music\album" --yes
+audioauditorcli replaygain "D:\Music\album" --album-gain --yes
 ```
 
 `--jsonl` emits one `{"type":"result","result":{...}}` line per completed recording, followed by a `summary` containing `total`, `processed`, `emitted`, `reused`, `failed`, `incomplete`, `cancelled`, and `exitCode`. Results include requested optional checks before publication. Parallel scans use completion order. Diagnostics use stderr. Existing `--json` retains its array format; the two output modes are mutually exclusive.
@@ -540,9 +556,19 @@ A checkpoint is created only at a new path. Resume emits the full report, reusin
 
 `convert` supports MP3, FLAC, WAV, AAC/M4A, Ogg Vorbis, Opus, WMA, and AIFF through FFmpeg. Originals are kept by default. Use `--delete-original` to delete eligible originals after their converted outputs are saved. The original is also kept when the new file would be missing tags or artwork, and the message lists what is missing. If the original is kept or can't be deleted, the command keeps the output, reports `converted-original-kept`, and exits with code `2`. Existing destinations are skipped unless `--overwrite` is supplied; another input file can never be an output. Use `--quality` for MP3/Vorbis, `--bitrate` for AAC/Opus/WMA, and `--no-metadata` to omit tags and artwork. `--decode-hdcd` decodes HDCD-encoded sources; WAV, AIFF and FLAC output is then written as 24-bit.
 
-`replaygain` writes track gain and sample-peak tags using gated BS.1770 loudness at a −18 LUFS target, shared with the Windows writer. It does not change audio samples or calculate album gain. Mono, stereo, and standard WAVE-order 5.1 are supported. Silent, insufficiently loud, or sub-400-ms recordings without a measurable result are reported as failures. CLI writes create pre-write backups by default; `--no-backup` disables them. Files changed after measurement must be measured again.
+`replaygain` writes track gain and sample-peak tags using gated BS.1770 loudness at a −18 LUFS target, shared with the Windows writer. It does not change audio samples. Add `--album-gain` to measure the tracks of each album together and store album gain too; a track without an album tag gets track gain only, and an album with an unreadable track gets no album gain. Opus files store the gain in `R128_TRACK_GAIN` and `R128_ALBUM_GAIN`. Mono, stereo, and standard WAVE-order 5.1 are supported. Silent, insufficiently loud, or sub-400-ms recordings without a measurable result are reported as failures. CLI writes create pre-write backups by default; `--no-backup` disables them. Files changed after measurement must be measured again.
 
 Both audio tools show a preview and ask before writing. `--dry-run` writes nothing; `--yes` applies without a prompt and is required with redirected input. `--json` returns per-file outcomes, with previews on stderr. They accept files/folders, not archive contents or virtual CUE tracks. Completed work is kept on cancellation. Exit codes are `0` for success or intentional skips, `2` for incomplete work, `1` for invocation/output errors, and `130` for cancellation.
+
+`baseline` remembers the audio stored in each file and ignores tags and artwork:
+
+```bash
+audioauditor baseline save "path/to/music"
+audioauditor baseline check "path/to/music"
+audioauditor baseline accept "path/to/music/song.flac"
+```
+
+`check` returns exit code `3` when audio changed, may be corrupt or is missing, and `2` when some files could not be checked. `save` only adds new files; a file that differs is reported until you `accept` it.
 
 Quality results now include a reason, measurements, limitations, and suggested next steps in Windows **View Quality Details…**, CLI detail output, JSON, and all report formats. Passing a check does not prove provenance; source bitrate remains an estimate. Cached results without recorded explanations can be refreshed.
 
@@ -556,6 +582,7 @@ AudioAuditorCLI export --from-report saved.json -o report.xlsx
 # Review changes before applying them
 AudioAuditorCLI metadata batch "C:\Music\Album" --album "Album name" --track-start 1 --dry-run
 AudioAuditorCLI metadata import "C:\Music\Album" --input tags.csv --fields Title,Artist --dry-run
+AudioAuditorCLI metadata import "C:\Music\Album" --input tracklist.txt --match number --dry-run
 AudioAuditorCLI metadata transfer "C:\Music\New rip" --source "C:\Music\Tagged rip" --fields Album,Genre,CoverArt --dry-run
 AudioAuditorCLI metadata clean "C:\Music\Album" --dry-run
 AudioAuditorCLI metadata write-analysis song.flac --fields LUFS,TRUE_PEAK --dry-run
@@ -565,7 +592,9 @@ AudioAuditorCLI metadata save-cover song.flac -o cover.jpg
 # File and library tools
 AudioAuditorCLI files copy "C:\Music\Album" -o "D:\Music backup" --dry-run
 AudioAuditorCLI files playlist "C:\Music\Album" -o album.m3u8 --yes
-AudioAuditorCLI compare original.wav candidate.wav --json
+AudioAuditorCLI compare original.wav candidate.mp3 --json
+AudioAuditorCLI compare original.wav candidate.wav --exact
+AudioAuditorCLI duplicates "C:\Music" --json
 AudioAuditorCLI compare original.wav candidate.wav --spectrogram -o comparison.png
 AudioAuditorCLI spectrogram "C:\Music" --status fake --cutoff -o evidence
 AudioAuditorCLI spectrogram "C:\Music" --random --limit 20 --seed 7 -o samples
@@ -577,7 +606,7 @@ AudioAuditorCLI lookup song.flac --service Spotify
 AudioAuditorCLI sheetmusic song.flac --json
 ```
 
-Use each command's `--help` for options. New metadata and file workflows accept `--yes` to apply reviewed work and `--json` for structured output. Use `--backup` for metadata backups. Copy/move commands preserve existing destination files. `rename` also supports `--name-case`, `--spaces`, `--strip-featuring`, `--find`, `--replace`, and `--track-padding`.
+Use each command's `--help` for options. New metadata and file workflows accept `--yes` to apply reviewed work and `--json` for structured output. Use `--backup` for metadata backups. Copy/move commands preserve existing destination files. Select every recording referenced by a CUE sheet to transfer the sheet with its relative subfolders. Preview with `--dry-run` to check for conflicts. A partial move that would break the sheet is blocked. `rename` also supports `--name-case`, `--spaces`, `--strip-featuring`, `--find`, `--replace`, and `--track-padding`.
 
 `analyze` and `info` accept explicit `--openai` and `--resemble` verification flags. These upload audio using personal credentials from the environment or the encrypted credential store; they are never enabled by saved CLI defaults. OpenAI provenance checks are not eligible for zero retention. Resemble uploads full recordings for Detect plus Watermark, requests zero retention, and may bill both checks; cancellation may not stop processing or charges. Resume requires those flags again. The CLI honors the shared Offline Mode preference, and `--offline` suppresses network access for the current process.
 
@@ -597,17 +626,18 @@ The Windows desktop app and `AudioAuditorCLI` use the same Core analyzer, analys
 | Export reports | `export`; shared CSV, text, PDF, XLSX and DOCX exporters |
 | Inspect and edit tags, artwork and metadata | `info` and `metadata` |
 | Spectrograms, renaming and duplicates | `spectrogram`, `rename`, `duplicates` |
+| Check whether audio has changed | `baseline` |
 | Fingerprint identification and rip-log checking | `identify`, `checklog` |
 | MDCT alignment inspection | `mdct-scan` |
 | Quality-verdict explanations | `info`, verbose analysis, JSON/JSONL, shared reports |
 | Streaming and resumable analysis | `analyze --jsonl`, `--checkpoint`, `--resume` |
 | Audio conversion | `convert`; previews, explicit overwrite, optional original deletion |
-| Track ReplayGain writing | `replaygain`; same gated BS.1770 measurement as Windows |
+| Track and album ReplayGain writing | `replaygain`, `--album-gain`; same gated BS.1770 measurement as Windows |
 | OpenAI and Resemble verification | `analyze` / `info` with explicit `--openai` / `--resemble` |
 | Reopen saved reports without decoding audio | `report`; `export --from-report <file>` |
 | Manual batch fields, track numbering and cover actions | `metadata batch` |
 | Clean source/sponsor tags | `metadata clean` |
-| Paste/import tracklists, tables and field blocks | `metadata import --input <text-file>` |
+| Paste/import tracklists, tables and field blocks | `metadata import --input <text-file>`, `--match title\|number\|order` |
 | Copy master metadata or match another folder | `metadata copy` / `metadata transfer` with `--source` and optional `--fields` |
 | Write selected measurements to audio tags | `metadata write-analysis --fields <keys>` |
 | Strip selected fields and save embedded covers | `metadata strip --fields <groups>`; `metadata save-cover -o <image>` |
@@ -650,7 +680,24 @@ When scanning, the CLI isn't just a boring progress bar:
 - **🎉 Random Completion Messages** — One of 10 witty messages appears ~25% of the time after a scan finishes (e.g. *"All done! Your ears deserve the truth."*). Suppressed with `--no-fun`.
 - **⏱️ ETA Display** — Pass `--eta` to see a live estimated time remaining. Calculated from a rolling 30-second completion window with exponential smoothing. Formats as `ETA <10s`, `ETA 45s`, or `ETA 2m 15s`. Default is off to keep the output clean.
 
-**Results by folder** — Scan results are listed under a header for each folder, with the same counts as the desktop app (`Example Artist — 19 files · 18 real · 1 fake · 0 unknown · 0 corrupted`). Each file gets one compact row with its status, format, bitrate, cutoff and flags, sized to the terminal width. `--verbose` shows the detailed view under the same headers.
+**Results by folder** — Each folder has the same counts as the desktop app. Adaptive display uses the number of matching files across all folders. Change the limits or choose a fixed display in **Settings → Results**.
+
+| Matches | Default terminal listing |
+|---|---|
+| 1–5 | Detailed shows the full analysis for each file. |
+| 6–25 | Classic shows a shorter block with key measurements and flags. |
+| 26–200 | Compact shows a table. |
+| Over 200 | The scan lists flagged and failed files and summarizes all matches. Use `-v` to see every file. |
+
+Use `--columns` to request a table even for small scans. Smart wrapping keeps long filenames and measurements visible on continuation lines. Use `--wrap middle` to shorten filenames and keep their endings, or `--no-truncate` to let the terminal handle long lines. The browser and live search keep one row per file and preview the selection.
+
+```shell
+audioauditor scan "path/to/music" --display classic
+audioauditor scan "path/to/music" --columns bitrate,cutoff,lufs,dr --wrap smart
+audioauditor scan "path/to/music" --display compact --no-truncate > results.txt
+```
+
+These options also work with `results` at the interactive prompt. Redirected text keeps its existing format unless you supply a display or wrapping option on that command. JSON, JSONL and report exports use their own formats.
 
 **Interactive mode** — Run `audioauditor` with no arguments for an everyday menu: scan files or folders, open a report, browse results, return to recent work, or change settings. **More tools** lists every command; typing in either menu searches the complete catalog. Choose **Command prompt** to type commands directly, and use F2 or `menu` to return to the menu. Esc returns to the parent menu or prompt. Redirected input keeps the plain prompt.
 
@@ -659,7 +706,7 @@ The prompt keeps the results of your last scan or report:
 | Command | What it does |
 |---|---|
 | `search` or `/` | Opens a search bar that filters as you type. ↑↓ choose a file, Enter shows its details, Esc closes it |
-| `search <words>` | Lists matching files. Filters: `status:fake`, `folder:<name>`, `ext:flac`, `is:ai`, `is:clip`, `is:stereo`, `is:error`, `is:mqa` |
+| `search <words>` | Lists matching files. Filters: `status:fake`, `folder:<name>`, `ext:flac`, `is:ai`, `is:clip`, `is:stereo`, `is:error`, `is:mqa`; numbers such as `bitrate>=256`, `duration<3:00` or `dr<8`. `-ext:mp3` leaves matches out |
 | `results [-v]` | Shows the last scan or report again |
 | `open <n>` / `open <name>` | Shows full details for a row of the last listing, or for a file name |
 | `export -o <file>` | Saves the last results without rescanning |
@@ -679,7 +726,7 @@ The prompt keeps the results of your last scan or report:
 
 ### Build from Source
 
-This repository contains the Windows application, CLI and shared engine. The [v3.0.0 source archive](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.0/AudioAuditor-3.0.0-Source.zip) also includes the Linux desktop beta and packaging scripts. See the [FAQ](#faq) for why that matters.
+This repository contains the Windows application, CLI and shared engine. The [v3.0.1 source archive](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.1/AudioAuditor-3.0.1-Source.zip) also includes the Linux desktop beta and packaging scripts. See the [FAQ](#faq) for why that matters.
 
 **Clone, then build the Windows GUI:**
 
@@ -699,7 +746,7 @@ dotnet publish AudioQualityChecker.csproj -c Release -r win-x64 --self-contained
 
 ### Build the Linux desktop beta
 
-Extract the [v3.0.0 source archive](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.0/AudioAuditor-3.0.0-Source.zip) and open its AudioAuditor-3.0.0 directory. Install the .NET 10 SDK. For ARM64, replace `linux-x64` with `linux-arm64`.
+Extract the [v3.0.1 source archive](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.1/AudioAuditor-3.0.1-Source.zip) and open its AudioAuditor-3.0.1 directory. Install the .NET 10 SDK. For ARM64, replace `linux-x64` with `linux-arm64`.
 
 ```sh
 dotnet publish AudioAuditor.Avalonia/AudioAuditor.Avalonia.csproj -c Release -r linux-x64 --self-contained true -o out/linux
@@ -806,8 +853,8 @@ The file context menu also supports **underlined menu letters**, following norma
 - **Search Box** — Filter by filename, artist, title, path, extension, or status; use the status dropdown to filter by analysis result; additional **Mismatched Bitrate** filter shows files where actual bitrate < 80% of reported
 - **Context Menu** — Right-click opens 5 submenus, plus Open File Location / Copy Path / Copy File Name at the top level:
   - **Favorites** — Star/unstar, Move Up, Move Down
-  - **Metadata** — Batch Edit Tags, Batch Metadata Enrichment, Transfer metadata from another folder, Write Analysis to Files, Strip Metadata, Batch Rename, Quick Rename, Auto Rename (to "Artist - Title" or "Title - Artist"), Write Replay Gain
-  - **Analyze / Identify** — Identify with AcoustID, Compare Waveforms, Compare Spectrograms, Find Duplicates, Check CD Rip Log, Find Sheet Music
+  - **Metadata** — Batch Edit Tags, Batch Metadata Enrichment, Transfer metadata from another folder, Write Analysis to Files, Strip Metadata, Batch Rename, Quick Rename, Auto Rename (to "Artist - Title" or "Title - Artist"), Write Replay Gain, Write Track and Album Replay Gain
+  - **Analyze / Identify** — Identify with AcoustID, Compare Waveforms, Compare Spectrograms, Find Duplicates, Audio Baseline, Check CD Rip Log, Find Sheet Music
   - **Spectrogram** — View Spectrogram, Save Spectrogram, View Album Cover
   - **File Operations** — Copy to Folder, Move to Folder, Save to Playlist
 - **Save Album Cover** — Save the original full-quality embedded cover art from the View Album Cover popup, the cover panel next to the spectrogram (right-click), or the metadata editor
@@ -873,7 +920,7 @@ AudioAuditor is designed with privacy in mind:
 
 `options.txt` stores theme names, boolean flags, service slot names, custom URLs/icons, EQ gains, scrobble thresholds, the per-song scrobble blacklist, and performance targets. It contains no credential secrets, but paths, URLs, and song information can still be private. Every API key and credential the app holds is stored separately and **encrypted with Windows DPAPI** (AES-GCM with a keychain-held key on macOS and Linux) in `session.dat` in your Documents folder: the four scrobble services (Last.fm, Libre.fm, ListenBrainz, Maloja) plus Discogs, fanart.tv, Spotify, YouTube, AcoustID, Discord, and your own COSMIC, OpenAI, and Resemble keys if you set them. The install ID is only created if you turn on the Resemble check; it is a random GUID (not derived from any machine info) that the AudioAuditor proxy uses for rate limiting.
 
-The table above lists what AudioAuditor keeps between sessions. It also writes a few incidental files: crash logs (`crash-*.txt`, enabled by default; can be disabled in Settings), a donation-prompt day counter (`usage-days.txt`), an integrity log, a gapless-playback trace, downloaded `fpcalc.exe` for AcoustID, and any fonts you import — all under `%AppData%\AudioAuditor\`. Archive extractions and decode scratch files use the temp folder. Cleanup is attempted after use; crashes or interrupted shutdowns can leave files behind.
+The table above lists what AudioAuditor keeps between sessions. It also writes a few incidental files: scrobbles waiting to be sent (`unsent_scrobbles.json`, song details and play times, no sign-in data), crash logs (`crash-*.txt`, enabled by default; can be disabled in Settings), a donation-prompt day counter (`usage-days.txt`), an integrity log, a gapless-playback trace, downloaded `fpcalc.exe` for AcoustID, and any fonts you import — all under `%AppData%\AudioAuditor\`. Archive extractions and decode scratch files use the temp folder. Cleanup is attempted after use; crashes or interrupted shutdowns can leave files behind.
 
 **Network calls** — AudioAuditor makes network requests only in these specific situations:
 
@@ -1026,7 +1073,7 @@ To run it anyway: click **More info** → **Run anyway**.
    ```
    If it matches the published hash, the file you have is the file that was released.
 2. **Scan it.** Upload the binary to [VirusTotal](https://www.virustotal.com/) and see the results from ~70 engines at once. Unsigned .NET single-file executables sometimes trip heuristic false positives from one or two engines — the aggregate view is the useful one.
-3. **Read the source.** The [release source archive](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.0/AudioAuditor-3.0.0-Source.zip) includes both desktop applications, the CLI and the shared engine.
+3. **Read the source.** The [release source archive](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.1/AudioAuditor-3.0.1-Source.zip) includes both desktop applications, the CLI and the shared engine.
 4. **Build it yourself.** If you trust nobody, compile it — see [Build from Source](#build-from-source). A build you produced from source you can read requires zero trust in me or in any binary I publish.
 
 Finally: only download from [audioauditor.org](https://audioauditor.org/) or [GitHub Releases](https://github.com/Angel2mp3/AudioAuditor/releases). Any other mirror is unofficial and unverified.
@@ -1243,9 +1290,9 @@ Bundled with the cross-platform build only. The Windows app's font picker lists 
 
 ## License
 
-AudioAuditor 3.0.0 is free software under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). It comes without warranty. You may redistribute and modify it under that license.
+AudioAuditor 3.0.1 is free software under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). It comes without warranty. You may redistribute and modify it under that license.
 
-[Download the corresponding source for v3.0.0](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.0/AudioAuditor-3.0.0-Source.zip). Earlier releases retain the terms under which they were distributed. The [TrueHD library](AudioAuditor.TrueHd/LICENSE) retains its Apache-2.0 license and [attribution](AudioAuditor.TrueHd/NOTICE). Other third-party components retain their own licenses. See [Third.Party.Notices](Third.Party.Notices/).
+[Download the corresponding source for v3.0.1](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.1/AudioAuditor-3.0.1-Source.zip). Earlier releases retain the terms under which they were distributed. The [TrueHD library](AudioAuditor.TrueHd/LICENSE) retains its Apache-2.0 license and [attribution](AudioAuditor.TrueHd/NOTICE). Other third-party components retain their own licenses. See [Third.Party.Notices](Third.Party.Notices/).
 
 > **Trademark & Brand Notice:**
 > The software license grants no trademark rights in the AudioAuditor name or logo. Do not present a modified build as an official release. The website, domain and separate brand artwork are outside the software license.

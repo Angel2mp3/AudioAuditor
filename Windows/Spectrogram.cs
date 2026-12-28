@@ -358,6 +358,7 @@ namespace AudioQualityChecker
             double mouseRelative = (oldOffset + mousePos.X) / oldWidth;
 
             SpectrogramImage.Width = newWidth;
+            if (_spectrogramZoomLevel <= 1.01) ClearStripDetail();
             SpectrogramImage.Height = SpectrogramScrollViewer.ViewportHeight;
 
             SpectrogramScrollViewer.UpdateLayout();
@@ -375,6 +376,7 @@ namespace AudioQualityChecker
 
             SpectrogramImage.Width = viewportWidth * _spectrogramZoomLevel;
             SpectrogramImage.Height = viewportHeight;
+            AlignStripHeight();
         }
 
         private void ResetZoom_Click(object sender, RoutedEventArgs e)
@@ -386,12 +388,21 @@ namespace AudioQualityChecker
             {
                 SpectrogramImage.Width = SpectrogramScrollViewer.ActualWidth;
                 SpectrogramImage.Height = SpectrogramScrollViewer.ActualHeight;
+                AlignStripHeight();
                 SpectrogramScrollViewer.ScrollToHorizontalOffset(0);
             }
         }
 
+        private void AlignStripHeight()
+        {
+            double height = SpectrogramScrollViewer.ViewportHeight;
+            if (height > 0 && SpectrogramImage.Source != null && SpectrogramImage.Height != height)
+                SpectrogramImage.Height = height;
+        }
+
         private void SpectrogramScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e)
         {
+            if (e.ViewportHeightChange != 0) AlignStripHeight();
             if (e.ViewportHeightChange != 0) StripFrequencyAxis.InvalidateVisual();
             if (e.HorizontalChange == 0 && e.ExtentWidthChange == 0 && e.ViewportWidthChange == 0) return;
             PositionStripDetail();
@@ -424,6 +435,8 @@ namespace AudioQualityChecker
             _stripDetailCts?.Cancel();
             _stripDetailCts = null;
             SpectrogramDetailImage.Source = null;
+            SpectrogramDetailImage.ClearValue(FrameworkElement.WidthProperty);
+            SpectrogramDetailImage.ClearValue(FrameworkElement.MarginProperty);
         }
 
         /// <summary>

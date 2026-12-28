@@ -411,6 +411,8 @@ public static partial class ReportImportService
         {
             row.ImportedReportFields[field.Name] = field.Value.ValueKind == JsonValueKind.String ? field.Value.GetString() ?? "" : field.Value.GetRawText();
             if (field.Name is "dateCreated" or "dateModified") ApplyField(row, field.Name, field.Value.GetString() ?? "");
+            if (field.Name == "checksNotRun" && field.Value.ValueKind == JsonValueKind.Array)
+                row.SetChecksNotRun(field.Value.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.String).Select(v => v.GetString()!).ToArray());
             if (field.Name == "qualityExplanation" && row.QualityEvidence == null)
             {
                 row.ImportedReportFields["Quality Explanation"] = field.Value.GetString() ?? "";

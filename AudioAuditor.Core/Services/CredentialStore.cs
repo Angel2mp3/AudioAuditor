@@ -1,4 +1,5 @@
 using System.Text;
+using System.Security.Cryptography;
 
 namespace AudioQualityChecker.Services;
 
@@ -16,6 +17,33 @@ namespace AudioQualityChecker.Services;
 /// </remarks>
 public static class CredentialStore
 {
+    public sealed class Recovery
+    {
+        internal string Path { get; }
+        internal byte[] Digest { get; }
+        internal Recovery(string path, byte[] bytes) => (Path, Digest) = (path, SHA256.HashData(bytes));
+    }
+
+    public static event Action<Recovery?>? SaveFailed;
+    public const string RecoveryPrompt = "The saved credentials cannot be decrypted. Back up the encrypted file and start a new store? You will need to enter your credentials again. Cancel to leave the file untouched.";
+    public const string SaveError = "Credentials were not saved. Check file permissions and unlock your system keyring if necessary, then try again.";
+
+    private sealed class UnreadableStore(Recovery? recovery) : IOException("The credential file cannot be decrypted.")
+    {
+        internal Recovery? Offer => recovery;
+    }
+
+    private static bool CanRecover(byte[] bytes)
+    {
+        if (SecretProtection.Current is KeyedAesProtector aes)
+            return bytes.Length >= 29 && bytes[0] == 1 && aes.HasKey;
+        // DPAPI version and provider identifier. Never copy unrecognized text to a backup.
+        return OperatingSystem.IsWindows() && SecretProtection.Current is DpapiProtector
+            && bytes.AsSpan().StartsWith(Convert.FromHexString("01000000D08C9DDF0115D1118C7A00C04FC297EB"));
+    }
+
+    public static bool TryRecover(Recovery offer) => SaveCore([], offer, out _);
+
     /// <summary>Keys this store owns. WPF writes exactly these (ThemeManager.Persistence.cs:355).</summary>
     public static readonly string[] Keys =
     {
@@ -100,7 +128,7 @@ public static class CredentialStore
                 // applies when the content actually looks like the old key=value format.
                 content = Encoding.UTF8.GetString(raw);
                 if (!LooksLikeLegacyPlaintext(content))
-                    throw new IOException("The existing credential file cannot be decrypted.");
+                    throw new UnreadableStore(CanRecover(raw) ? new Recovery(path, raw) : null);
             }
 
             foreach (var line in content.Split('\n', StringSplitOptions.RemoveEmptyEntries))
@@ -160,12 +188,38 @@ public static class CredentialStore
     /// <summary>Returns false without replacing existing credentials when reading or saving fails.</summary>
     public static bool TrySave(IEnumerable<KeyValuePair<string, string>> values)
     {
+        if (SaveCore(values, null, out var offer)) return true;
+        SaveFailed?.Invoke(offer);
+        return false;
+    }
+
+    private static bool SaveCore(IEnumerable<KeyValuePair<string, string>> values, Recovery? recovery, out Recovery? offer)
+    {
+        offer = null;
         string? temp = null;
         try
         {
             var path = FilePath;
             using var transaction = SharedFileWriteLock.Acquire(path);
-            var merged = ReadExisting(path, out bool encryptedExisting);
+            bool encryptedExisting = false;
+            Dictionary<string, string> merged;
+            byte[]? original = null;
+            if (recovery == null) merged = ReadExisting(path, out encryptedExisting);
+            else
+            {
+                if (path != recovery.Path || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
+                original = File.ReadAllBytes(path);
+                if (!SHA256.HashData(original).AsSpan().SequenceEqual(recovery.Digest) || !CanRecover(original)
+                    || SecretProtection.Current.Unprotect(original) != null) return false;
+                string backup = path + "." + Guid.NewGuid().ToString("N") + ".bak";
+                using (var output = new FileStream(backup, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    output.Write(original);
+                    output.Flush(true);
+                }
+                if (!File.ReadAllBytes(backup).AsSpan().SequenceEqual(original)) return false;
+                merged = new(StringComparer.Ordinal);
+            }
             bool changed = !encryptedExisting;
             foreach (var pair in values)
             {
@@ -186,7 +240,9 @@ public static class CredentialStore
                 .Select(k => $"{k}={merged[k]}"));
 
             var plaintext = Encoding.UTF8.GetBytes(string.Join("\n", ordered));
-            var encrypted = SecretProtection.Current.Protect(plaintext);
+            var encrypted = SecretProtection.Current is KeyedAesProtector aes
+                ? aes.Protect(plaintext, allowCreate: original == null && !encryptedExisting)
+                : SecretProtection.Current.Protect(plaintext);
 
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir))
@@ -195,10 +251,18 @@ public static class CredentialStore
             // Write via a temp file so an interrupted save cannot leave a half-written blob
             // that decrypts to nothing.
             temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllBytes(temp, encrypted);
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                output.Write(encrypted);
+            if (original != null)
+            {
+                byte[]? check = SecretProtection.Current.Unprotect(File.ReadAllBytes(temp));
+                if (check == null || !check.AsSpan().SequenceEqual(plaintext)
+                    || !File.ReadAllBytes(path).AsSpan().SequenceEqual(original)) return false;
+            }
             File.Move(temp, path, overwrite: true);
             return true;
         }
+        catch (UnreadableStore error) { offer = error.Offer; return false; }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
         catch (System.Security.Cryptography.CryptographicException) { return false; }

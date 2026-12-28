@@ -32,14 +32,14 @@ public partial class MainWindow
             ["StripMetadata"] = StripMetadata_Click, ["RestoreBackup"] = RestoreBackup_Click,
             ["BatchRename"] = BatchRename_Click, ["QuickRename"] = QuickRename_Click,
             ["AutoRenameArtistTitle"] = AutoRenameArtistTitle_Click, ["AutoRenameTitleArtist"] = AutoRenameTitleArtist_Click,
-            ["WriteReplayGain"] = WriteReplayGain_Click, ["AcoustIdIdentify"] = AcoustIdIdentify_Click,
+            ["WriteReplayGain"] = WriteReplayGain_Click, ["WriteAlbumReplayGain"] = WriteAlbumReplayGain_Click, ["AcoustIdIdentify"] = AcoustIdIdentify_Click,
             ["ViewAiEvidence"] = ViewAiEvidence_Click, ["ViewQualityDetails"] = ViewQualityDetails_Click,
             ["VerifyIntegrity"] = VerifyIntegrity_Click,
             ["ScanAudioDefects"] = ScanAudioDefects_Click, ["ReviewAudioDefects"] = ReviewAudioDefects_Click,
             ["ViewTrueHdDetails"] = ViewTrueHdDetails_Click,
             ["ViewImportedReportDetails"] = ViewImportedReportDetails_Click, ["ViewAiCapabilities"] = ViewAiCapabilities_Click,
             ["VerifyWithOpenAi"] = VerifyWithOpenAi_Click, ["CompareWaveforms"] = CompareWaveforms_Click,
-            ["CompareSpectrograms"] = CompareSpectrograms_Click, ["FindDuplicates"] = FindDuplicates_Click,
+            ["CompareSpectrograms"] = CompareSpectrograms_Click, ["FindDuplicates"] = FindDuplicates_Click, ["AudioBaseline"] = AudioBaseline_Click,
             ["CdRipChecker"] = CdRipChecker_Click, ["FindSheetMusic"] = FindSheetMusic_Click,
             ["ViewSpectrogram"] = ViewSpectrogram_Click, ["SaveSpectrogram"] = SaveSpectrogram_Click,
             ["ViewAlbumCover"] = ViewAlbumCover_Click, ["CopyToFolder"] = CopyToFolder_Click,
@@ -84,7 +84,7 @@ public partial class MainWindow
 
     internal bool CanExecuteFileAction(string id)
     {
-        if (_fileTagOperation != null && id is ("AcoustIdIdentify" or "WriteReplayGain")) return false;
+        if (_fileTagOperation != null && id is ("AcoustIdIdentify" or "WriteReplayGain" or "WriteAlbumReplayGain")) return false;
         if (!FileActionShortcuts.ById.TryGetValue(id, out var definition) || FileGrid.SelectedItem is not AudioFileInfo primary) return false;
         var selected = FileGrid.SelectedItems.OfType<AudioFileInfo>();
         if (!definition.ReportSafe && selected.Any(f => !string.IsNullOrEmpty(f.ImportedReportPath) && f.ImportedAudioUnavailable)) return false;

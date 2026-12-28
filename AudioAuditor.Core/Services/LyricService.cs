@@ -94,6 +94,12 @@ public record LyricsResult
 /// </summary>
 public static class LrcParser
 {
+    /// <summary>Shown while nobody sings. Files mark such a break with a time and no text.</summary>
+    public const string Instrumental = "♪";
+
+    /// <summary>A shorter break is only a pause between two lines.</summary>
+    private static readonly TimeSpan ShortestBreak = TimeSpan.FromSeconds(4);
+
     private static readonly Regex TimeTagRegex = new(
         @"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -137,7 +143,17 @@ public static class LrcParser
         string? title = null, artist = null, album = null;
         int offsetMs = 0;
 
-        foreach (var rawLine in lrcContent.Split('\n'))
+        var sourceLines = lrcContent.Split('\n');
+        // The offset applies to the entire lyric, even when the tag follows the first cue.
+        foreach (var rawLine in sourceLines)
+        {
+            if (!rawLine.Contains("[offset:", StringComparison.OrdinalIgnoreCase)) continue;
+            var tag = IdTagRegex.Match(rawLine.Trim().TrimStart('\uFEFF'));
+            if (tag.Success && tag.Groups[1].Value.Equals("offset", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(tag.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int offset))
+                offsetMs = offset;
+        }
+        foreach (var rawLine in sourceLines)
         {
             var line = rawLine.Trim().TrimStart('\uFEFF');
             if (string.IsNullOrEmpty(line)) continue;
@@ -153,9 +169,6 @@ public static class LrcParser
                     case "ti": title = value; break;
                     case "ar": artist = value; break;
                     case "al": album = value; break;
-                    case "offset":
-                        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out offsetMs);
-                        break;
                 }
                 continue;
             }
@@ -166,15 +179,14 @@ public static class LrcParser
 
             // Extract text after line-level tags
             string rawText = TimeTagRegex.Replace(line, "").Trim();
-            if (string.IsNullOrEmpty(rawText)) continue;
 
             // Check for Enhanced LRC word-level timestamps
             List<KaraokeWord>? karaokeWords = TryParseEnhancedLrcWords(rawText, offsetMs);
 
             // For display, strip word-level tags from the text
             string displayText = Regex.Replace(WordTimeTagRegex.Replace(rawText, ""), @"\s+", " ").Trim();
-            if (string.IsNullOrEmpty(displayText)) continue;
 
+            var times = new List<TimeSpan>(timeMatches.Count);
             foreach (Match tm in timeMatches)
             {
                 int min = int.Parse(tm.Groups[1].Value, CultureInfo.InvariantCulture);
@@ -191,13 +203,28 @@ public static class LrcParser
                     };
                 }
 
-                var time = TimeSpan.FromMilliseconds(min * 60000.0 + sec * 1000.0 + ms + offsetMs);
-                if (time < TimeSpan.Zero) time = TimeSpan.Zero;
-                lines.Add(new LyricLine(time, displayText) { Words = karaokeWords });
+                var time = TimeSpan.FromMilliseconds(min * 60000.0 + sec * 1000.0 + ms - offsetMs);
+                times.Add(time < TimeSpan.Zero ? TimeSpan.Zero : time);
             }
+
+            // Word times are written once, for one of the repeats: the one they start closest to.
+            var written = karaokeWords == null ? TimeSpan.Zero : times.MinBy(time => (karaokeWords[0].Start - time).Duration());
+            foreach (var time in times)
+                lines.Add(new LyricLine(time, displayText)
+                {
+                    Words = time == written ? karaokeWords : karaokeWords?.ConvertAll(word => word with { Start = word.Start + (time - written), End = word.End + (time - written) })
+                });
         }
 
-        lines.Sort((a, b) => a.Time.CompareTo(b.Time));
+        lines = lines.OrderBy(line => line.Time).ThenBy(line => line.Text.Length > 0).ToList();
+        for (int i = lines.Count - 1; i >= 0; i--)
+        {
+            if (lines[i].Text.Length > 0) continue;
+            // A break needs a line before it to end, and enough time to be worth showing.
+            bool shown = i > 0 && lines[i - 1].Text.Length > 0 && (i + 1 == lines.Count || lines[i + 1].Time - lines[i].Time >= ShortestBreak);
+            if (shown) lines[i] = lines[i] with { Text = Instrumental, Words = null };
+            else lines.RemoveAt(i);
+        }
 
         return new LyricsResult
         {
@@ -237,7 +264,7 @@ public static class LrcParser
                 };
             }
 
-            var start = TimeSpan.FromMilliseconds(min * 60000.0 + sec * 1000.0 + ms + offsetMs);
+            var start = TimeSpan.FromMilliseconds(min * 60000.0 + sec * 1000.0 + ms - offsetMs);
             if (start < TimeSpan.Zero) start = TimeSpan.Zero;
 
             // Extract the word text between this tag and the next tag (or end of string)
@@ -281,11 +308,13 @@ public static class EmbeddedLyricsProvider
             using var tagFile = TagLib.File.Create(audioFilePath);
 
             // Try synced lyrics first (ID3v2 SYLT frames)
-            if (tagFile.Tag is TagLib.Id3v2.Tag id3Tag)
+            if (tagFile.GetTag(TagLib.TagTypes.Id3v2, false) is TagLib.Id3v2.Tag id3Tag)
             {
                 foreach (var frame in id3Tag.GetFrames())
                 {
-                    if (frame is TagLib.Id3v2.SynchronisedLyricsFrame sylt)
+                    if (frame is TagLib.Id3v2.SynchronisedLyricsFrame sylt
+                        && sylt.Type == TagLib.Id3v2.SynchedTextType.Lyrics
+                        && sylt.Format == TagLib.Id3v2.TimestampFormat.AbsoluteMilliseconds)
                     {
                         var lines = new List<LyricLine>();
                         foreach (var entry in sylt.Text)
@@ -424,9 +453,10 @@ public static class LyricService
             using var tagFile = TagLib.File.Create(audioFilePath);
             if (tagFile?.Tag != null)
             {
-                artist ??= tagFile.Tag.FirstPerformer;
-                title ??= tagFile.Tag.Title;
-                album ??= tagFile.Tag.Album;
+                var tag = TagFields.Of(tagFile);
+                artist ??= TagFields.Artist(tag);
+                title ??= tag.Title;
+                album ??= tag.Album;
                 if (durationSeconds <= 0)
                     durationSeconds = tagFile.Properties.Duration.TotalSeconds;
                 hint = DetectVersionHint(tagFile, title);
@@ -457,6 +487,11 @@ public static class LyricService
             durationSeconds,
             hint,
             forceVersion.HasValue);
+        // Lyrics sites often list a song under its first artist only.
+        string firstArtist = artist.Split(';', '/')[0].Trim();
+        if (firstArtist.Length > 0 && firstArtist != artist.Trim())
+            onlineProviders = onlineProviders.Concat(BuildOnlineProviderRequests(preferred, firstArtist, title, album,
+                durationSeconds, hint, forceVersion.HasValue)).ToList();
 
         return await LyricLookupPolicy.ResolveAsync(
             localFallback,
@@ -472,6 +507,7 @@ public static class LyricService
             return false;
 
         var times = result.Lines
+            .Where(line => line.Text != LrcParser.Instrumental)
             .Select(line => line.Time.TotalSeconds)
             .Where(seconds => seconds >= 0)
             .OrderBy(seconds => seconds)

@@ -124,6 +124,9 @@ namespace AudioQualityChecker.Models
         /// signature of an encoder lowpass that survived the conversion.
         /// </summary>
         public double CutoffDropDb { get; set; }
+        // Temporary scan evidence. Only the final quality explanation goes into reports and the cache.
+        internal sealed record QuietEdgeEvidence(int WallHz, double DropDb, int Windows);
+        internal QuietEdgeEvidence? QuietEdge { get; set; }
         /// <summary>
         /// Sample rate the spectrum was actually measured at, which is the decoder's output rate
         /// and not always <see cref="SampleRate"/> (that one is what the container declares).
@@ -292,6 +295,9 @@ namespace AudioQualityChecker.Models
         // The quality verdict is keyed off this rather than the extension when it is set.
         public string ContainerCodec { get; set; } = "";
 
+        // What the file really holds when its extension says otherwise ("MP3" in a .flac), else empty.
+        public string ActualFormat { get; set; } = "";
+
         // Codec profile read from an MP4-family sample entry: the AAC object type ("AAC-LC",
         // "HE-AAC", "xHE-AAC", ...), "MPEG-H 3D Audio" or "IAMF". Display only; the quality
         // verdict keeps keying off ContainerCodec and the extension.
@@ -303,6 +309,28 @@ namespace AudioQualityChecker.Models
         public int MidTrackSilenceGaps { get; set; } // number of gaps ≥ 500ms
         public double TotalMidSilenceMs { get; set; }
         public bool HasExcessiveSilence { get; set; }
+
+        // These four checks have no result of their own to be missing, so a row records when one
+        // was switched off or could not finish. False for rows that say nothing about it.
+        public bool ClippingNotChecked { get; set; }
+        public bool SilenceNotChecked { get; set; }
+        public bool FakeStereoNotChecked { get; set; }
+        public bool MqaNotChecked { get; set; }
+
+        /// <summary>The names reports and the cache use for the checks above.</summary>
+        public string[] GetChecksNotRun() => new[]
+        {
+            ClippingNotChecked ? "clipping" : "", SilenceNotChecked ? "silence" : "",
+            FakeStereoNotChecked ? "fakeStereo" : "", MqaNotChecked ? "mqa" : ""
+        }.Where(name => name.Length > 0).ToArray();
+
+        public void SetChecksNotRun(IReadOnlyCollection<string> names)
+        {
+            ClippingNotChecked = names.Contains("clipping");
+            SilenceNotChecked = names.Contains("silence");
+            FakeStereoNotChecked = names.Contains("fakeStereo");
+            MqaNotChecked = names.Contains("mqa");
+        }
 
         // Dynamic Range
         public double DynamicRange { get; set; } // DR score (dB), 0 = not calculated
@@ -350,7 +378,8 @@ namespace AudioQualityChecker.Models
         public string DateCreatedDisplay => DateCreated != default ? DateCreated.ToString("yyyy-MM-dd HH:mm") : "-";
         // ".mka" alone does not say what is inside it, so name the codec when we managed to read it.
         public string FormatDisplay =>
-            IsAlac ? $"{Extension} (ALAC)"
+            ActualFormat.Length > 0 ? $"{Extension} (actually {ActualFormat})"
+            : IsAlac ? $"{Extension} (ALAC)"
             : ContainerCodec.Length > 0 ? $"{Extension} ({ContainerCodec.ToUpperInvariant()})"
             : AudioQualityChecker.Services.AudioCodecProfile.IsNotable(CodecProfile) ? $"{Extension} ({CodecProfile})"
             : Extension;
@@ -367,13 +396,13 @@ namespace AudioQualityChecker.Models
                 if (ReportValue("Clipping") is string saved) return saved;
                 if (HasClipping) return $"YES ({ClippingPercentage:F2}%)";
                 if (HasScaledClipping) return $"SCALED ({AudioQualityChecker.Services.DisplayText.Decibels(MaxSampleLevelDb)} dB, {ScaledClippingPercentage:F2}%)";
-                return "No";
+                return ClippingNotChecked ? "-" : "No";
             }
         }
         public string BpmDisplay => Bpm > 0 ? $"{Bpm}" : "-";
         public string ReplayGainDisplay => ReportValue("Replay Gain") ?? (HasReplayGain ? $"{ReplayGain:+0.00;-0.00;0.00} dB" : "-");
         public string FrequencyDisplay => Frequency > 0 ? $"{Frequency:N0} Hz" : "-";
-        public string MqaDisplay => ReportValue("MQA") ?? (IsMqa ? (IsMqaStudio ? $"MQA Studio ({MqaOriginalSampleRate})" : $"MQA ({MqaOriginalSampleRate})") : "No");
+        public string MqaDisplay => ReportValue("MQA") ?? (IsMqa ? (IsMqaStudio ? $"MQA Studio ({MqaOriginalSampleRate})" : $"MQA ({MqaOriginalSampleRate})") : MqaNotChecked ? "-" : "No");
         public string ResolutionDisplay => ReportValue("Resolution") ?? Resolution?.Summary ?? "-";
         public string HdcdDisplay => ReportValue("HDCD") ?? Hdcd?.Summary ?? "-";
         public bool IsHdcd => Hdcd?.Detected == true;
@@ -388,7 +417,7 @@ namespace AudioQualityChecker.Models
             {
                 if (ReportValue("Silence") is string saved) return saved;
                 if (!HasExcessiveSilence && LeadingSilenceMs < 1000 && TrailingSilenceMs < 1000 && MidTrackSilenceGaps == 0)
-                    return "OK";
+                    return SilenceNotChecked ? "-" : "OK";
                 var parts = new List<string>();
                 if (LeadingSilenceMs >= 1000) parts.Add($"Lead: {FormatMs(LeadingSilenceMs)}");
                 if (TrailingSilenceMs >= 1000) parts.Add($"Trail: {FormatMs(TrailingSilenceMs)}");
@@ -396,7 +425,7 @@ namespace AudioQualityChecker.Models
                 return parts.Count > 0 ? string.Join(" | ", parts) : "OK";
             }
         }
-        public string FakeStereoDisplay => ReportValue("Fake Stereo") ?? (IsFakeStereo ? FakeStereoType : "No");
+        public string FakeStereoDisplay => ReportValue("Fake Stereo") ?? (IsFakeStereo ? FakeStereoType : FakeStereoNotChecked ? "-" : "No");
         public string DynamicRangeDisplay => ReportValue("Dynamic Range") ?? (HasDynamicRange ? $"DR-{DynamicRange:F0}" : "-");
         public string TruePeakDisplay => ReportValue("True Peak") ?? (HasTruePeak ? $"{TruePeakDbTP:F1} dBTP" : "-");
         public string LufsDisplay => ReportValue("LUFS") ?? (HasLufs ? $"{IntegratedLufs:F1} LUFS" : "-");

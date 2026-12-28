@@ -20,7 +20,7 @@ partial class Program
         errorMsg = null;
         string option = args[i].ToLowerInvariant();
         if (option is not ("--sort" or "--filter" or "--columns" or "--fail-on")) return false;
-        if (i + 1 >= args.Length || IsFlagToken(args[i + 1]))
+        if (i + 1 >= args.Length || IsMissingValue(option, args[i + 1]))
         {
             errorMsg = $"Missing value for {args[i]}.";
             return true;
@@ -34,6 +34,7 @@ partial class Program
                 break;
             case "--filter":
                 flags.Filter = value;
+                errorMsg = QueryError(ParseQuery(value));
                 break;
             case "--columns":
                 flags.Columns = SplitList(value);

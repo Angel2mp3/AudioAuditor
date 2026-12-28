@@ -2,6 +2,11 @@ using AudioQualityChecker.Services;
 
 namespace AudioAuditor.Core.Tests;
 
+// The private suite also links these tests. PauseEvent is shared by every analyzer in the process.
+[CollectionDefinition("Analyzer pause state", DisableParallelization = true)]
+public sealed class AnalyzerPauseCollection { }
+
+[Collection("Analyzer pause state")]
 public sealed class AnalysisWorkGateTests
 {
     [Fact]

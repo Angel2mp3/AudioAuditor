@@ -143,13 +143,17 @@ namespace AudioQualityChecker
         private DateTime _npLastResumeVisibleWorkUtc = DateTime.MinValue;
         private bool _npVisualizerEnabled;
         private bool _npColorMatchEnabled;
-        private DateTime _lastTrackFinishedTime = DateTime.MinValue;
+        private int _gaplessSequence;
+        private (int Generation, int Sequence)? _completedPlayback;
         private volatile bool _crossfadeEarlyTriggered;
         private string? _crossfadeTargetPath;
         // Single-flight latch for gapless pre-buffering: the 50ms player timer would otherwise
         // spawn a fresh PrepareGapless task on every tick (~20 concurrent during the <5s window),
         // each nulling _gaplessNext mid-scan and racing the track switch into a frozen UI.
         private volatile bool _gaplessPrepInFlight;
+        // A file that cannot be prepared would otherwise be reopened on every 50ms tick to the end of the track.
+        private string? _gaplessPrepPath;
+        private long _gaplessPrepRetryAt;
         private DateTime _lastOfflineNoticeTime = DateTime.MinValue;
         private string? _npLastTrackPath; // track which song is loaded in NP to detect changes
         private int _npVisualizerStyle; // NP has its own style selection
@@ -360,6 +364,7 @@ namespace AudioQualityChecker
 
         public MainWindow()
         {
+            if (Application.Current is App) BeginStartupSessionRead();
             _loadedFilePaths = new LoadedFilePathIndex(_files);
             InitializeComponent();
             _queue.CollectionChanged += Queue_PreparationChanged;
@@ -777,6 +782,10 @@ namespace AudioQualityChecker
             // window after this point, which (ShutdownMode.OnLastWindowClose) would leave the
             // process running with no visible window.
             _mainWindowClosed = true;
+            App.Closing = true;
+            _startupSessionAllowed?.TrySetResult(false);
+            // Pending publications drain their budget without touching the closed window.
+            _analysisGeneration++;
             // The stop that player disposal raises below is dropped once the window is closed, so
             // the track playing at exit is recorded here (App.OnExit flushes it to disk).
             RecordPlaybackStats();
@@ -791,6 +800,9 @@ namespace AudioQualityChecker
             foreach (var row in _sourcePositions.Keys) row.PropertyChanged -= WatchIssueChanges;
             _importCts.Cancel();
             _spectrogramExportCts.Cancel();
+            // The final synchronous layout save supersedes any delayed write from this window.
+            _columnLayoutSaveTimer?.Stop();
+            if (_columnLayoutSaveTimer != null) _columnLayoutSaveTimer.Tick -= PrewarmAfterColumnSave;
             _settingsPrewarmTimer?.Stop();
             if (_pendingSettingsWindow != null)
             {
@@ -846,9 +858,14 @@ namespace AudioQualityChecker
             _npPreloadCts?.Dispose();
             _npPreloadCts = null;
 
+            _analysisPauseEvent.Set();
+            if (ReferenceEquals(AudioAnalyzer.PauseEvent, _analysisPauseEvent)) AudioAnalyzer.PauseEvent = null;
+            if (_analysisBatchesByGeneration.Count == 0)
+            {
             _analysisSemaphore?.Dispose();
             _cosmicSemaphore?.Dispose();
             _analysisPauseEvent?.Dispose();
+            }
             _player.Dispose();
             _extractionCleanupTask.GetAwaiter().GetResult();
             DiscardOwnedExtractedFilesAsync().GetAwaiter().GetResult();
@@ -871,6 +888,7 @@ namespace AudioQualityChecker
         private void UpdateFileFilter()
         {
             if (_filteredView == null) return;
+            _searchFilterPending = false;
             var selected = FileGrid.SelectedItems.OfType<AudioFileInfo>().ToArray();
             var current = FileGrid.SelectedItem as AudioFileInfo;
             if (selected.Length > 0) _lastFilterSelection = selected;
@@ -936,9 +954,11 @@ namespace AudioQualityChecker
         // container — far too expensive to run per keystroke. The placeholder still updates
         // instantly; only the (invisible-until-done) list rebuild is coalesced.
         private DispatcherTimer? _searchDebounceTimer;
+        private bool _searchFilterPending;
 
         private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
         {
+            _searchFilterPending = true;
             _searchText = SearchBox.Text;
             SearchPlaceholder.Visibility = string.IsNullOrEmpty(_searchText)
                 ? Visibility.Visible : Visibility.Collapsed;
@@ -952,6 +972,13 @@ namespace AudioQualityChecker
                 _searchDebounceTimer.Tick += (_, _) =>
                 {
                     _searchDebounceTimer!.Stop();
+                    // Another filter control can already have applied this query while the
+                    // timer was pending. Keep the scroll without rebuilding every group twice.
+                    if (!_searchFilterPending)
+                    {
+                        ScrollToPlayingTrack();
+                        return;
+                    }
                     UpdateFileFilter();
                     ScrollToPlayingTrack();
                 };
@@ -1146,7 +1173,14 @@ namespace AudioQualityChecker
         {
             UpdateOverlay.Visibility = Visibility.Collapsed;
             string url = UpdateChecker.ReleaseUrl ?? "https://github.com/Angel2mp3/AudioAuditor/releases/latest";
+            try
+            {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or System.IO.FileNotFoundException)
+            {
+                ErrorDialog.Show("Could not open browser", $"Open this address in your browser to view the update.\n{url}", this);
+            }
         }
 
         private void UpdateDismiss_Click(object sender, RoutedEventArgs e)
@@ -1657,6 +1691,14 @@ exit /b %updateExit%
             win.Show();
         }
 
+        private void AudioBaseline_Click(object sender, RoutedEventArgs e)
+        {
+            var selected = FileGrid.SelectedItems.OfType<AudioFileInfo>().ToList();
+            bool wholeList = selected.Count < 2;
+            var files = (wholeList ? _files : (IEnumerable<AudioFileInfo>)selected).Where(file => string.IsNullOrEmpty(file.ImportedReportPath) || !file.ImportedAudioUnavailable).ToList();
+            if (files.Count > 0) new AudioBaselineWindow(files, wholeList) { Owner = this }.Show();
+        }
+
         private FileTagOperation? _fileTagOperation;
 
         private void SetFileTagStatus(FileTagOperation operation, string status)
@@ -1791,7 +1833,11 @@ exit /b %updateExit%
             finally { FinishFileTagOperation(operation); }
         }
 
-        private async void WriteReplayGain_Click(object sender, RoutedEventArgs e)
+        private async void WriteReplayGain_Click(object sender, RoutedEventArgs e) => await WriteReplayGainAsync(albums: false);
+
+        private async void WriteAlbumReplayGain_Click(object sender, RoutedEventArgs e) => await WriteReplayGainAsync(albums: true);
+
+        private async Task WriteReplayGainAsync(bool albums)
         {
             if (_mainWindowClosed || _fileTagOperation != null) return;
             var selected = FileGrid.SelectedItems.OfType<AudioFileInfo>().Where(file => !file.IsCueVirtualTrack)
@@ -1803,39 +1849,19 @@ exit /b %updateExit%
             SetFileTagStatus(operation, $"Calculating Replay Gain for {DisplayText.Count(selected.Count, "file")}...");
             try
             {
-                int written = 0;
-                int failed = 0;
-
-                await Task.Run(async () =>
-                {
-                    foreach (var (file, path) in operation.Targets)
+                var (written, failed, notes) = await Task.Run(() => operation.WriteReplayGainAsync(albums, async (file, path, gain) =>
+                    await Dispatcher.InvokeAsync(() =>
                     {
-                        operation.Token.ThrowIfCancellationRequested();
-                        var result = AudioAnalyzer.CalculateAndWriteReplayGain(path, operation.Token);
-                        if (result.HasValue)
-                        {
-                            var gain = result.Value.Gain;
-                            await Dispatcher.InvokeAsync(() =>
-                            {
-                                if (_mainWindowClosed || !ReferenceEquals(_fileTagOperation, operation)
-                                    || operation.Token.IsCancellationRequested || file.FilePath != path) return;
-                                file.ReplayGain = gain;
-                                file.HasReplayGain = true;
-                            }, System.Windows.Threading.DispatcherPriority.Normal, operation.Token);
-                            written++;
-                        }
-                        else
-                        {
-                            failed++;
-                        }
-                    }
-                }, operation.Token);
+                        if (_mainWindowClosed || !ReferenceEquals(_fileTagOperation, operation)
+                            || operation.Token.IsCancellationRequested || file.FilePath != path) return;
+                        file.ReplayGain = gain;
+                        file.HasReplayGain = true;
+                    }, System.Windows.Threading.DispatcherPriority.Normal, operation.Token)), operation.Token);
 
                 operation.Token.ThrowIfCancellationRequested();
                 _filteredView?.Refresh();
 
-                string msg = $"Replay Gain written to {written} file{(written != 1 ? "s" : "")}";
-                if (failed > 0) msg += $" ({failed} failed)";
+                string msg = FileTagOperation.ReplayGainSummary(written, failed, notes);
                 operation.Token.ThrowIfCancellationRequested();
                 SetFileTagStatus(operation, msg);
                 ErrorDialog.ShowInfo("Replay Gain", msg, this);
@@ -2114,6 +2140,21 @@ exit /b %updateExit%
         private DispatcherTimer? _settingsPrewarmTimer;
         private bool _mainWindowClosed;
 
+        private void PreservePreloadAfterBookkeeping(int previousRevision)
+        {
+            // The Settings controls don't use scan totals or grid widths and order. Preserve
+            // only a current snapshot across exactly one such write, never a concurrent edit.
+            if (_pendingSettingsWindow != null && _pendingSettingsRevision == previousRevision
+                && ThemeManager.SettingsRevision == unchecked(previousRevision + 1))
+                _pendingSettingsRevision = unchecked(previousRevision + 1);
+        }
+
+        private void PrewarmAfterColumnSave(object? sender, EventArgs e)
+        {
+            if (_columnLayoutSaveTimer != null) _columnLayoutSaveTimer.Tick -= PrewarmAfterColumnSave;
+            PrewarmSettingsWindow();
+        }
+
         /// <summary>Pushes the saved Spatial Audio choices into the stream that is playing now.</summary>
         internal void ApplySpatialAudioSettings()
         {
@@ -2126,6 +2167,13 @@ exit /b %updateExit%
         private void PrewarmSettingsWindow()
         {
             if (_pendingSettingsWindow != null || _mainWindowClosed) return;
+            // A startup layout save changes the settings revision. During a background
+            // restore it can invalidate a window built at the first idle opportunity.
+            if (_sessionOfferTask is { IsCompleted: false } && _columnLayoutSaveTimer is { IsEnabled: true } layout)
+            {
+                layout.Tick += PrewarmAfterColumnSave;
+                return;
+            }
             Dispatcher.InvokeAsync(() =>
             {
                 // WPF registers a Window with Application.Windows in its constructor, and the
@@ -2163,6 +2211,7 @@ exit /b %updateExit%
         /// </summary>
         private SettingsWindow TakeSettingsWindow()
         {
+            if (_columnLayoutSaveTimer != null) _columnLayoutSaveTimer.Tick -= PrewarmAfterColumnSave;
             _settingsPrewarmTimer?.Stop();
             var pending = _pendingSettingsWindow;
             _pendingSettingsWindow = null;
@@ -2200,6 +2249,7 @@ exit /b %updateExit%
                 settingsWindow.ApplyColorMatchTint(cmBrushes);
             bool normalizationBefore = ThemeManager.AudioNormalization;
             settingsWindow.ShowDialog();
+            if (_mainWindowClosed) return;
 
             bool showPrivacy = settingsWindow.RequestPrivacyOnClose;
             bool showCosmicNotice = settingsWindow.RequestCosmicNoticeOnClose;
@@ -2418,16 +2468,18 @@ exit /b %updateExit%
             // Counted like RunAutoRename/CopyToFolder: a locked or permission-denied file used to
             // be swallowed entirely, so renaming 5 files with 2 failures reported "Renamed 3" —
             // and 0 successes reported nothing at all, making the click look like a no-op.
-            int count = 0, skipped = 0, failed = 0, cueKept = 0;
+            int count = 0, skipped = 0, failed = 0, cueKept = 0, review = 0;
+            var references = new CueReferenceIndex();
             foreach (var file in selected)
             {
                 if (file.IsCueVirtualTrack) { skipped++; continue; }
 
                 // Naming lives in Core (RenameNaming) so the Avalonia menu produces the same
                 // names; null means this file lacks the bitrate the pattern needs.
-                string? newName = RenameNaming.QuickRenameFileName(file, ThemeManager.RenamePatternIndex);
+                string? newName = RenameNaming.QuickRenameFileName(file, ThemeManager.RenamePatternIndex, out bool needsReview);
+                if (needsReview) review++;
                 if (newName == null) { skipped++; continue; }
-                if (CueSheetParser.FindReferencingSheet(file.FilePath) != null) { cueKept++; continue; }
+                if (references.Find(file.FilePath) != null) { cueKept++; continue; }
 
                 string dir = IOPath.GetDirectoryName(file.FilePath) ?? "";
                 string newPath = IOPath.Combine(dir, newName);
@@ -2447,12 +2499,13 @@ exit /b %updateExit%
             if (selected.Count > 0)
                 StatusText.Text = (failed > 0
                     ? $"Renamed {DisplayText.Count(count, "file")}, {skipped} skipped, {failed} failed."
-                    : $"Renamed {DisplayText.Count(count, "file")}, {skipped} skipped.") + CueKeptNote(cueKept);
+                    : $"Renamed {DisplayText.Count(count, "file")}, {skipped} skipped.") + CueKeptNote(cueKept)
+                    + (review == 0 ? "" : $" Review existing bitrate labels on {DisplayText.Count(review, "file")}.");
         }
 
         /// <summary>Status suffix for cue images a rename or move left alone.</summary>
         private static string CueKeptNote(int count) => count == 0 ? ""
-            : $" {DisplayText.Count(count, "file")} left in place because a cue sheet plays its tracks from {(count == 1 ? "it" : "them")}.";
+            : $" {DisplayText.Count(count, "file")} left in place because a cue sheet may use {(count == 1 ? "it" : "them")}.";
 
         private void AutoRenameArtistTitle_Click(object sender, RoutedEventArgs e)
             => RunAutoRename(artistFirst: true);
@@ -2472,6 +2525,7 @@ exit /b %updateExit%
             var pathChanges = new List<(string Source, string Destination)>();
             var selected = FileGrid.SelectedItems.OfType<AudioFileInfo>().ToList();
             int renamed = 0, skipped = 0, failed = 0, cueKept = 0;
+            var references = new CueReferenceIndex();
             foreach (var f in selected)
             {
                 if (f.IsCueVirtualTrack) { skipped++; continue; }
@@ -2480,7 +2534,7 @@ exit /b %updateExit%
                 // in the target form, both of which are skips.
                 string? desiredFull = RenameNaming.AutoRenameFileName(f, artistFirst);
                 if (desiredFull == null) { skipped++; continue; }
-                if (CueSheetParser.FindReferencingSheet(f.FilePath) != null) { cueKept++; continue; }
+                if (references.Find(f.FilePath) != null) { cueKept++; continue; }
 
                 string dir = IOPath.GetDirectoryName(f.FilePath) ?? "";
                 string newPath = IOPath.Combine(dir, desiredFull);
@@ -2595,7 +2649,8 @@ exit /b %updateExit%
             var candidates = FileGrid.SelectedItems.OfType<AudioFileInfo>()
                                .Where(f => !f.IsCueVirtualTrack).Select(file => (File: file, Source: file.FilePath)).ToArray();
             // A cue image moved without its sheet leaves the sheet and its tracks pointing at nothing.
-            var selected = candidates.Where(item => CueSheetParser.FindReferencingSheet(item.Source) == null).ToArray();
+            var references = new CueReferenceIndex();
+            var selected = candidates.Where(item => references.Find(item.Source) == null).ToArray();
             int cueKept = candidates.Length - selected.Length;
             if (selected.Length == 0)
             {

@@ -76,7 +76,8 @@ namespace AudioQualityChecker.Services
                 _isDsf = ext == ".dsf";
 
                 int dsdRate;
-                if (_isDsf) ParseDsf(out dsdRate, out _channels, out _dataStart, out _dataBytes, out _blockBytes);
+                long storedSamples = 0;
+                if (_isDsf) ParseDsf(out dsdRate, out _channels, out _dataStart, out _dataBytes, out _blockBytes, out storedSamples);
                 else        ParseDff(out dsdRate, out _channels, out _dataStart, out _dataBytes, out _blockBytes);
 
                 if (dsdRate <= 0 || _channels <= 0 || _dataBytes <= 0)
@@ -102,6 +103,9 @@ namespace AudioQualityChecker.Services
                 _waveFormat = new WaveFormat(pcmRate, 16, _channels);
 
                 long bytesPerChannel = _dataBytes / _channels;
+                // The last block is filled up with zero bytes, which are full scale, not silence.
+                // Only the header says where the music ends.
+                if (storedSamples > 0) bytesPerChannel = Math.Min(bytesPerChannel, storedSamples / 8);
                 _totalFrames = bytesPerChannel / _stage2Decimation;
 
                 _blockBuf = new byte[_blockBytes * _channels];
@@ -125,7 +129,7 @@ namespace AudioQualityChecker.Services
         /// bitsPerSample, sampleCount (8), blockSizePerChannel. Offsets below are from the start of
         /// the fmt chunk, which is why each is 12 higher than the raw payload index.
         /// </summary>
-        private void ParseDsf(out int rate, out int channels, out long dataStart, out long dataBytes, out int blockBytes)
+        private void ParseDsf(out int rate, out int channels, out long dataStart, out long dataBytes, out int blockBytes, out long samples)
         {
             byte[] head = new byte[80];
             _file.Position = 0;
@@ -142,6 +146,7 @@ namespace AudioQualityChecker.Services
             long fmtSize = BitConverter.ToInt64(head, fmt + 4);
             channels = BitConverter.ToInt32(head, fmt + 24);      // channelNum
             rate = BitConverter.ToInt32(head, fmt + 28);          // samplingFrequency
+            samples = BitConverter.ToInt64(head, fmt + 36);        // sampleCount, per channel
             blockBytes = BitConverter.ToInt32(head, fmt + 44);    // blockSizePerChannel
 
             if (blockBytes <= 0 || blockBytes > 1 << 20) blockBytes = 4096;
@@ -308,9 +313,22 @@ namespace AudioQualityChecker.Services
             }
             got -= got % _channels;
             if (got <= 0) return false;
+            long groupStart = _dataPos;
             _dataPos += got;
 
             int bytesPerChannel = got / _channels;
+            // Every channel's block has the full size, also when the file ends inside the last group.
+            // Some writers store a short last group as equal parts instead.
+            int stride = bytesPerChannel;
+            if (_isDsf && got < _blockBuf.Length)
+            {
+                long left = _totalFrames * _stage2Decimation - groupStart / _channels;
+                if (got > left * _channels)
+                {
+                    stride = _blockBytes;
+                    bytesPerChannel = Math.Max(0, got - (_channels - 1) * stride);
+                }
+            }
             int frames = bytesPerChannel / _stage2Decimation;
             if (frames <= 0) return false;
 
@@ -331,7 +349,7 @@ namespace AudioQualityChecker.Services
 
                         // DSF interleaves whole blocks per channel; DFF interleaves single bytes.
                         int byteIdx = _isDsf
-                            ? ch * bytesPerChannel + idx
+                            ? ch * stride + idx
                             : idx * _channels + ch;
 
                         // Stage 1: eight 1-bit samples in one byte. A set bit is +1, a clear bit
@@ -414,6 +432,7 @@ namespace AudioQualityChecker.Services
             lock (_lock)
             {
                 int written = 0;
+                count = (int)Math.Min(count, Math.Max(0, Length - _position));
                 while (written < count)
                 {
                     if (_pcmOffset >= _pcmValid)

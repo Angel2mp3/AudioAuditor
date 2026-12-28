@@ -19,6 +19,8 @@ internal sealed class LufsContributor : IFullFileAnalysisContributor
     private readonly int _stepSamples;
     private readonly double[] _gateBuffer;
     private readonly List<double> _blockLoudness = new();
+    /// <summary>Loudness of every 400 ms block, so several files can be gated together as one album.</summary>
+    internal IReadOnlyList<double> BlockLoudness => _blockLoudness;
     private readonly double[] _channelWeight;
     private int _gatePosition;
     private int _gateCount;
@@ -52,7 +54,7 @@ internal sealed class LufsContributor : IFullFileAnalysisContributor
     /// </summary>
     internal bool SetWaveChannelMask(uint mask)
     {
-        const uint front = 0x007, lfe = 0x008, surround = 0x630;
+        const uint front = 0x007, lfe = 0x008, surround = 0x730;
         if ((mask & ~(front | lfe | surround)) != 0 || BitOperations.PopCount(mask) != _channels)
             return false;
         for (int channel = 0; channel < _channels; channel++)
@@ -135,30 +137,35 @@ internal sealed class LufsContributor : IFullFileAnalysisContributor
             info.HasLoudnessRange = true;
         }
 
+        if (Integrate(_blockLoudness) is not double integratedLoudness) return;
+        IntegratedLoudness = integratedLoudness;
+        info.IntegratedLufs = Math.Round(integratedLoudness, 1);
+        info.HasLufs = true;
+    }
+
+    /// <summary>BS.1770 gating over 400 ms blocks. Null when none is above the absolute gate.</summary>
+    internal static double? Integrate(IReadOnlyList<double> blocks)
+    {
         double sum = 0;
         int count = 0;
-        foreach (double loudness in _blockLoudness)
+        foreach (double loudness in blocks)
         {
             if (!(loudness > -70)) continue;
             sum += Math.Pow(10, (loudness + 0.691) / 10.0);
             count++;
         }
-        if (count == 0) return;
+        if (count == 0) return null;
         double absLoudness = -0.691 + 10.0 * Math.Log10(sum / count);
         double relThreshold = absLoudness - 10.0;
         sum = 0;
         count = 0;
-        foreach (double loudness in _blockLoudness)
+        foreach (double loudness in blocks)
         {
             if (!(loudness > -70 && loudness > relThreshold)) continue;
             sum += Math.Pow(10, (loudness + 0.691) / 10.0);
             count++;
         }
-        if (count == 0) return;
-        double integratedLoudness = -0.691 + 10.0 * Math.Log10(sum / count);
-        IntegratedLoudness = integratedLoudness;
-        info.IntegratedLufs = Math.Round(integratedLoudness, 1);
-        info.HasLufs = true;
+        return count == 0 ? null : -0.691 + 10.0 * Math.Log10(sum / count);
     }
 
     /// <summary>

@@ -8,12 +8,16 @@ partial class Program
         for (int i = 0; i < args.Length; i++)
             if (OptionTakesValue(args[i]))
             {
-                if (i + 1 == args.Length || IsFlagToken(args[i + 1]))
+                if (i + 1 == args.Length || IsMissingValue(args[i], args[i + 1]))
                     return $"Missing value for {args[i]}.";
                 i++;
             }
         return null;
     }
+
+    /// <summary>A filter may start with a minus sign to exclude files; every other value that does is the next option.</summary>
+    static bool IsMissingValue(string option, string next) => IsFlagToken(next)
+        && !(option.Equals("--filter", StringComparison.OrdinalIgnoreCase) && next.Length > 2 && next[1] != '-');
 
     static bool IsGlobalSwitch(string arg) => arg.ToLowerInvariant() is
         "--no-color" or "--no-colour" or "--no-tips" or "--tips" or "--no-fun" or "--no-animation" or "--animation" or "--no-banner" or "--banner" or "--eta"
@@ -35,7 +39,7 @@ partial class Program
         or "--spotify-id" or "--spotify-secret" or "--youtube-key" or "--hole-factor"
         or "--channel" or "--window" or "--colormap" or "--floor" or "--ceiling" or "--end-seconds"
         or "--limit" or "--seed" or "--layout" or "--name"
-        or "--sort" or "--filter" or "--columns" or "--fail-on";
+        or "--sort" or "--filter" or "--columns" or "--fail-on" or "--display" or "--wrap";
 
     static bool HasGlobalSwitch(string[] args, string flag)
     {

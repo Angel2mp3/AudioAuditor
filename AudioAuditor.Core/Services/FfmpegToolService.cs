@@ -313,7 +313,13 @@ public static class FfmpegToolService
     {
         if (string.IsNullOrEmpty(name) || name.Contains('\\') || name.Contains(':') || Path.IsPathRooted(name) || name.Split('/').Any(p => p is "" or "." or ".."))
             throw new InvalidDataException("Invalid extended-format package path.");
-        return Path.Combine(root, name.Replace('/', Path.DirectorySeparatorChar));
+        string directory = Path.GetFullPath(root);
+        // Include the separator so a sibling with the same prefix cannot match.
+        if (!Path.EndsInDirectorySeparator(directory)) directory += Path.DirectorySeparatorChar;
+        string target = Path.GetFullPath(name, directory);
+        if (!target.StartsWith(directory, StringComparison.Ordinal))
+            throw new InvalidDataException("Invalid extended-format package path.");
+        return target;
     }
     private static bool VerifyDirectory(FfmpegPackage package, string directory)
     {

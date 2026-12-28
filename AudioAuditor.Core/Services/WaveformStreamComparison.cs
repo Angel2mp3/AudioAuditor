@@ -3,14 +3,32 @@ using NAudio.Wave;
 namespace AudioQualityChecker.Services;
 
 public sealed record WaveformStreamMeasurement(long FramesA, long FramesB, long ComparedSamples,
-    double Correlation, double RmsDifference, double PeakDifference);
+    double Correlation, double RmsDifference, double PeakDifference)
+{
+    /// <summary>How much later the same sound comes in the second file; negative when it comes earlier.</summary>
+    public double OffsetSeconds { get; init; }
+    public int SampleRate { get; init; }
+    public bool Resampled { get; init; }
 
-public static class WaveformStreamComparison
+    /// <summary>What was done to line the files up, or nothing when they already did.</summary>
+    public string AlignmentNote => string.Join("  |  ", new[]
+    {
+        OffsetSeconds == 0 ? "" : FormattableString.Invariant($"Second file starts {Math.Abs(OffsetSeconds):0.000} s {(OffsetSeconds > 0 ? "later" : "earlier")}"),
+        Resampled ? FormattableString.Invariant($"Compared at {SampleRate / 1000.0:0.###} kHz") : ""
+    }.Where(part => part.Length > 0));
+}
+
+public static partial class WaveformStreamComparison
 {
     public static WaveformStreamMeasurement Measure(string fileA, string fileB, CancellationToken token = default)
     {
         using var a = new MonoReader(fileA, token);
         using var b = new MonoReader(fileB, token);
+        return Measure(a, b) with { SampleRate = a.Rate };
+    }
+
+    private static WaveformStreamMeasurement Measure(ISampleSource a, ISampleSource b)
+    {
         long count = 0;
         double sumA = 0, sumB = 0, sumAB = 0, sumA2 = 0, sumB2 = 0, sumDiffSquared = 0, peak = 0;
         while (a.TryRead(out double x) && b.TryRead(out double y))
@@ -63,7 +81,14 @@ public static class WaveformStreamComparison
         return envelope;
     }
 
-    private sealed class MonoReader : IDisposable
+    private interface ISampleSource
+    {
+        long FramesRead { get; }
+        bool TryRead(out double value);
+        void Drain();
+    }
+
+    private sealed class MonoReader : ISampleSource, IDisposable
     {
         private readonly IDisposable _owner;
         private readonly ISampleProvider _samples;
@@ -73,6 +98,7 @@ public static class WaveformStreamComparison
         private int _offset, _end;
         private bool _eof;
         public long FramesRead { get; private set; }
+        public int Rate { get; }
 
         public MonoReader(string file, CancellationToken token)
         {
@@ -89,6 +115,7 @@ public static class WaveformStreamComparison
                 _owner = owner;
                 _samples = samples;
                 _channels = format.Channels;
+                Rate = format.SampleRate;
                 _buffer = new float[checked(8192 * _channels)];
                 _token = token;
             }

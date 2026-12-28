@@ -36,7 +36,7 @@ namespace AudioQualityChecker.Services
         private const long TrackTypeAudio = 2;
         private sealed record TrackHeader(string CodecId, long TrackNumber);
 
-        private const long SizeInvalid = -1;
+        internal const long SizeInvalid = -1;
         private const long SizeUnknown = -2;
 
         /// <summary>
@@ -232,7 +232,7 @@ namespace AudioQualityChecker.Services
             return ScanPacketElements(s, s.Length, trackNumber, depth: 0);
         }
 
-        private static long? ScanPacketElements(Stream s, long end, long trackNumber, int depth)
+        private static long? ScanPacketElements(Stream s, long end, long trackNumber, int depth, bool openCluster = false)
         {
             if (depth > MaxDepth) return null;
             long total = 0;
@@ -247,9 +247,15 @@ namespace AudioQualityChecker.Services
                 long childEnd = unknown ? end : s.Position + size;
                 if (!unknown && (childEnd < s.Position || childEnd > end)) return null;
 
+                // A segment-level sibling terminates an unknown-sized cluster. Let its parent consume it.
+                if (openCluster && id is IdCluster or IdTracks or 0x114D9B74 or 0x1549A966 or 0x1C53BB6B or 0x1941A469 or 0x1043A770 or 0x1254C367)
+                {
+                    s.Position = start;
+                    return total;
+                }
                 if (id is IdSegment or IdCluster or IdBlockGroup)
                 {
-                    long? found = ScanPacketElements(s, childEnd, trackNumber, depth + 1);
+                    long? found = ScanPacketElements(s, childEnd, trackNumber, depth + 1, unknown && id == IdCluster);
                     if (found == null || long.MaxValue - total < found.Value) return null;
                     total += found.Value;
                 }
@@ -262,6 +268,7 @@ namespace AudioQualityChecker.Services
                 else if (unknown) return null;
 
                 if (s.Position <= start) return null;
+                if (unknown && id == IdCluster) continue;
                 if (unknown) return total;
                 if (s.Position < childEnd) s.Position = childEnd;
             }
@@ -354,7 +361,7 @@ namespace AudioQualityChecker.Services
             return true;
         }
 
-        private static long ReadUnsignedVint(Stream s, out int bytesRead)
+        internal static long ReadUnsignedVint(Stream s, out int bytesRead)
         {
             bytesRead = 0;
             int first = s.ReadByte();
@@ -373,7 +380,7 @@ namespace AudioQualityChecker.Services
         }
 
         /// <summary>Reads an element ID with its marker bits intact, or -1 at EOF / on a bad VINT.</summary>
-        private static long ReadId(Stream s)
+        internal static long ReadId(Stream s)
         {
             int first = s.ReadByte();
             if (first < 0) return -1;
@@ -396,7 +403,7 @@ namespace AudioQualityChecker.Services
         /// value bit is set (the streaming "size not yet known" encoding) and
         /// <see cref="SizeInvalid"/> at EOF or on a malformed VINT.
         /// </summary>
-        private static long ReadSize(Stream s)
+        internal static long ReadSize(Stream s)
         {
             int first = s.ReadByte();
             if (first < 0) return SizeInvalid;

@@ -1641,6 +1641,8 @@ namespace AudioQualityChecker
 
         private void NpUpdateQueuePopup()
         {
+            // The queue window can still be open when the app closes; its caller then resumes here.
+            if (_mainWindowClosed) return;
             NpQueuePopupContent.Children.Clear();
 
             var upcoming = new List<(int idx, string text)>();
@@ -2257,6 +2259,14 @@ namespace AudioQualityChecker
                                             or ComboBox { IsEditable: true };
         }
 
+        // The position timer is stopped while paused, so the seek has to refresh the display itself.
+        private void SeekWithArrowKey(double offsetSeconds)
+        {
+            double duration = _player.TotalDuration.TotalSeconds;
+            if (duration <= 0 || !(_player.IsPlaying || _player.IsPaused)) return;
+            CommitPlayerSeek(Math.Clamp(_player.CurrentPosition.TotalSeconds + offsetSeconds, 0, duration));
+        }
+
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
@@ -2336,12 +2346,12 @@ namespace AudioQualityChecker
             // Arrow key controls: Left/Right = seek, Up/Down = volume
             else if (e.Key == Key.Left)
             {
-                _player.SeekRelative(-5);
+                SeekWithArrowKey(-5);
                 e.Handled = true;
             }
             else if (e.Key == Key.Right)
             {
-                _player.SeekRelative(5);
+                SeekWithArrowKey(5);
                 e.Handled = true;
             }
             else if (e.Key == Key.Up)

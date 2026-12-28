@@ -252,7 +252,7 @@ namespace AudioQualityChecker.CLI
         /// <summary>Column widths for one listing, shared by every row so the columns line up.</summary>
         internal sealed record RowLayout(int Number, int Tag, int Name, IReadOnlyList<(TableColumn Column, int Width)> Columns, bool Header);
 
-        static RowLayout LayoutRows(IReadOnlyCollection<AudioFileInfo> rows, int width, int numberedRows)
+        static RowLayout LayoutRows(IReadOnlyCollection<AudioFileInfo> rows, int width, int numberedRows, string wrap = "legacy")
         {
             int number = numberedRows > 0 ? numberedRows.ToString().Length + 1 : 0;
             int tag = rows.Count == 0 ? 6 : rows.Max(r => StatusTag(r.Status).Length + 2);
@@ -260,7 +260,8 @@ namespace AudioQualityChecker.CLI
                 .Concat(AutoTableColumns.Where(k => rows.Any(r => FindTableColumn(k)!.Value(r) != null)))
                 .Append("flags").ToArray();
             // Labels are only needed once a column beyond the familiar format/bitrate/cutoff/flags appears.
-            bool header = keys.Any(k => !DefaultTableColumns.Contains(k, StringComparer.OrdinalIgnoreCase));
+            bool header = (wrap != "legacy" && _tableColumns != null)
+                || keys.Any(k => !DefaultTableColumns.Contains(k, StringComparer.OrdinalIgnoreCase));
 
             var columns = new List<(TableColumn Column, int Width)>();
             foreach (var column in keys.Select(FindTableColumn).OfType<TableColumn>())
@@ -268,19 +269,22 @@ namespace AudioQualityChecker.CLI
                 int w = rows.Count == 0 ? 0 : rows.Max(r => TerminalFrame.VisibleLength(
                     TerminalFrame.HumanText(column.Value(r) ?? (column.MinWidth > 0 || header ? "-" : ""))));
                 if (header) w = Math.Max(w, TerminalFrame.VisibleLength(column.Header));
-                w = Math.Clamp(w, column.MinWidth, Math.Max(column.MinWidth, column.MaxWidth));
+                w = wrap == "legacy" ? Math.Clamp(w, column.MinWidth, Math.Max(column.MinWidth, column.MaxWidth))
+                    : Math.Max(w, column.MinWidth);
                 if (w > 0) columns.Add((column, w));
             }
 
             int Fixed() => 2 + number + tag + 1 + columns.Sum(c => 1 + c.Width);
             // Narrow terminals keep the name readable: drop columns from the right, format and flags last.
-            while (width - Fixed() < 20)
+            while (wrap == "legacy" && width - Fixed() < 20)
             {
                 int drop = columns.FindLastIndex(c => c.Column.Key is not ("format" or "flags"));
                 if (drop < 0) break;
                 columns.RemoveAt(drop);
             }
-            int name = Math.Max(8, width - Fixed());
+            int name = wrap == "none" ? Math.Max(4, rows.Count == 0 ? 0 : rows.Max(r => TerminalFrame.VisibleLength(TerminalFrame.HumanText(r.FileName))))
+                : wrap == "legacy" ? Math.Max(8, width - Fixed())
+                : width - Fixed() < 16 ? 0 : width - Fixed();
             return new RowLayout(number, tag, name, columns, header);
         }
 
@@ -361,12 +365,13 @@ namespace AudioQualityChecker.CLI
         /// so <c>open &lt;n&gt;</c> can refer back to them.
         /// </summary>
         static List<AudioFileInfo> PrintGroupedRows(IReadOnlyCollection<AudioFileInfo> results, IReadOnlyList<string> roots,
-            bool verbose, bool flaggedOnly, bool searchMatches = false) =>
-            WithBufferedOutput(() => PrintGroupedRowsDirect(results, roots, verbose, flaggedOnly, searchMatches));
+            ListingPlan plan, bool searchMatches = false) =>
+            WithBufferedOutput(() => PrintGroupedRowsDirect(results, roots, plan, searchMatches));
 
         static List<AudioFileInfo> PrintGroupedRowsDirect(IReadOnlyCollection<AudioFileInfo> results, IReadOnlyList<string> roots,
-            bool verbose, bool flaggedOnly, bool searchMatches)
+            ListingPlan plan, bool searchMatches)
         {
+            bool flaggedOnly = plan.FlaggedOnly;
             var listing = new List<AudioFileInfo>();
             var groups = GroupResultsByFolder(results, roots);
             if (!_ui.GroupFolders) groups = [new ResultGroup("", "", SortBrowserRows(results, _resultSort, _ui.Descending))];
@@ -376,18 +381,31 @@ namespace AudioQualityChecker.CLI
                 ? g.Rows.Where(r => IsFlaggedResult(r) || !string.IsNullOrEmpty(r.ErrorMessage)).ToList()
                 : g.Rows)).ToList();
             int total = shown.Sum(s => s.Rows.Count);
-            var layout = LayoutRows(shown.SelectMany(s => s.Rows).ToList(), width, _interactiveSession ? total : 0);
+            var layout = plan.Table ? LayoutRows(shown.SelectMany(s => s.Rows).ToList(), width,
+                _interactiveSession ? total : 0, plan.Wrap) : null;
             int hiddenFolders = 0;
             foreach (var (group, rows) in shown)
             {
                 if (rows.Count == 0) { hiddenFolders++; continue; }
-                if (_ui.GroupFolders) PrintFolderHeader(group, group.Rows, width, searchMatches, underline: !verbose);
-                if (!verbose && layout.Header) ColorWriteLine(ConsoleColor.DarkGray, ColumnHeaderLine(layout));
+                if (_ui.GroupFolders) PrintFolderHeader(group, group.Rows, width, searchMatches, underline: plan.Table);
+                if (layout is { Header: true, Name: > 0 }) ColorWriteLine(ConsoleColor.DarkGray, ColumnHeaderLine(layout));
                 foreach (var r in rows)
                 {
                     listing.Add(r);
-                    if (verbose) PrintResultBlock(r, verbose: true);
-                    else PrintCompactRow(r, layout, listing.Count);
+                    int index = _interactiveSession && plan.Wrap != "legacy" ? listing.Count : 0;
+                    if (layout != null)
+                    {
+                        if (plan.Wrap == "legacy") PrintCompactRow(r, layout, listing.Count);
+                        else PrintTableEntry(r, layout, index, width, plan.Wrap);
+                    }
+                    else if (plan.Display == "detailed")
+                    {
+                        Console.WriteLine(Symbols("───────────────────────────────────────"));
+                        if (index > 0) Console.WriteLine($"  {index} [{StatusTag(r.Status)}]");
+                        WriteDetailedInfo(r, plan.Wrap);
+                    }
+                    else if (plan.Wrap == "legacy") PrintResultBlock(r, verbose: true);
+                    else WriteResultBlock(r, plan.Display == "verbose", plan.Wrap, index);
                 }
             }
             if (flaggedOnly)

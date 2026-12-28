@@ -258,7 +258,9 @@ namespace AudioQualityChecker.Services
 
             // AudioFileReader needs a Windows MPEG decompressor. Use the same managed codec
             // as analysis on other platforms, with a seekable playback buffer.
-            if (!OperatingSystem.IsWindows() && ext is ".mp3" or ".mp2")
+            // On Windows it also takes over the few files whose length Windows can only guess:
+            // variable bitrate without a length header, where tracks stopped early or never advanced.
+            if (ext is ".mp3" or ".mp2" && (!OperatingSystem.IsWindows() || MpegStreamInfo.Read(filePath, cancellation) != null))
             {
                 ProgressivePlaybackStream? mpeg = null;
                 try
@@ -273,6 +275,17 @@ namespace AudioQualityChecker.Services
                     mpeg?.Dispose();
                     cancellation.ThrowIfCancellationRequested();
                 }
+            }
+
+            // A WAV written to a pipe has no stored length; the readers below would show hours.
+            if (ext is ".wav" or ".wave" or ".bwf" && StreamedWaveReader.TryOpen(filePath, out var streamed) && streamed != null)
+            {
+                try
+                {
+                    result = new DecoderResult { WaveStreamReader = streamed, ExtraDisposable = streamed, SampleChannel = new SampleChannel(streamed, true) };
+                    return true;
+                }
+                catch { streamed.Dispose(); }
             }
 
             // 4. AudioFileReader (MP3, WAV, AIFF, WMA, FLAC, etc.)

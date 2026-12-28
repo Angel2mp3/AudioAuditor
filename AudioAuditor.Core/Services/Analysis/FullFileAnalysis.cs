@@ -35,9 +35,8 @@ internal static class FullFileAnalysis
             int blockSize = 4096;
             float[] buffer = new float[blockSize * channels];
             // Per-frame channel maximum, computed once per block and handed to every
-            // contributor. Silence and DR both need it; recomputing it inside each of them
-            // would walk the block twice more.
-            bool needsChannelMaxima = settings.EnableSilenceDetection || settings.EnableDynamicRange;
+            // contributor. Only the silence check reads it.
+            bool needsChannelMaxima = settings.EnableSilenceDetection;
             float[] maxAbs = needsChannelMaxima ? new float[blockSize] : Array.Empty<float>();
             var contributors = CreateContributors(info, settings, sampleRate, channels, ct, lease.Reader, format);
             using var timings = PhaseTotals.Start(new[] { "full.decode", "full.channel-maxima" }.Concat(contributors.Select(c => "full." + ContributorPhase(c))).ToArray());
@@ -119,7 +118,7 @@ internal static class FullFileAnalysis
         if (settings.EnableSilenceDetection)
             contributors.Add(new SilenceContributor(settings, sampleRate));
         if (settings.EnableDynamicRange)
-            contributors.Add(new DynamicRangeContributor(sampleRate));
+            contributors.Add(new DynamicRangeContributor(sampleRate, channels));
         if (settings.EnableTruePeak)
             contributors.Add(CreateTruePeakContributor(channels, ct));
         if (settings.Enable8DDetection && channels == 2)
@@ -136,13 +135,42 @@ internal static class FullFileAnalysis
         {
             if (channels <= 2)
                 contributors.Add(new LufsContributor(sampleRate, channels));
-            else if (FindWaveChannelLayout(info.FilePath, reader, format, channels) is { } layout)
+            else
             {
                 var loudness = new LufsContributor(sampleRate, channels);
-                if (loudness.SetWaveChannelLayout(layout)) contributors.Add(loudness);
+                if (loudness.SetWaveChannelMask(FindChannelMask(info.FilePath, reader, format, channels))) contributors.Add(loudness);
             }
         }
         return contributors;
+    }
+
+    /// <summary>The speaker mask of a multichannel recording, or 0 when its layout is not known.</summary>
+    internal static uint FindChannelMask(string path, object? reader, WaveFormat? format, int channels)
+    {
+        if (FindWaveChannelLayout(path, reader, format, channels) is { } layout) return LufsContributor.ReadWaveChannelMask(layout);
+        return Path.GetExtension(path).ToLowerInvariant() is ".flac" or ".fla" ? FlacChannelMask(path, channels) : 0;
+    }
+
+    /// <summary>
+    /// FLAC fixes the speaker order for each channel count. A WAVEFORMATEXTENSIBLE_CHANNEL_MASK
+    /// comment replaces it; one that cannot be read leaves the layout unknown.
+    /// </summary>
+    internal static uint FlacChannelMask(string path, int channels)
+    {
+        try
+        {
+            using var tags = TagLib.File.Create(path);
+            string[]? masks = (tags.GetTag(TagLib.TagTypes.Xiph) as TagLib.Ogg.XiphComment)
+                ?.GetField("WAVEFORMATEXTENSIBLE_CHANNEL_MASK");
+            if (masks is { Length: > 0 })
+                return masks.Length == 1 && masks[0].StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+                    && uint.TryParse(masks[0].AsSpan(2), System.Globalization.NumberStyles.AllowHexSpecifier,
+                        System.Globalization.CultureInfo.InvariantCulture, out uint mask)
+                    ? mask : 0;
+        }
+        // Unreadable tags say nothing about the layout, which the format itself defines.
+        catch (Exception ex) when (ex is TagLib.CorruptFileException or TagLib.UnsupportedFormatException) { }
+        return channels switch { 3 => 0x7, 4 => 0x33, 5 => 0x37, 6 => 0x3F, 7 => 0x70F, 8 => 0x63F, _ => 0u };
     }
 
     internal static WaveFormat? FindWaveChannelLayout(string path, object? reader, WaveFormat? format, int channels)

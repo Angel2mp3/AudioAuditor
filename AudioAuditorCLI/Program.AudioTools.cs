@@ -8,7 +8,9 @@ namespace AudioQualityChecker.CLI;
 partial class Program
 {
     private sealed record AudioToolOutcome(string SourcePath, string? OutputPath, string Outcome, string? Message,
-        double? Gain = null, double? Peak = null);
+        double? Gain = null, double? Peak = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] double? AlbumGain = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] double? AlbumPeak = null);
 
     static async Task<int> RunAudioTool(string[] args, bool convert)
     {
@@ -32,7 +34,11 @@ Other input files are never destinations.
 USAGE: audioauditorcli replaygain <files/folders> [options]
 Measures track loudness using gated BS.1770 and a -18 LUFS target.
 Writes REPLAYGAIN_TRACK_GAIN and REPLAYGAIN_TRACK_PEAK; audio samples are unchanged.
-Supports mono, stereo and standard WAVE-order 5.1 audio. Album gain is not calculated.
+Opus files get R128_TRACK_GAIN instead, as their format asks for.
+Supports mono, stereo and standard WAVE-order 5.1 audio.
+  --album-gain       Also measure and write one gain per album. Files belong together when
+                     they share album, album artist and folder (CD 1 and CD 2 count as one),
+                     so name every track of the album
   --no-backup        Disable the pre-write backup (backups are enabled by default)
 Silent or sub-400-ms recordings without measurable gated loudness are reported as failures.
 ");
@@ -49,7 +55,7 @@ Redirected input requires --yes to apply changes.");
         if (ValidateOptionValues(args) is { } invalid) return Error(invalid);
         var paths = new List<string>();
         var options = new AudioConversionOptions();
-        bool dry = false, yes = false, json = false, recursive = true, backup = true, formatSet = false;
+        bool albums = false, dry = false, yes = false, json = false, recursive = true, backup = true, formatSet = false;
         int threads = 2; int? quality = null, bitrate = null;
         for (int i = 0; i < args.Length; i++)
         {
@@ -71,6 +77,7 @@ Redirected input requires --yes to apply changes.");
                 case "--delete-original" when convert: options.DeleteOriginal = true; break;
                 case "--no-metadata" when convert: options.KeepMetadata = false; break;
                 case "--decode-hdcd" when convert: options.DecodeHdcd = true; break;
+                case "--album-gain" when !convert: albums = true; break;
                 case "--no-backup" when !convert: backup = false; break;
                 case "--backup" when !convert: backup = true; break;
                 case "--dry-run": dry = true; break;
@@ -106,6 +113,9 @@ Redirected input requires --yes to apply changes.");
         if (files.Count == 0) return Error("No writable audio files found.");
         var outcomes = new List<AudioToolOutcome>();
         var measurements = new List<(string Path, TrackReplayGainMeasurement Measurement)>();
+        IReadOnlyDictionary<string, (AlbumReplayGainMeasurement? Album, string? Reason)>? albumGains = null;
+        AlbumReplayGainMeasurement? AlbumOf(string path) => albumGains != null && albumGains.TryGetValue(path, out var found) ? found.Album : null;
+        string? NoteOf(string path) => albumGains != null && albumGains.TryGetValue(path, out var found) && found.Reason != null ? "no album gain: " + found.Reason : null;
         var models = new List<AudioFileInfo>();
         using var output = CheckedStdout.Open();
         var console = json ? Console.Error : output;
@@ -133,13 +143,14 @@ Redirected input requires --yes to apply changes.");
                 {
                     // Measuring decodes each whole file, so it honours --threads like the writes do.
                     var measured = new TrackReplayGainMeasurement?[files.Count];
+                    var problems = new Exception?[files.Count];
                     try
                     {
                         Parallel.For(0, files.Count, new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = cts.Token }, i =>
                         {
                             try { measured[i] = AudioAnalyzer.MeasureTrackReplayGain(files[i], cts.Token); }
                             catch (OperationCanceledException) { throw; }
-                            catch (Exception e) { Record(new(files[i], null, "failed", e.Message)); }
+                            catch (Exception e) { problems[i] = e; Record(new(files[i], null, "failed", e.Message)); }
                         });
                     }
                     // A broken output pipe surfaces from Record; report it as the sequential loop did.
@@ -149,6 +160,8 @@ Redirected input requires --yes to apply changes.");
                     }
                     for (int i = 0; i < files.Count; i++)
                         if (measured[i] is { } measurement) measurements.Add((files[i], measurement));
+                    if (albums) albumGains = TrackReplayGainService.MeasureAlbums(Enumerable.Range(0, files.Count)
+                        .ToDictionary(i => files[i], i => (measured[i], problems[i])));
                     return;
                 }
                 foreach (string path in files)
@@ -183,8 +196,9 @@ Redirected input requires --yes to apply changes.");
             }
             foreach (var (path, measurement) in measurements)
             {
-                console.WriteLine(FormattableString.Invariant($"planned: {path} | gain {measurement.Gain:+0.00;-0.00;0.00} dB; peak {measurement.Peak:0.000000}"));
-                if (dry) Record(new(path, null, "planned", null, measurement.Gain, measurement.Peak), echo: false);
+                console.WriteLine(FormattableString.Invariant($"planned: {path} | gain {measurement.Gain:+0.00;-0.00;0.00} dB; peak {measurement.Peak:0.000000}")
+                    + (AlbumOf(path) is { } album ? FormattableString.Invariant($" | album gain {album.Gain:+0.00;-0.00;0.00} dB; peak {album.Peak:0.000000}") : NoteOf(path) is { } note ? " | " + note : ""));
+                if (dry) Record(new(path, null, "planned", NoteOf(path), measurement.Gain, measurement.Peak, AlbumOf(path)?.Gain, AlbumOf(path)?.Peak), echo: false);
             }
             bool hasWork = convert ? preview.Any(p => p.Outcome == "ready") : measurements.Count > 0;
             if (dry || !hasWork) { Finish(); return discoveryIncomplete || outcomes.Any(r => r.Outcome is "failed" or "conflict") ? 2 : 0; }
@@ -211,8 +225,9 @@ Redirected input requires --yes to apply changes.");
                 {
                     try
                     {
-                        TrackReplayGainService.Write(item.Path, item.Measurement, backup, token);
-                        Record(new(item.Path, item.Path, "written", null, item.Measurement.Gain, item.Measurement.Peak));
+                        var album = AlbumOf(item.Path);
+                        TrackReplayGainService.Write(item.Path, item.Measurement, backup, token, album);
+                        Record(new(item.Path, item.Path, "written", NoteOf(item.Path), item.Measurement.Gain, item.Measurement.Peak, album?.Gain, album?.Peak));
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception e) { Record(new(item.Path, item.Path, "failed", e.Message)); }

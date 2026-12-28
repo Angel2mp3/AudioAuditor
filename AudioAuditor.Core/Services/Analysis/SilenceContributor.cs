@@ -17,6 +17,9 @@ internal sealed class SilenceContributor : IFullFileAnalysisContributor
     private int _midGaps;
     private double _totalMidSilenceMs;
     private long _lastSilenceRunLength;
+    // The recording's length is not known until the end, so gaps wait here with their end
+    // position while edges are being skipped.
+    private readonly List<(long End, double Ms)> _gaps = new();
     public SilenceContributor(IAnalysisSettings settings, int sampleRate)
     {
         _settings = settings;
@@ -56,6 +59,7 @@ internal sealed class SilenceContributor : IFullFileAnalysisContributor
                         bool inEdge = _edgeFrames > 0 && (_leadingSamples + _runStart) < _edgeFrames;
                         if (!inEdge)
                         {
+                            if (_edgeFrames > 0) _gaps.Add((_leadingSamples + _currentPosition, runMs));
                             _midGaps++;
                             _totalMidSilenceMs += runMs;
                         }
@@ -71,10 +75,18 @@ internal sealed class SilenceContributor : IFullFileAnalysisContributor
 
     public void Complete(AudioFileInfo info)
     {
+        info.SilenceNotChecked = false;
         info.LeadingSilenceMs = Math.Round((double)_leadingSamples / _sampleRate * 1000.0, 0);
         if (_runStart >= 0)
             _lastSilenceRunLength = _currentPosition - _runStart;
         info.TrailingSilenceMs = Math.Round((double)_lastSilenceRunLength / _sampleRate * 1000.0, 0);
+        long edgeStart = _leadingSamples + _currentPosition - _edgeFrames;
+        foreach (var (end, ms) in _gaps)
+        {
+            if (end <= edgeStart) continue;
+            _midGaps--;
+            _totalMidSilenceMs -= ms;
+        }
         info.MidTrackSilenceGaps = _midGaps;
         info.TotalMidSilenceMs = Math.Round(_totalMidSilenceMs, 0);
         bool leadingExcessive = !_settings.Silence.SkipEdgesEnabled && info.LeadingSilenceMs > 5000;

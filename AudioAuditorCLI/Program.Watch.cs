@@ -97,6 +97,17 @@ OPTIONS:
         internal void Complete() => _channel.Writer.TryComplete();
     }
 
+    internal static bool IsWatchStage(string path)
+    {
+        var stem = Path.GetFileNameWithoutExtension(path.AsSpan());
+        const string edit = ".audioauditor-edit-";
+        if (stem.StartsWith(edit, StringComparison.Ordinal) && Guid.TryParseExact(stem[edit.Length..], "N", out _)) return true;
+        int gain = stem.LastIndexOf(".aa-gain-", StringComparison.Ordinal);
+        if (gain > 0 && Guid.TryParseExact(stem[(gain + 9)..], "N", out _)) return true;
+        int partial = stem.LastIndexOf(".aa-partial-", StringComparison.Ordinal);
+        return partial > 0 && stem.Length == partial + 20 && stem[^8..].IndexOfAnyExcept("0123456789abcdefABCDEF") < 0;
+    }
+
     static async Task<int> RunWatch(string[] args)
     {
         if (args.Length == 0 || args.Contains("--help")) { WriteHelp(WatchHelp); return 0; }
@@ -136,12 +147,11 @@ OPTIONS:
         var retrying = new HashSet<string>(PathComparer);
         var retryTasks = new List<Task>();
         var retryLock = new object();
-        static bool IsMetadataStage(string path) => Path.GetFileName(path).StartsWith(".audioauditor-edit-", StringComparison.Ordinal);
-        void Enqueue(string path)
+        void Enqueue(string path, bool changed = false)
         {
             bool isDirectory = Directory.Exists(path);
-            if (isDirectory && !flags.Recursive) return;
-            if (!isDirectory && (IsMetadataStage(path) || !SupportedExtensions.Contains(Path.GetExtension(path)))) return;
+            if (isDirectory && (changed || !flags.Recursive)) return;
+            if (!isDirectory && (IsWatchStage(path) || !SupportedExtensions.Contains(Path.GetExtension(path)))) return;
             queue.Enqueue(path);
         }
 
@@ -152,7 +162,7 @@ OPTIONS:
             InternalBufferSize = 64 * 1024
         };
         watcher.Created += (_, e) => Enqueue(e.FullPath);
-        watcher.Changed += (_, e) => Enqueue(e.FullPath);
+        watcher.Changed += (_, e) => Enqueue(e.FullPath, changed: true);
         watcher.Renamed += (_, e) => Enqueue(e.FullPath);
         // The event buffer overflowed and some names were lost: walk the folder once. Files already
         // scanned are cache hits and are not printed again.
@@ -226,7 +236,7 @@ OPTIONS:
                 try
                 {
                     // The rescan can find recordings that were already shown or still queued.
-                    if (IsMetadataStage(path) || IsUnchangedSincePrinted(path)) return;
+                    if (IsWatchStage(path) || IsUnchangedSincePrinted(path)) return;
                     if (!await WaitUntilStable(path, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(8), cts.Token))
                     {
                         if (File.Exists(path))

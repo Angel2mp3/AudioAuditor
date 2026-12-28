@@ -97,11 +97,16 @@ internal sealed class KeyedAesProtector : ISecretProtector
 
     public string Mechanism => $"AES-GCM ({_keyStore.Name})";
 
-    public byte[] Protect(byte[] plaintext)
+    internal bool HasKey => _keyStore.Load() is { Length: KeyLength };
+
+    public byte[] Protect(byte[] plaintext) => Protect(plaintext, allowCreate: true);
+
+    internal byte[] Protect(byte[] plaintext, bool allowCreate)
     {
         var key = _keyStore.Load();
         if (key is not { Length: KeyLength })
         {
+            if (!allowCreate) throw new CryptographicException("The credential key is unavailable.");
             key = RandomNumberGenerator.GetBytes(KeyLength);
             _keyStore.Store(key);
         }

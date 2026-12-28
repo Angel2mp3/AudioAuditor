@@ -8,12 +8,51 @@ public sealed record UpdatePolicy(bool CheckForUpdates, bool AutomaticUpdates, b
 
 public static class UpdatePreferences
 {
-    public static UpdatePolicy Read()
+    public static UpdatePolicy Read() => TryRead(out var policy, out _, out _) ? policy : new(false, false, false, true);
+
+    private static bool TryRead(out UpdatePolicy policy, out bool missingAdvisories, out bool automatic)
     {
-        bool checks = OptionsBool.Parse(GuidanceState.Read("CheckForUpdates"), true);
-        return new(checks, checks && OptionsBool.Parse(GuidanceState.Read("AutomaticUpdatesEnabled"), false),
-            OptionsBool.Parse(GuidanceState.Read("SafetyAdvisoriesEnabled"), checks),
-            AudioAuditorSettings.OfflineMode || OptionsBool.Parse(GuidanceState.Read("OfflineModeEnabled"), false));
+        string? check = null, auto = null, safety = null, offline = null;
+        policy = new(false, false, false, true);
+        missingAdvisories = automatic = false;
+        try
+        {
+            foreach (string line in File.ReadLines(GuidanceState.OptionsPath))
+            {
+                int equals = line.IndexOf('=');
+                if (equals <= 0) continue;
+                switch (line.AsSpan(0, equals).Trim())
+                {
+                    case "CheckForUpdates": check = line[(equals + 1)..]; break;
+                    case "AutomaticUpdatesEnabled": auto = line[(equals + 1)..]; break;
+                    case "SafetyAdvisoriesEnabled": safety = line[(equals + 1)..]; break;
+                    case "OfflineModeEnabled": offline = line[(equals + 1)..]; break;
+                }
+            }
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        bool checks = OptionsBool.Parse(check, check == null);
+        automatic = OptionsBool.Parse(auto, false);
+        missingAdvisories = safety == null;
+        policy = new(checks, checks && automatic, OptionsBool.Parse(safety, missingAdvisories && checks),
+            AudioAuditorSettings.OfflineMode || OptionsBool.Parse(offline, offline != null));
+        return true;
+    }
+
+    internal static bool Allowed(bool manual) => Read() is { Offline: false } p && (manual || p.AutomaticUpdates);
+
+    internal static async ValueTask<bool> AllowedAsync(bool manual, CancellationToken ct)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            if (ct.IsCancellationRequested || AudioAuditorSettings.OfflineMode) return false;
+            if (TryRead(out var policy, out _, out _)) return !policy.Offline && (manual || policy.AutomaticUpdates);
+            if (attempt == 8) return false;
+            try { await Task.Delay(100, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return false; }
+        }
     }
 
     public static void Initialize()
@@ -21,8 +60,9 @@ public static class UpdatePreferences
         UpdateCoordinator.CleanupCompleted();
         try
         {
-            if (GuidanceState.Read("SafetyAdvisoriesEnabled") == null) Set("SafetyAdvisoriesEnabled", Read().Advisories);
-            if (!Read().CheckForUpdates && OptionsBool.Parse(GuidanceState.Read("AutomaticUpdatesEnabled"), false)) Set("AutomaticUpdatesEnabled", false);
+            if (!TryRead(out var policy, out bool missing, out bool automatic)) return;
+            if (missing) Set("SafetyAdvisoriesEnabled", policy.Advisories);
+            if (!policy.CheckForUpdates && automatic) Set("AutomaticUpdatesEnabled", false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }

@@ -175,7 +175,7 @@ namespace AudioQualityChecker.Services
                 }
                 if (source.WaveFormat.SampleRate != currentFormat.SampleRate)
                 {
-                    source = new WdlResamplingSampleProvider(source, currentFormat.SampleRate);
+                    source = new WdlResamplingSampleProvider(new SafeSampleProvider(source, this), currentFormat.SampleRate);
                 }
                 if (source.WaveFormat.Channels != currentFormat.Channels) { next.Dispose(); return; }
 
@@ -279,18 +279,25 @@ namespace AudioQualityChecker.Services
                 return;
             }
 
-            var next = _gaplessNext;
+            AdoptGaplessTrack(_gaplessNext);
+
+            // Fire event on UI thread
+            GaplessTrace.Log($"HandleGaplessTrackSwitched: adopted file={GaplessTrace.Name(_currentFile)}; firing GaplessTrackChanged (subscribed={GaplessTrackChanged != null})");
+            GaplessTrackChanged?.Invoke(this, EventArgs.Empty);
+            }
+            }
+        }
+
+        /// <summary>Makes the prepared track, which is already sounding, the current one. Needs both reader locks.</summary>
+        private void AdoptGaplessTrack(GaplessNextTrack next)
+        {
             _gaplessNext = null;
+            var old = new GaplessNextTrack
+            {
+                Reader = _reader, MfReader = _mfReader, WaveStreamReader = _waveStreamReader,
+                ExtraDisposable = _extraDisposable, ExtraDisposable2 = _extraDisposable2
+            };
 
-            // Dispose old track resources
-            _reader?.Dispose();
-            _mfReader?.Dispose();
-            _extraDisposable?.Dispose();
-            _extraDisposable2?.Dispose();
-            if (_waveStreamReader != null && _waveStreamReader != _reader)
-                (_waveStreamReader as IDisposable)?.Dispose();
-
-            // Adopt new track resources
             _currentFile = next.FilePath;
             _reader = next.Reader;
             _mfReader = next.MfReader;
@@ -298,15 +305,12 @@ namespace AudioQualityChecker.Services
             _sampleChannel = next.SampleChannel;
             _extraDisposable = next.ExtraDisposable;
             _extraDisposable2 = next.ExtraDisposable2;
-            _normalizationGain = next.NormalizationGain;
+            // Only now: the audio thread asks _reader for its position and must not meet a closed file.
+            old.Dispose();
+            SetNormalizationGain(next.NormalizationGain);
             UpdatePositionSnapshots();
-            StartPlaybackFadeIn(150);
-
-            // Fire event on UI thread
-            GaplessTrace.Log($"HandleGaplessTrackSwitched: adopted file={GaplessTrace.Name(_currentFile)}; firing GaplessTrackChanged (subscribed={GaplessTrackChanged != null})");
-            GaplessTrackChanged?.Invoke(this, EventArgs.Empty);
-            }
-            }
+            // The prepared track is already sounding at its final level; a start fade here would cut a hole in it.
+            ApplyVolume();
         }
     }
 }

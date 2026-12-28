@@ -109,9 +109,11 @@ namespace AudioQualityChecker.Services
                 double a0 = 1.0 + K / Q + K * K;
                 rlbFilter = new BiquadCoefficients
                 {
-                    b0 = 1.0 / a0,
-                    b1 = -2.0 / a0,
-                    b2 = 1.0 / a0,
+                    // BS.1770 publishes this numerator as exactly 1, -2, 1. Dividing it by a0 as
+                    // well lowers every reading, by 0.04 dB at 48 kHz and more at lower rates.
+                    b0 = 1.0,
+                    b1 = -2.0,
+                    b2 = 1.0,
                     a1 = 2.0 * (K * K - 1.0) / a0,
                     a2 = (1.0 - K / Q + K * K) / a0
                 };

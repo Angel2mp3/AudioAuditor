@@ -45,6 +45,8 @@ namespace AudioQualityChecker.Services
             "REPLAYGAIN_TRACK_PEAK",
             "REPLAYGAIN_ALBUM_GAIN",
             "REPLAYGAIN_ALBUM_PEAK",
+            "R128_TRACK_GAIN",
+            "R128_ALBUM_GAIN",
         };
 
         /// <summary>Clears <paramref name="fields"/> from the file. Throws if it cannot be written.</summary>
@@ -59,7 +61,7 @@ namespace AudioQualityChecker.Services
 
         private static void Apply(TagLib.File tagFile, StripFields fields)
         {
-            var tag = tagFile.Tag;
+            var tag = TagFields.Of(tagFile);
 
             if (fields.HasFlag(StripFields.Title)) tag.Title = null;
             if (fields.HasFlag(StripFields.Artist)) tag.Performers = Array.Empty<string>();
@@ -86,18 +88,36 @@ namespace AudioQualityChecker.Services
         }
 
         /// <summary>
-        /// Removes REPLAYGAIN_* from every tag format that can carry it. There is no common
-        /// TagLib property for these, so each container has to be reached individually.
+        /// Clears native fields and format-specific copies without removing unrelated tags.
         /// </summary>
         private static void StripReplayGain(TagLib.File tagFile)
         {
+            // Apple gain property setters serialize NaN as text. Remove the freeform
+            // atoms themselves so readers other than TagLib also see absent values.
+            if (tagFile.GetTag(TagLib.TagTypes.Apple, false) is TagLib.Mpeg4.AppleTag apple)
+                foreach (var key in ReplayGainKeys)
+                {
+                    // TagLib fails when asked to clear a box that is not there.
+                    foreach (string name in new[] { key, key.ToLowerInvariant() })
+                        if (apple.GetDashBox("com.apple.iTunes", name) != null) apple.SetDashBox("com.apple.iTunes", name, null);
+                }
+
+            if (tagFile.GetTag(TagLib.TagTypes.Asf, false) is TagLib.Asf.Tag asf)
+            {
+                asf.ReplayGainTrackGain = double.NaN;
+                asf.ReplayGainAlbumGain = double.NaN;
+                asf.ReplayGainTrackPeak = double.NaN;
+                asf.ReplayGainAlbumPeak = double.NaN;
+            }
+
             // ID3v2 stores them as TXXX user-text frames, keyed by description.
             if (tagFile.GetTag(TagLib.TagTypes.Id3v2) is TagLib.Id3v2.Tag id3)
             {
                 var toRemove = new List<TagLib.Id3v2.Frame>();
                 foreach (var frame in id3.GetFrames<TagLib.Id3v2.UserTextInformationFrame>())
                 {
-                    if (frame.Description?.StartsWith("REPLAYGAIN_", StringComparison.OrdinalIgnoreCase) == true)
+                    if (frame.Description?.StartsWith("REPLAYGAIN_", StringComparison.OrdinalIgnoreCase) == true
+                        || frame.Description?.StartsWith("R128_", StringComparison.OrdinalIgnoreCase) == true)
                         toRemove.Add(frame);
                 }
 

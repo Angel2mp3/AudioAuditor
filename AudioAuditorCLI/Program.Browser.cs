@@ -81,14 +81,13 @@ namespace AudioQualityChecker.CLI
         /// <summary>The same details <c>open</c> prints, in a scrollable view inside the browser.</summary>
         static void ShowDetailsPager(AudioFileInfo row)
         {
-            var text = CaptureOutput(() => PrintDetailedInfo(row)).Replace("\t", "    ").Split('\n')
-                .Select(l => l.TrimEnd('\r')).ToList();
-            while (text.Count > 0 && text[0].Trim().Length == 0) text.RemoveAt(0);
-            int top = 0;
+            List<string> text = [];
+            int top = 0, lastWidth = 0;
             while (true)
             {
                 var size = WindowSize();
                 int width = size.Width - 1;
+                if (lastWidth != width) { text = BrowserDetails(row, width); lastWidth = width; }
                 int pageHeight = Math.Max(1, size.Height - 3);
                 top = Math.Clamp(top, 0, Math.Max(0, text.Count - pageHeight));
                 var screen = new List<string> { Paint(ConsoleColor.Cyan, " " + TerminalFrame.HumanText(row.FileName)) };

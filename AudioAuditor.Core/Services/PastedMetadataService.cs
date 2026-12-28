@@ -18,6 +18,18 @@ public enum PastedMetadataKind
     Csv
 }
 
+/// <summary>How tracklist lines find their files.</summary>
+public enum TracklistMatch
+{
+    /// <summary>Titles first; what is left by track number, or by order when nothing matched. Those are marked for review.</summary>
+    Automatic,
+    Title,
+    /// <summary>The track number of the line against the file's tag or name.</summary>
+    Number,
+    /// <summary>First line to first file, and so on.</summary>
+    Order
+}
+
 /// <summary>
 /// Result of parsing a pasted blob: a set of reviewable <see cref="MetadataEnrichmentChange"/> rows
 /// (so the existing apply pipeline / review grid can be reused), plus a short human summary.
@@ -49,15 +61,16 @@ public static class PastedMetadataService
 
     /// <summary>
     /// Minimum fuzzy similarity for a match to be trusted on its own. Below this, a match is only
-    /// used when the source and target counts line up and positional order can vouch for it —
-    /// otherwise the file is left untouched rather than tagged from an unrelated source.
+    /// only suggested for review, never applied by itself.
     /// </summary>
     private const double MinMatchScore = 0.4;
 
 
     public static PastedMetadataKind DetectKind(string text)
+        => DetectLines(SplitLines(text));
+
+    private static PastedMetadataKind DetectLines(IReadOnlyList<string> lines)
     {
-        var lines = SplitLines(text);
         if (lines.Count == 0) return PastedMetadataKind.Empty;
 
         // CSV/TSV: a delimited header row that names at least one known column.
@@ -81,15 +94,16 @@ public static class PastedMetadataService
         return PastedMetadataKind.Tracklist;
     }
 
-    public static PastedMetadataResult Parse(IReadOnlyList<AudioFileInfo> files, string text, PastedMetadataKind? forceKind = null)
+    public static PastedMetadataResult Parse(IReadOnlyList<AudioFileInfo> files, string text, PastedMetadataKind? forceKind = null,
+        TracklistMatch match = TracklistMatch.Automatic)
     {
         var lines = SplitLines(text);
-        var kind = forceKind ?? DetectKind(text);
+        var kind = forceKind ?? DetectLines(lines);
         return kind switch
         {
             PastedMetadataKind.Csv => ParseCsv(files, lines),
             PastedMetadataKind.SingleBlock => ParseSingleBlock(files, lines),
-            PastedMetadataKind.Tracklist => ParseTracklist(files, lines),
+            PastedMetadataKind.Tracklist => ParseTracklist(files, lines, match),
             _ => new PastedMetadataResult { Kind = PastedMetadataKind.Empty, Summary = "Nothing to parse." }
         };
     }
@@ -129,7 +143,7 @@ public static class PastedMetadataService
 
     private sealed record TrackEntry(int TrackNumber, string Artist, string Title);
 
-    private static PastedMetadataResult ParseTracklist(IReadOnlyList<AudioFileInfo> files, IReadOnlyList<string> lines)
+    private static PastedMetadataResult ParseTracklist(IReadOnlyList<AudioFileInfo> files, IReadOnlyList<string> lines, TracklistMatch match)
     {
         var result = new PastedMetadataResult { Kind = PastedMetadataKind.Tracklist };
         var entries = lines.Select(ParseTrackLine).Where(e => !string.IsNullOrWhiteSpace(e.Title)).ToList();
@@ -142,15 +156,53 @@ public static class PastedMetadataService
         var used = new HashSet<string>(PathComparer);
         int matched = 0;
 
-        for (int i = 0; i < entries.Count; i++)
+        // "Track 02" names a number, not a title.
+        var titles = files.Select(f => MetadataEnrichmentService.NameKey(!string.IsNullOrWhiteSpace(f.Title) ? f.Title
+            : NumberOnlyName.IsMatch(Path.GetFileNameWithoutExtension(f.FileName)) ? "" : FilenameMetadataParser.Parse(f.FileName).Title)).ToArray();
+        var scores = new double[files.Count];
+        var left = new List<TrackEntry>(match is TracklistMatch.Number or TracklistMatch.Order ? entries : Enumerable.Empty<TrackEntry>());
+        foreach (var entry in match is TracklistMatch.Number or TracklistMatch.Order ? Enumerable.Empty<TrackEntry>() : entries)
         {
-            var entry = entries[i];
-            var file = BestFileFor(entry, files, used, out double score);
-            bool weak = file == null || score < MinMatchScore;
+            string key = MetadataEnrichmentService.NameKey(entry.Title);
+            int best = -1;
+            for (int j = 0; j < files.Count; j++)
+            {
+                scores[j] = MetadataEnrichmentService.KeySimilarity(key, titles[j]);
+                if ((best < 0 || scores[j] > scores[best]) && !used.Contains(files[j].FilePath)) best = j;
+            }
+            if (best < 0 || scores[best] < MinMatchScore) { left.Add(entry); continue; }
+            var file = files[best];
+            double score = scores[best];
 
-            if (weak || file == null) continue;
-            if (used.Contains(file.FilePath)) continue;
+            // Previously assigned titles still count as competing matches.
+            bool ambiguous = false;
+            for (int j = 0; j < files.Count; j++)
+            {
+                if (ReferenceEquals(files[j], file) || scores[j] < score - 0.05) continue;
+                ambiguous = true;
+                break;
+            }
+            bool review = score < MetadataEnrichmentService.HighConfidenceThreshold || ambiguous;
+            Add(file, entry, score, review, review ? "Check the tracklist match before applying" : "Matched track title");
+        }
 
+        if (match is TracklistMatch.Automatic or TracklistMatch.Number)
+        {
+            // A number shared by two files or two lines, as on a second disc, says nothing.
+            var byNumber = files.Where(f => !used.Contains(f.FilePath)).GroupBy(TrackNumberOf)
+                .Where(g => g.Key > 0 && g.Count() == 1).ToDictionary(g => g.Key, g => g.First());
+            foreach (var sameNumber in left.GroupBy(e => e.TrackNumber).Where(g => g.Key > 0 && g.Count() == 1))
+                if (byNumber.TryGetValue(sameNumber.Key, out var file)) Fallback(file, sameNumber.First(), "Matched track number");
+        }
+        if (match == TracklistMatch.Order || match == TracklistMatch.Automatic && matched == 0 && entries.Count == files.Count)
+            for (int i = 0; i < Math.Min(entries.Count, files.Count); i++) Fallback(files[i], entries[i], "Matched list order");
+
+        // A method the person named is trusted; one chosen here is only a suggestion.
+        void Fallback(AudioFileInfo file, TrackEntry entry, string reason) =>
+            Add(file, entry, match == TracklistMatch.Automatic ? 0 : 1, match == TracklistMatch.Automatic, reason);
+
+        void Add(AudioFileInfo file, TrackEntry entry, double confidence, bool review, string reason)
+        {
             used.Add(file.FilePath);
             matched++;
             int firstChange = result.Changes.Count;
@@ -159,21 +211,28 @@ public static class PastedMetadataService
                 result.Changes.Add(Change(file, MetadataEnrichmentField.Artist, entry.Artist, "Pasted tracklist"));
             if (entry.TrackNumber > 0)
                 result.Changes.Add(Change(file, MetadataEnrichmentField.TrackNumber, entry.TrackNumber.ToString(CultureInfo.InvariantCulture), "Pasted tracklist"));
-            bool ambiguous = files.Where(f => !ReferenceEquals(f, file)).Any(f =>
-                MetadataEnrichmentService.NameSimilarity(entry.Title, string.IsNullOrWhiteSpace(f.Title)
-                    ? FilenameMetadataParser.Parse(f.FileName).Title : f.Title) >= score - 0.05);
             foreach (var change in result.Changes.Skip(firstChange))
             {
-                change.Confidence = score;
-                change.RequiresMatchReview = score < MetadataEnrichmentService.HighConfidenceThreshold || ambiguous;
-                change.IsSelected = !change.RequiresMatchReview;
-                change.Reason = change.RequiresMatchReview ? "Check the tracklist match before applying" : "Matched track title";
+                change.Confidence = confidence;
+                change.RequiresMatchReview = review;
+                change.IsSelected = !review;
+                change.Reason = reason;
             }
         }
 
         result.MatchedFiles = matched;
         result.Summary = $"Matched {matched} of {files.Count} file(s) from {entries.Count} pasted line(s).";
         return result;
+    }
+
+    private static readonly Regex NumberOnlyName = new(@"^\s*(?:audio\W*)?(?:track|piste|pista|titel|spur)?[\s_.#-]*(\d{1,3})\s*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static int TrackNumberOf(AudioFileInfo file)
+    {
+        if (file.TrackNumber > 0) return file.TrackNumber;
+        var only = NumberOnlyName.Match(Path.GetFileNameWithoutExtension(file.FileName));
+        return only.Success ? int.Parse(only.Groups[1].Value, CultureInfo.InvariantCulture) : FilenameMetadataParser.Parse(file.FileName).TrackNumber;
     }
 
     private static readonly Regex DurationRegex = new(@"\s*[\(\[]?\b\d{1,2}:\d{2}\b[\)\]]?\s*$", RegexOptions.Compiled);
@@ -194,34 +253,20 @@ public static class PastedMetadataService
 
         string artist = "", title = line;
         int dash = line.IndexOf(" - ", StringComparison.Ordinal);
-        if (dash <= 0) dash = line.IndexOf('\t');
+        int separatorLength = 3;
+        if (dash <= 0)
+        {
+            dash = line.IndexOf('\t');
+            separatorLength = 1;
+        }
         if (dash > 0)
         {
             artist = line[..dash].Trim(" -\t".ToCharArray());
-            title = line[(dash + 3)..].Trim(" -\t".ToCharArray());
+            title = line[(dash + separatorLength)..].Trim(" -\t".ToCharArray());
             if (string.IsNullOrWhiteSpace(title)) { title = artist; artist = ""; }
         }
 
         return new TrackEntry(track, artist, title);
-    }
-
-    private static AudioFileInfo? BestFileFor(TrackEntry entry, IReadOnlyList<AudioFileInfo> files, HashSet<string> used, out double bestScore)
-    {
-        AudioFileInfo? best = null;
-        bestScore = -1;
-        foreach (var f in files)
-        {
-            if (used.Contains(f.FilePath)) continue;
-            string fileTitle = !string.IsNullOrWhiteSpace(f.Title) ? f.Title : FilenameMetadataParser.Parse(f.FileName).Title;
-            double score = MetadataEnrichmentService.NameSimilarity(entry.Title, fileTitle);
-            if (score > bestScore)
-            {
-                bestScore = score;
-                best = f;
-            }
-        }
-
-        return best;
     }
 
     // ─────────────────────────── CSV / TSV ───────────────────────────
@@ -256,13 +301,22 @@ public static class PastedMetadataService
 
         var used = new HashSet<string>(PathComparer);
         int matched = 0;
+        var lookup = fileCol >= 0 ? new FilenameLookup(files) : null;
         for (int i = 1; i < lines.Count; i++)
         {
             var row = SplitRow(lines[i], delim);
-            AudioFileInfo? file = fileCol >= 0 && fileCol < row.Count
-                ? MatchByFilename(files, row[fileCol], used)
-                : (i - 1 < files.Count ? files[i - 1] : null);
-            if (file == null || used.Contains(file.FilePath)) continue;
+            if (fileCol >= 0 && (fileCol >= row.Count || string.IsNullOrWhiteSpace(row[fileCol])))
+            {
+                result.Errors.Add($"Skipped data row {i}. The filename is missing.");
+                continue;
+            }
+            AudioFileInfo? file = lookup != null ? lookup.Find(row[fileCol])
+                : (i <= files.Count ? files[i - 1] : null);
+            if (file == null || used.Contains(file.FilePath))
+            {
+                result.Errors.Add($"Skipped data row {i}. No unique unused file matches this row.");
+                continue;
+            }
 
             used.Add(file.FilePath);
             matched++;
@@ -280,23 +334,44 @@ public static class PastedMetadataService
         return result;
     }
 
-    private static AudioFileInfo? MatchByFilename(IReadOnlyList<AudioFileInfo> files, string value, HashSet<string> used)
+    private sealed class FilenameLookup(IReadOnlyList<AudioFileInfo> files)
     {
-        string needle = (value ?? "").Trim().Trim('"');
-        if (string.IsNullOrWhiteSpace(needle)) return null;
-        string needleNoExt = Path.GetFileNameWithoutExtension(needle);
+        private Dictionary<string, AudioFileInfo?>? paths, exact, folded, stems;
 
-        AudioFileInfo? Available(AudioFileInfo[] matches) =>
-            matches.Length == 1 && !used.Contains(matches[0].FilePath) ? matches[0] : null;
-        var matches = files.Where(f => f.FileName.Equals(needle, StringComparison.Ordinal)).Take(2).ToArray();
-        if (matches.Length > 0) return Available(matches);
+        // A null value marks a duplicate key, even after one of its files has been used.
+        private Dictionary<string, AudioFileInfo?> Index(StringComparer comparer, Func<AudioFileInfo, string> key)
+        {
+            var index = new Dictionary<string, AudioFileInfo?>(files.Count, comparer);
+            foreach (var file in files)
+            {
+                string name = key(file);
+                if (!index.TryAdd(name, file)) index[name] = null;
+            }
+            return index;
+        }
 
-        matches = files.Where(f => f.FileName.Equals(needle, StringComparison.OrdinalIgnoreCase)
-            || Path.GetFileNameWithoutExtension(f.FileName).Equals(needleNoExt, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-        if (matches.Length > 0) return Available(matches);
+        internal AudioFileInfo? Find(string value)
+        {
+            string needle = value.Trim().Trim('"');
+            if (string.IsNullOrWhiteSpace(needle)) return null;
+            if (needle.Contains('/') || needle.Contains('\\'))
+            {
+                try
+                {
+                    string full = Path.GetFullPath(needle);
+                    paths ??= Index(PathComparer, static f => Path.GetFullPath(f.FilePath));
+                    return paths.GetValueOrDefault(full);
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException) { return null; }
+            }
 
-        matches = files.Where(f => f.FileName.Contains(needleNoExt, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-        return Available(matches);
+            exact ??= Index(StringComparer.Ordinal, static f => f.FileName);
+            if (exact.TryGetValue(needle, out var file)) return file;
+            folded ??= Index(StringComparer.OrdinalIgnoreCase, static f => f.FileName);
+            if (folded.TryGetValue(needle, out file)) return file;
+            stems ??= Index(StringComparer.OrdinalIgnoreCase, static f => Path.GetFileNameWithoutExtension(f.FileName));
+            return stems.GetValueOrDefault(needle);
+        }
     }
 
     // ─────────────────────────── Copy from master ───────────────────────────
@@ -389,11 +464,11 @@ public static class PastedMetadataService
         try
         {
             using var tagFile = TagLib.File.Create(master.FilePath);
-            var tag = tagFile.Tag;
+            var tag = TagFields.Of(tagFile);
             Add(values, MetadataEnrichmentField.Album, tag.Album);
-            Add(values, MetadataEnrichmentField.AlbumArtist, string.Join("; ", tag.AlbumArtists));
-            Add(values, MetadataEnrichmentField.Genre, string.Join("; ", tag.Genres));
-            Add(values, MetadataEnrichmentField.Composer, string.Join("; ", tag.Composers));
+            Add(values, MetadataEnrichmentField.AlbumArtist, TagFields.AlbumArtist(tag));
+            Add(values, MetadataEnrichmentField.Genre, TagFields.Genre(tag));
+            Add(values, MetadataEnrichmentField.Composer, TagFields.Composer(tag));
             if (tag.Year > 0) Add(values, MetadataEnrichmentField.Year, tag.Year.ToString(CultureInfo.InvariantCulture));
             if (tag.Disc > 0) Add(values, MetadataEnrichmentField.DiscNumber, tag.Disc.ToString(CultureInfo.InvariantCulture));
         }
@@ -445,13 +520,13 @@ public static class PastedMetadataService
             try
             {
                 using var tagFile = TagLib.File.Create(path);
-                var tag = tagFile.Tag;
+                var tag = TagFields.Of(tagFile);
                 Add(values, MetadataEnrichmentField.Title, tag.Title);
-                Add(values, MetadataEnrichmentField.Artist, string.Join("; ", tag.Performers));
+                Add(values, MetadataEnrichmentField.Artist, TagFields.Artist(tag));
                 Add(values, MetadataEnrichmentField.Album, tag.Album);
-                Add(values, MetadataEnrichmentField.AlbumArtist, string.Join("; ", tag.AlbumArtists));
-                Add(values, MetadataEnrichmentField.Genre, string.Join("; ", tag.Genres));
-                Add(values, MetadataEnrichmentField.Composer, string.Join("; ", tag.Composers));
+                Add(values, MetadataEnrichmentField.AlbumArtist, TagFields.AlbumArtist(tag));
+                Add(values, MetadataEnrichmentField.Genre, TagFields.Genre(tag));
+                Add(values, MetadataEnrichmentField.Composer, TagFields.Composer(tag));
                 Add(values, MetadataEnrichmentField.Comment, tag.Comment);
                 Add(values, MetadataEnrichmentField.Lyrics, tag.Lyrics);
                 Add(values, MetadataEnrichmentField.Copyright, tag.Copyright);
@@ -694,7 +769,7 @@ public static class PastedMetadataService
         => (text ?? "")
             .Replace("\r\n", "\n").Replace('\r', '\n')
             .Split('\n')
-            .Select(l => l.TrimEnd())
+            .Select(l => l.TrimEnd(' '))
             .Where(l => !string.IsNullOrWhiteSpace(l))
             .ToList();
 
@@ -712,8 +787,15 @@ public static class PastedMetadataService
         var result = new List<string>();
         var current = new System.Text.StringBuilder();
         bool inQuotes = false;
-        foreach (char c in line)
+        for (int i = 0; i < line.Length; i++)
         {
+            char c = line[i];
+            if (inQuotes && c == '"' && i + 1 < line.Length && line[i + 1] == '"')
+            {
+                current.Append('"');
+                i++;
+                continue;
+            }
             if (c == '"') { inQuotes = !inQuotes; continue; }
             if (c == delim && !inQuotes)
             {

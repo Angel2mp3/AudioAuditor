@@ -7,6 +7,7 @@ public sealed class ShuffleEngine
     private readonly Random _rng;
     private readonly List<AudioFileInfo> _deck = new();
     private int _deckIndex;
+    private readonly Dictionary<AudioFileInfo, int> _membership = new(ReferenceEqualityComparer.Instance);
 
     public ShuffleEngine(Random? rng = null)
     {
@@ -16,6 +17,7 @@ public sealed class ShuffleEngine
     public void Reset()
     {
         _deck.Clear();
+        _membership.Clear();
         _deckIndex = 0;
     }
 
@@ -65,15 +67,26 @@ public sealed class ShuffleEngine
 
     private void EnsureDeck(IReadOnlyList<AudioFileInfo> items, AudioFileInfo? avoid)
     {
-        int playableCount = items.Count(IsPlayable);
-        if (playableCount == 0)
+        // A sort should preserve the deck. Count references, including duplicate rows,
+        // so a filter swap or replacement cannot leave an old instance in the deck.
+        int count = 0;
+        bool rebuild = _deckIndex >= _deck.Count;
+        foreach (var item in items)
         {
-            Reset();
-            return;
+            if (!IsPlayable(item)) continue;
+            count++;
+            if (rebuild) continue;
+            if (!_membership.TryGetValue(item, out int remaining) || remaining == 0) rebuild = true;
+            else _membership[item] = remaining - 1;
         }
-
-        if (_deck.Count == 0 || _deckIndex >= _deck.Count || _deck.Count != playableCount)
+        if (count == 0) { Reset(); return; }
+        if (rebuild || count != _deck.Count)
+        {
+            _membership.Clear();
             RebuildDeck(items, avoid);
+        }
+        foreach (var row in _deck)
+            _membership[row] = _membership.GetValueOrDefault(row) + 1;
     }
 
     private void RebuildDeck(IReadOnlyList<AudioFileInfo> items, AudioFileInfo? avoid)
@@ -103,6 +116,6 @@ public sealed class ShuffleEngine
 
     private static bool SamePath(AudioFileInfo left, AudioFileInfo right)
     {
-        return string.Equals(left.FilePath, right.FilePath, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(left.FilePath, right.FilePath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 }

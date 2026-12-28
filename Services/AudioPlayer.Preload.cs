@@ -51,6 +51,9 @@ namespace AudioQualityChecker.Services
         // UI-thread teardown that prevents the outgoing track from double-advancing the queue/deck —
         // it must NOT touch the pre-open. The pre-open is disposed only on a prediction miss (inside
         // Play) and on Dispose(). This is NOT gapless concatenation; tracks stay discrete.
+        // Song.flac and song.flac are two files on Linux.
+        internal static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         private readonly object _preopenLock = new();
         private DecoderResult? _preopenedResult;
         private string? _preopenedPath;
@@ -151,12 +154,12 @@ namespace AudioQualityChecker.Services
             System.Threading.Tasks.TaskCompletionSource completion;
             lock (_preopenLock)
             {
-                if (string.Equals(_preopenedPath, filePath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_preopenedPath, filePath, PathComparison))
                 {
                     InvalidatePreopenLocked();
                     return;
                 }
-                if (string.Equals(_preopenInFlightPath, filePath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_preopenInFlightPath, filePath, PathComparison))
                     return; // an open for this exact path is already running
                 _preopenCancellation?.Cancel();
                 _preopenCompletion?.TrySetResult();
@@ -218,9 +221,9 @@ namespace AudioQualityChecker.Services
             lock (_preopenLock)
             {
                 // A requested song must not wait behind another song's speculative decode.
-                if (_activeDecoderOpen is { } active && (!string.Equals(active.Path, filePath, StringComparison.OrdinalIgnoreCase)
+                if (_activeDecoderOpen is { } active && (!string.Equals(active.Path, filePath, PathComparison)
                     || !ReferenceEquals(active.Completion, _preopenCompletion?.Task))) return;
-                completion = string.Equals(_preopenInFlightPath, filePath, StringComparison.OrdinalIgnoreCase)
+                completion = string.Equals(_preopenInFlightPath, filePath, PathComparison)
                     ? _preopenCompletion?.Task : null;
             }
             completion?.GetAwaiter().GetResult();
@@ -236,7 +239,7 @@ namespace AudioQualityChecker.Services
             lock (_preopenLock)
             {
                 if (_preopenedResult is { } pre &&
-                    string.Equals(_preopenedPath, filePath, StringComparison.OrdinalIgnoreCase))
+                    string.Equals(_preopenedPath, filePath, PathComparison))
                 {
                     decoded = pre;
                     _preopenedResult = null;

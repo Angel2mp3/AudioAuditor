@@ -45,6 +45,7 @@ public static class LrcWriter
         foreach (var line in lyrics.Lines)
         {
             string text = Whitespace.Replace(line.Text ?? "", " ").Trim();
+            if (lyrics.IsTimed && text == LrcParser.Instrumental) text = "";
             lines.Add(lyrics.IsTimed ? FormatTimestamp(line.Time) + text : text);
         }
 

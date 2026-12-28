@@ -3,6 +3,8 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,27 +21,41 @@ namespace AudioQualityChecker.Services.Scrobbling
     {
         // See LastFmScrobbler. Maloja is self-hosted, so an unreachable or half-up server is the
         // common case rather than the exceptional one — the timeout matters more here than anywhere.
-        private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
-        private string _serverUrl = "";
-        private string _apiKey = "";
-        private string _username = "";
-        private bool _enabled;
+        private readonly HttpClient _http;
+
+        public MalojaScrobbler() : this(new HttpClient { Timeout = TimeSpan.FromSeconds(10) }) { }
+        internal MalojaScrobbler(HttpClient http) => _http = http;
+
+        // A request must use the same server and credentials that passed its destination check.
+        private sealed class Account(string server, string key, string name, bool enabled)
+        {
+            public string Server { get; } = server;
+            public string Key { get; } = key;
+            public string Name { get; } = name;
+            public bool Enabled { get; } = enabled;
+            public bool Authenticated => Server.Length > 0 && Key.Length > 0;
+
+            // Keep URLs and credentials out of the queue. A named account can renew its key.
+            public string Destination { get; } = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+                server + "\n" + (name.Length > 0 ? "user:" + name.ToUpperInvariant() : "key:" + key))));
+        }
+
+        private volatile Account _account = new("", "", "", false);
         private bool _disposed;
         private string? _lastError;
 
         public string? LastError => _lastError;
         public string ServiceName => "Maloja";
-        public bool IsEnabled => _enabled;
-        public bool IsAuthenticated => !string.IsNullOrEmpty(_serverUrl) && !string.IsNullOrEmpty(_apiKey);
-        public string Username => _username;
-        public string ProfileUrl => _serverUrl; // the Maloja web UI lives at the server root
+        public bool IsEnabled => _account.Enabled;
+        public bool IsAuthenticated => _account.Authenticated;
+        public string Username => _account.Name;
+        string IScrobbler.AccountSecret => _account.Key;
+        string IScrobbler.QueueDestination => _account.Destination;
+        public string ProfileUrl => _account.Server;
 
         public void Configure(string serverUrl, string apiKey, string username = "", bool enabled = true)
         {
-            _serverUrl = NormalizeServer(serverUrl);
-            _apiKey = apiKey?.Trim() ?? "";
-            _username = username?.Trim() ?? "";
-            _enabled = enabled;
+            _account = new(NormalizeServer(serverUrl), apiKey?.Trim() ?? "", username?.Trim() ?? "", enabled);
         }
 
         /// <summary>
@@ -72,26 +88,26 @@ namespace AudioQualityChecker.Services.Scrobbling
                 : "";
         }
 
-        private string SubmitUrl => _serverUrl + "/apis/listenbrainz/1/submit-listens";
-
-        public async Task TrackStartedAsync(ScrobbleTrack track, CancellationToken ct)
-        {
-            if (AudioAuditorSettings.OfflineMode || !IsEnabled || !IsAuthenticated) return;
-            if (string.IsNullOrEmpty(track.Artist) || string.IsNullOrEmpty(track.Title)) return;
-            await SendAsync("playing_now", track, listenedAt: null, ct);
-        }
+        public Task<ScrobbleResult> TrackStartedAsync(ScrobbleTrack track, CancellationToken ct)
+            => SendAsync(_account, "playing_now", track, null, ct);
 
         public Task TrackStoppedAsync(CancellationToken ct) => Task.CompletedTask;
 
-        public async Task ScrobbleAsync(ScrobbleTrack track, DateTimeOffset playedAt, CancellationToken ct)
+        public Task<ScrobbleResult> ScrobbleAsync(ScrobbleTrack track, DateTimeOffset playedAt, CancellationToken ct)
+            => SendAsync(_account, "single", track, playedAt.ToUnixTimeSeconds(), ct);
+
+        Task<ScrobbleResult> IScrobbler.SendQueuedAsync(PendingScrobble play, CancellationToken ct)
         {
-            if (AudioAuditorSettings.OfflineMode || !IsEnabled || !IsAuthenticated) return;
-            if (string.IsNullOrEmpty(track.Artist) || string.IsNullOrEmpty(track.Title)) return;
-            await SendAsync("single", track, playedAt.ToUnixTimeSeconds(), ct);
+            var account = _account;
+            return play.Destination == account.Destination
+                ? SendAsync(account, "single", play.Track, play.PlayedAt, ct)
+                : Task.FromResult(ScrobbleResult.Skipped);
         }
 
-        private async Task SendAsync(string listenType, ScrobbleTrack track, long? listenedAt, CancellationToken ct)
+        private async Task<ScrobbleResult> SendAsync(Account account, string listenType, ScrobbleTrack track, long? listenedAt, CancellationToken ct)
         {
+            if (AudioAuditorSettings.OfflineMode || !account.Enabled || !account.Authenticated) return ScrobbleResult.Skipped;
+            if (string.IsNullOrEmpty(track.Artist) || string.IsNullOrEmpty(track.Title)) return ScrobbleResult.Skipped;
             try
             {
                 using var ms = new System.IO.MemoryStream();
@@ -120,25 +136,31 @@ namespace AudioQualityChecker.Services.Scrobbling
                     w.WriteEndObject();
                 }
 
-                using var req = new HttpRequestMessage(HttpMethod.Post, SubmitUrl)
+                using var req = new HttpRequestMessage(HttpMethod.Post, account.Server + "/apis/listenbrainz/1/submit-listens")
                 {
                     Content = new ByteArrayContent(ms.ToArray())
                 };
                 req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-                req.Headers.Authorization = new AuthenticationHeaderValue("Token", _apiKey);
+                req.Headers.Authorization = new AuthenticationHeaderValue("Token", account.Key);
 
                 using var response = await _http.SendAsync(req, ct);
+                string body = await response.Content.ReadAsStringAsync(ct);
                 if (!response.IsSuccessStatusCode)
                 {
-                    string body = await response.Content.ReadAsStringAsync(ct);
                     string apiMsg = ExtractApiErrorMessage(body);
                     _lastError = $"{ServiceName} {listenType}: HTTP {(int)response.StatusCode} {response.ReasonPhrase}{apiMsg}";
-                    return;
+                    return ScrobbleResult.FromStatus(response.StatusCode, _lastError);
                 }
+                if (ScrobbleResult.IsWebPage(body))
+                    return new(ScrobbleOutcome.Retry, _lastError = $"{ServiceName} {listenType}: this network answered instead of the service");
                 _lastError = null;
+                return ScrobbleResult.Sent;
             }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { _lastError = $"{ServiceName} {listenType}: {ex.Message}"; }
+            catch (OperationCanceledException)
+            {
+                return new(ScrobbleOutcome.Retry, _lastError = $"{ServiceName} {listenType}: " + (ct.IsCancellationRequested ? "cancelled" : "the service did not answer in time"));
+            }
+            catch (Exception ex) { return new(ScrobbleOutcome.Retry, _lastError = $"{ServiceName} {listenType}: {ex.Message}"); }
         }
 
         /// <summary>Reads a Maloja/ListenBrainz "error" message from a response body, if present.</summary>

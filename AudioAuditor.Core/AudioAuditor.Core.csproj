@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>AudioQualityChecker</RootNamespace>
     <AssemblyName>AudioAuditor.Core</AssemblyName>
-    <Version>3.0.0</Version>
+    <Version>3.0.1</Version>
     <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
     <DefineConstants>CROSS_PLATFORM</DefineConstants>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

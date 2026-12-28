@@ -2,6 +2,8 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
+using AudioQualityChecker.Abstractions;
 using AudioQualityChecker.Models;
 
 namespace AudioQualityChecker.Services
@@ -116,6 +118,22 @@ namespace AudioQualityChecker.Services
                     // Measured over the whole image; HDCD is encoded per disc, not per track.
                     Resolution = parent.Resolution,
                     Hdcd = parent.Hdcd,
+                    // Facts about the image that hold for every track on it.
+                    IsAlac = parent.IsAlac,
+                    ContainerCodec = parent.ContainerCodec,
+                    CodecProfile = parent.CodecProfile,
+                    ActualFormat = parent.ActualFormat,
+                    Integrity = parent.Integrity,
+                    IsMqa = parent.IsMqa,
+                    IsMqaStudio = parent.IsMqaStudio,
+                    MqaOriginalSampleRate = parent.MqaOriginalSampleRate,
+                    MqaEncoder = parent.MqaEncoder,
+                    MqaNotChecked = parent.MqaNotChecked,
+                    MdctPeakRatio = parent.MdctPeakRatio,
+                    MdctHypothesis = parent.MdctHypothesis,
+                    MdctBestOffset = parent.MdctBestOffset,
+                    // These belong to a track's own audio, which only BuildMeasured reads.
+                    ClippingNotChecked = true, SilenceNotChecked = true, FakeStereoNotChecked = true,
                     CueSheetPath = audioPath,
                     CueSheetFilePath = sheet.SourcePath,
                     CueTrackNumber = track.TrackNumber,
@@ -128,6 +146,54 @@ namespace AudioQualityChecker.Services
             }
 
             return tracks;
+        }
+
+        /// <summary>
+        /// <see cref="Build"/>, then every sample-based check run on each track's own audio, in one
+        /// pass over the image. A track that cannot be measured keeps the image's verdict and shows
+        /// its own checks as not run.
+        /// </summary>
+        public static List<AudioFileInfo> BuildMeasured(CueSheet sheet, AudioFileInfo parent, IAnalysisSettings settings,
+            ICollection<string>? existingIds, bool useCache, CancellationToken token)
+        {
+            var tracks = Build(sheet, parent, existingIds);
+            Analysis.CueTrackAnalyzer.Measure(tracks, parent, AnalysisSettingsSnapshot.From(settings), useCache, token);
+            return tracks;
+        }
+
+        /// <summary>
+        /// Fresh results for tracks of one image that are already listed, matched by their id. The
+        /// boundaries come from the .cue file as it is now, unless <paramref name="rereadSheet"/> is
+        /// off or it has gone. Tracks that could not be read are left out, so earlier results stay.
+        /// </summary>
+        public static List<AudioFileInfo> Remeasure(IReadOnlyCollection<AudioFileInfo> rows, AudioFileInfo parent, IAnalysisSettings settings,
+            bool useCache, CancellationToken token, bool rereadSheet = true)
+        {
+            var tracks = new List<AudioFileInfo>();
+            foreach (var group in rows.GroupBy(row => row.CueSheetFilePath ?? ""))
+            {
+                var sheet = rereadSheet && group.Key.Length > 0 && File.Exists(group.Key) ? CueSheetParser.Parse(group.Key) : null;
+                if (sheet?.ReferencesAudioFile(parent.FilePath) != true)
+                {
+                    sheet = new CueSheet { AudioFilePath = parent.FilePath, SourcePath = group.Key };
+                    foreach (var row in group)
+                        sheet.Tracks.Add(new CueTrack { TrackNumber = row.CueTrackNumber, Title = row.Title, Performer = row.Artist, StartTime = row.CueStartTime, EndTime = row.CueEndTime });
+                }
+                var listed = group.Select(row => row.CueTrackNumber).ToHashSet();
+                tracks.AddRange(Build(sheet, parent).Where(track => listed.Contains(track.CueTrackNumber)));
+            }
+            var failed = Analysis.CueTrackAnalyzer.Measure(tracks, parent, AnalysisSettingsSnapshot.From(settings), useCache, token, refresh: true);
+            // For an image that is damaged, saying so matters more than keeping what was measured before.
+            if (parent.Status != AudioStatus.Corrupt) tracks.RemoveAll(failed.Contains);
+            return tracks;
+        }
+
+        /// <summary>Copies refreshed results to a listed row, with the track's boundaries when everything was refreshed.</summary>
+        public static void UpdateFrom(AudioFileInfo row, AudioFileInfo fresh, IReadOnlyCollection<string>? onlyFields)
+        {
+            if (onlyFields == null && row.IsCueVirtualTrack && fresh.IsCueVirtualTrack)
+                (row.CueStartTime, row.CueEndTime, row.FileName) = (fresh.CueStartTime, fresh.CueEndTime, fresh.FileName);
+            row.CopyAnalysisFrom(fresh, onlyFields);
         }
 
         private static string FormatDuration(TimeSpan duration) => duration.TotalHours >= 1

@@ -40,8 +40,9 @@ namespace AudioQualityChecker.Services
 
             if (strategy is DuplicateStrategy.Both or DuplicateStrategy.SizeDuration)
             {
+                // Every track of a CUE image reports the image's size, so equal lengths would look like copies.
                 var bySize = files
-                    .Where(f => f.DurationSeconds > 0 && f.FileSizeBytes > 0)
+                    .Where(f => f.DurationSeconds > 0 && f.FileSizeBytes > 0 && !f.IsCueVirtualTrack)
                     .GroupBy(f => $"{Math.Round(f.DurationSeconds, 1)}s / {f.FileSizeBytes}b")
                     .Where(g => g.Count() > 1);
                 foreach (var g in bySize)
@@ -76,7 +77,7 @@ namespace AudioQualityChecker.Services
             }
             if (strategy is DuplicateStrategy.Both or DuplicateStrategy.SizeDuration)
             {
-                var sizes = CheckedFiles().Where(f => f.DurationSeconds > 0 && f.FileSizeBytes > 0)
+                var sizes = CheckedFiles().Where(f => f.DurationSeconds > 0 && f.FileSizeBytes > 0 && !f.IsCueVirtualTrack)
                     .GroupBy(f => $"{Math.Round(f.DurationSeconds, 1)}s / {f.FileSizeBytes}b").Where(g => g.Count() > 1);
                 foreach (var group in sizes)
                 {

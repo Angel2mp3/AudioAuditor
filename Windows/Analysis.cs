@@ -101,6 +101,13 @@ namespace AudioQualityChecker
                 }
                 foreach (var entry in entries)
                     if (existing.Add(entry.audioPath)) regular.Add(entry.audioPath);
+                // The first cache fingerprint can run FFmpeg's version probe. Resolve it on
+                // the preparation worker, before the dispatcher claims any of these paths.
+                if (regular.Count > 0)
+                {
+                    preparationToken.ThrowIfCancellationRequested();
+                    _ = FfmpegDecoder.IsAvailable;
+                }
                 return (regular, cues, entries);
             }, preparationToken);
             if (generation != _analysisGeneration || _mainWindowClosed) return;
@@ -275,23 +282,33 @@ namespace AudioQualityChecker
                 // row, and left uiFlushScheduled stuck at 1 so the grid stopped updating for the
                 // rest of the scan. See GroupedViewDeferRefreshTests.
                 long publishStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-                ScanUiBatch.Drain(pendingUiResults, pending =>
+                try
                 {
-                    // A collection observer can throw after Add has already inserted the row.
-                    // Retrying that publication must not insert it twice.
-                    if (!ReferenceEquals(failedUiPublication, pending) || !_files.Contains(pending))
+                    ScanUiBatch.Drain(pendingUiResults, pending =>
                     {
-                        FavoritesService.Apply(new[] { pending });
-                        try { _files.Add(pending); }
-                        catch { failedUiPublication = pending; throw; }
-                    }
-                    failedUiPublication = null;
-                    firstAddedItem ??= pending;
-                    addedItemCount++;
-                    _analysisAddedItemCount++;
-                    _analysisAddedBytes += pending.FileSizeBytes;
-                    LocalStatsCollector.RecordAnalysisResult(pending);
-                }, _ => publicationBudget.Release());
+                        // A collection observer can throw after Add has already inserted the row.
+                        // Retrying that publication must not insert it twice.
+                        if (!ReferenceEquals(failedUiPublication, pending) || !_files.Contains(pending))
+                        {
+                            FavoritesService.Apply(new[] { pending });
+                            try { _files.Add(pending); }
+                            catch { failedUiPublication = pending; throw; }
+                        }
+                        failedUiPublication = null;
+                        firstAddedItem ??= pending;
+                        addedItemCount++;
+                        _analysisAddedItemCount++;
+                        _analysisAddedBytes += pending.FileSizeBytes;
+                        LocalStatsCollector.RecordAnalysisResult(pending);
+                    }, _ => publicationBudget.Release());
+                }
+                catch (Exception ex) when (failedUiPublication != null && _files.Contains(failedUiPublication))
+                {
+                    // The row still owns its queue slot. Let either drain loop retry it even
+                    // when every producer is waiting for a permit and cannot schedule a flush.
+                    if (ThemeManager.CrashLoggingEnabled) LocalCrashLogger.Write(ex, "Scan result publication");
+                    return;
+                }
                 RecordScanPhase("publication", publishStarted);
 
                 int count = Volatile.Read(ref _analysisCompleted);
@@ -767,6 +784,7 @@ namespace AudioQualityChecker
                     await Task.WhenAll(cueParentsToWait);
                 if (generation != _analysisGeneration) return;
                 Dictionary<string, AudioFileInfo>? filesByPath = null;
+                bool cueTracksAdded = false;
                 if (cueEntries.Count > 0)
                 {
                     filesByPath = new Dictionary<string, AudioFileInfo>(StringComparer.OrdinalIgnoreCase);
@@ -782,7 +800,15 @@ namespace AudioQualityChecker
                     // Find the analyzed parent file
                     if (!filesByPath!.TryGetValue(audioPath, out var parent)) continue;
 
-                    foreach (var virtualTrack in CueVirtualTracks.Build(sheet, parent, existing))
+                    StatusText.Text = "Checking CUE tracks...";
+                    var virtualTracks = await BuildCueTracksAsync(sheet, parent, existing, analysisSettings, ct);
+                    if (generation != _analysisGeneration) return;
+                    // Another scan may have listed these tracks in the meantime, or the image may have been removed.
+                    if (!_sourcePositions.ContainsKey(parent)) continue;
+                    existing.UnionWith(_files.Where(f => f.IsCueVirtualTrack).Select(f => f.FilePath));
+                    virtualTracks.RemoveAll(track => existing.Contains(track.FilePath));
+                    cueTracksAdded |= virtualTracks.Count > 0;
+                    foreach (var virtualTrack in virtualTracks)
                     {
                         firstAddedItem ??= virtualTrack;
                         addedItemCount++;
@@ -791,6 +817,11 @@ namespace AudioQualityChecker
                         FavoritesService.Apply(new[] { virtualTrack });
                         _files.Add(virtualTrack);
                     }
+                }
+                if (cueTracksAdded && ThemeManager.ScanCacheEnabled)
+                {
+                    var error = await Task.Run(() => ScanCacheService.SaveToDisk());
+                    if (error != null) ReportScanCacheSaveFailure(error, "Scan cache");
                 }
             }
             finally
@@ -835,7 +866,9 @@ namespace AudioQualityChecker
                     if (ThemeManager.FirstScanDate == default)
                         ThemeManager.FirstScanDate = DateTime.Now;
                     ThemeManager.TotalFilesScannedLifetime += addedItemCount;
+                    int beforeStatsSave = ThemeManager.SettingsRevision;
                     ThemeManager.SavePlayOptions();
+                    PreservePreloadAfterBookkeeping(beforeStatsSave);
 
                     // Persist the working set so "restore last session" can reload it.
                     if (completionSnapshot != null) SaveScanCompletion(completionSnapshot, generation);
@@ -858,6 +891,8 @@ namespace AudioQualityChecker
                             semaphore.Dispose();
                             cosmicGate.Dispose();
                         }
+                        if (_mainWindowClosed && _analysisBatchesByGeneration.Count == 0)
+                            _analysisPauseEvent.Dispose();
                     }
                 }
             }

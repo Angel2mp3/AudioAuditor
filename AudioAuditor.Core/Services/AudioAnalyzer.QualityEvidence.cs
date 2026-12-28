@@ -5,12 +5,46 @@ namespace AudioQualityChecker.Services;
 
 public static partial class AudioAnalyzer
 {
+    /// <summary>Lossy audio saved under a lossless extension is not what it claims, whatever its spectrum looks like.</summary>
+    private static void JudgeActualFormat(AudioFileInfo info, IAnalysisSettings settings)
+    {
+        if (info.ActualFormat.Length == 0 || !IsLosslessExtension(info.Extension)
+            || AudioContentType.IsLossless(info.ActualFormat) != false) return;
+        info.Status = AudioStatus.Fake;
+        ExplainQuality(info, settings, "container.mismatch", FormatMismatch(info) + " That format is lossy.");
+        info.QualityEvidence = info.QualityEvidence! with
+        {
+            Limitations = new[] { "This verdict comes from the file's contents, not from its sound." },
+            NextSteps = new[] { "Rename the file to its real format, or replace it with a lossless copy." }
+        };
+    }
+
+    private static void DescribeActualFormat(AudioFileInfo info)
+    {
+        if (info.ActualFormat.Length == 0) return;
+        string note = FormatMismatch(info);
+        if (info.QualityEvidence is { } quality && !quality.Summary.Contains(note, StringComparison.Ordinal))
+            info.QualityEvidence = quality with { Summary = $"{quality.Summary} {note}" };
+        if (info.Integrity is { } integrity && !integrity.Details.Contains(note, StringComparison.Ordinal))
+            info.Integrity = integrity with { Details = $"{integrity.Details} {note}".Trim() };
+    }
+
+    private static string FormatMismatch(AudioFileInfo info) =>
+        $"The file is named {info.Extension} but contains {info.ActualFormat} audio.";
+
     private static void ExplainQuality(AudioFileInfo info, IAnalysisSettings settings, string rule, string summary)
     {
         var measurements = new Dictionary<string, double>();
         void Add(string name, double value) { if (value > 0 && double.IsFinite(value)) measurements[name] = value; }
         Add("cutoffHz", info.EffectiveFrequency);
         Add("cutoffDropDb", info.CutoffDropDb);
+        if (rule == "lossless.quiet-edge" && info.QuietEdge is { } edge)
+        {
+            Add("spectralWallHz", edge.WallHz);
+            Add("spectralWallDropDb", edge.DropDb);
+            Add("edgeWindows", edge.Windows);
+            Add("sampledWindows", AnalysisSegments);
+        }
         Add("analysisSampleRateHz", info.AnalysisSampleRate);
         Add("reportedBitrateKbps", info.ReportedBitrate);
         Add("analysisBitrateKbps", info.ActualBitrate);

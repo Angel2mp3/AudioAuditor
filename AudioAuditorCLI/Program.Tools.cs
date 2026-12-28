@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Threading.Tasks;
 using AudioQualityChecker.Models;
 using AudioQualityChecker.Services;
@@ -155,6 +156,12 @@ EXAMPLES:
             {
                 if (item.Confidence == SmartRenameConfidence.Skip)
                 {
+                    if (item.Warnings.Any(warning => warning is SmartRenameWarning.InvalidPattern
+                        or SmartRenameWarning.CueSource or SmartRenameWarning.ExistingVerdict))
+                    {
+                        incomplete = true;
+                        Console.Error.WriteLine($"  Skip {TerminalFrame.HumanText(item.CurrentName)}: {TerminalFrame.HumanText(string.Join(", ", item.Reasons))}");
+                    }
                     if (item.Warnings.Any(warning => warning is SmartRenameWarning.TargetExists or SmartRenameWarning.DuplicateTarget))
                     {
                         incomplete = true;
@@ -291,13 +298,26 @@ EXAMPLES:
         {
             var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
             var claimed = new HashSet<string>(comparer);
+            var references = new CueReferenceIndex();
             var preview = new List<SmartRenamePreviewItem>();
             foreach (var file in results.OrderBy(r => r.FilePath, comparer))
             {
                 string current = Path.GetFileName(file.FilePath);
                 var item = new SmartRenamePreviewItem { File = file, FilePath = file.FilePath, FileName = current, CurrentName = current, NewName = current, TargetPath = file.FilePath, Confidence = SmartRenameConfidence.Skip };
                 preview.Add(item);
-                string? name = file.IsCueVirtualTrack || !string.IsNullOrEmpty(file.ErrorMessage) ? null : RenameNaming.QuickRenameFileName(file, pattern);
+                if (file.IsCueVirtualTrack || !string.IsNullOrEmpty(file.ErrorMessage)) continue;
+                string? name = RenameNaming.QuickRenameFileName(file, pattern, out bool review);
+                if (review)
+                {
+                    item.Warnings.Add(SmartRenameWarning.ExistingVerdict);
+                    item.Reasons.Add("Review the existing bitrate label");
+                }
+                if (File.Exists(file.FilePath) && references.Find(file.FilePath) != null)
+                {
+                    item.Warnings.Add(SmartRenameWarning.CueSource);
+                    item.Reasons.Add("A CUE sheet may reference this recording");
+                    continue;
+                }
                 if (name == null || comparer.Equals(name, current)) continue;
                 item.NewName = name;
                 item.TargetPath = Path.Combine(Path.GetDirectoryName(file.FilePath) ?? "", name);
@@ -314,6 +334,16 @@ EXAMPLES:
 
         static int RunDuplicates(string[] args)
         {
+            if (!args.Contains("--json", StringComparer.OrdinalIgnoreCase)) return FindDuplicates(args, null);
+            // Progress moves to stderr, so stdout holds the result and nothing else.
+            var output = Console.Out;
+            Console.SetOut(Console.Error);
+            try { return FindDuplicates(args.Where(a => !a.Equals("--json", StringComparison.OrdinalIgnoreCase)).ToArray(), output); }
+            finally { Console.SetOut(output); }
+        }
+
+        static int FindDuplicates(string[] args, TextWriter? json)
+        {
             if (args.Length == 0 || args.Contains("--help"))
             {
                 WriteHelp(@"
@@ -326,6 +356,7 @@ OPTIONS:
   --by <how>        Match by: both (default), metadata, size, or audio (alias
                     fingerprint): compares Chromaprint fingerprints, so the same
                     recording matches across formats, bitrates and tags. Needs fpcalc
+  --json            Print the groups as JSON; progress goes to stderr
   --no-recursive    Do not recurse into subfolders
 ");
                 return 0;
@@ -363,7 +394,7 @@ OPTIONS:
             }
 
             if (paths.Count == 0) return Error("No input path specified.");
-            var files = CollectFiles(paths, recursive);
+            var files = CollectFiles(paths, recursive, out _, out _, writing: false);
             if (files.Count == 0) return Error("No supported audio files found.");
 
             Console.WriteLine($"Analyzing {files.Count:N0} {Noun(files.Count, "file")} for duplicates...");
@@ -412,6 +443,20 @@ OPTIONS:
                 groups = DuplicateFinder.FindDuplicates(results, strategy,
                     OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal, CancellationToken.None);
             }
+            json?.WriteLine(JsonSerializer.Serialize(new
+            {
+                files = files.Count,
+                notCompared = unfingerprinted,
+                groups = groups.Select(g => new
+                {
+                    match = g.Key,
+                    files = DuplicateRanker.Rank(g).Select((copy, i) => new
+                    {
+                        path = copy.File.FilePath, keep = i == 0, reason = copy.Reason, status = copy.File.Status.ToString(),
+                        bitrate = RowBitrate(copy.File), durationSeconds = Math.Round(copy.File.DurationSeconds, 3), sizeBytes = copy.File.FileSizeBytes
+                    })
+                })
+            }, new JsonSerializerOptions { WriteIndented = true }));
             Console.WriteLine();
             if (groups.Count == 0)
             {
@@ -545,9 +590,10 @@ Note: on Linux/macOS the 'fpcalc' tool (chromaprint) must be on your PATH.
                     cancellation.Token.ThrowIfCancellationRequested();
                     MetadataWriteTransaction.Edit(filePath, backup: false, tagFile =>
                     {
-                        if (!string.IsNullOrEmpty(best.Title)) tagFile.Tag.Title = best.Title;
-                        if (!string.IsNullOrEmpty(best.Artist)) tagFile.Tag.Performers = new[] { best.Artist };
-                        if (!string.IsNullOrEmpty(best.Album)) tagFile.Tag.Album = best.Album;
+                        var tag = TagFields.Of(tagFile);
+                        if (!string.IsNullOrEmpty(best.Title)) tag.Title = best.Title;
+                        if (!string.IsNullOrEmpty(best.Artist)) tag.Performers = new[] { best.Artist };
+                        if (!string.IsNullOrEmpty(best.Album)) tag.Album = best.Album;
                     }, cancellation.Token);
                     Console.WriteLine("  Applied top match to tags.");
                 }

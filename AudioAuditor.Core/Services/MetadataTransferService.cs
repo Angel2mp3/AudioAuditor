@@ -106,7 +106,7 @@ public static class MetadataTransferService
             if (fields.Contains(MetadataEnrichmentField.FileName))
             {
                 string name = Path.GetFileNameWithoutExtension(best.Source.FileName) + Path.GetExtension(ranking.Target.FileName);
-                if (!pathComparer.Equals(name, ranking.Target.FileName))
+                if (!string.Equals(name, ranking.Target.FileName, StringComparison.Ordinal))
                     result.Changes.Add(Change(ranking.Target, best.Source, MetadataEnrichmentField.FileName,
                         name, best.Score, review, reason));
             }
@@ -220,7 +220,7 @@ public static class MetadataTransferService
                 foreach (var change in group)
                 {
                     change.OldValue = change.Field == MetadataEnrichmentField.FileName ? Path.GetFileName(group.Key)
-                        : TagValue(file.Tag, change.Field);
+                        : TagValue(TagFields.Of(file), change.Field);
                     if (change.LocalPictures != null && PicturesEqual(change.LocalPictures, file.Tag.Pictures))
                         preview.Changes.Remove(change);
                 }
@@ -237,11 +237,11 @@ public static class MetadataTransferService
     public static string TagValue(TagLib.Tag tag, MetadataEnrichmentField field) => field switch
     {
         MetadataEnrichmentField.Title => tag.Title ?? "",
-        MetadataEnrichmentField.Artist => string.Join("; ", tag.Performers),
+        MetadataEnrichmentField.Artist => TagFields.Artist(tag),
         MetadataEnrichmentField.Album => tag.Album ?? "",
-        MetadataEnrichmentField.AlbumArtist => string.Join("; ", tag.AlbumArtists),
-        MetadataEnrichmentField.Genre => string.Join("; ", tag.Genres),
-        MetadataEnrichmentField.Composer => string.Join("; ", tag.Composers),
+        MetadataEnrichmentField.AlbumArtist => TagFields.AlbumArtist(tag),
+        MetadataEnrichmentField.Genre => TagFields.Genre(tag),
+        MetadataEnrichmentField.Composer => TagFields.Composer(tag),
         MetadataEnrichmentField.Comment => tag.Comment ?? "",
         MetadataEnrichmentField.Lyrics => tag.Lyrics ?? "",
         MetadataEnrichmentField.Copyright => tag.Copyright ?? "",
@@ -263,7 +263,9 @@ public static class MetadataTransferService
         .Where(c => c.Field is MetadataEnrichmentField.Year or MetadataEnrichmentField.TrackNumber or MetadataEnrichmentField.DiscNumber)
         .Where(c => !string.IsNullOrWhiteSpace(c.NewValue)
                     && !uint.TryParse(c.NewValue.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
-        .Select(c => $"{c.FileName}: {c.Field} must be a whole number (got \"{c.NewValue}\").").ToList();
+        .Select(c => $"{c.FileName}: {c.Field} must be a whole number (got \"{c.NewValue}\").")
+        .Concat(changes.Where(c => c.Field == MetadataEnrichmentField.Year && MetadataEditService.YearError(c.NewValue) != null)
+            .Select(c => $"{c.FileName}: {MetadataEditService.YearError(c.NewValue)}")).ToList();
 
     public static async Task<MetadataTransferApplySummary> ApplyAsync(IEnumerable<MetadataEnrichmentChange> changes,
         bool createBackups, IProgress<string>? progress = null, CancellationToken ct = default)

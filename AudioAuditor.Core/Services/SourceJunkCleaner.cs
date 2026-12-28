@@ -162,8 +162,9 @@ public static class SourceJunkCleaner
             try
             {
                 using var tagFile = TagLib.File.Create(file.FilePath);
-                comment = tagFile.Tag.Comment ?? "";
-                title = tagFile.Tag.Title ?? "";
+                var tag = TagFields.Of(tagFile);
+                comment = tag.Comment ?? "";
+                title = tag.Title ?? "";
             }
             catch { continue; }
 
@@ -235,7 +236,8 @@ public static class SourceJunkCleaner
                 await Task.Run(() =>
                 {
                     using var original = TagLib.File.Create(file.FilePath);
-                    string comment = original.Tag.Comment ?? "", title = original.Tag.Title ?? "";
+                    var tag = TagFields.Of(original);
+                    string comment = tag.Comment ?? "", title = tag.Title ?? "";
                     if (options.RemoveAllComments)
                         newComment = string.IsNullOrEmpty(comment) ? null : "";
                     else if (options.CleanComment && TryClean(comment, isTitle: false, out var cc))
@@ -251,12 +253,12 @@ public static class SourceJunkCleaner
                     using var edited = TagLib.File.Create(stage);
                     if (newComment != null)
                     {
-                        edited.Tag.Comment = string.IsNullOrEmpty(newComment) ? null : newComment;
+                        TagFields.Of(edited).Comment = string.IsNullOrEmpty(newComment) ? null : newComment;
                         changed++;
                     }
                     if (newTitle != null)
                     {
-                        edited.Tag.Title = newTitle;
+                        TagFields.Of(edited).Title = newTitle;
                         changed++;
                     }
                     edited.Save();

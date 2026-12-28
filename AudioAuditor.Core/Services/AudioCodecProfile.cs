@@ -76,13 +76,13 @@ public static class AudioCodecProfile
         "dtsc", "dtsh", "dtsl", "dtse", "dtsx", ".mp3", "lpcm", "ipcm", "fpcm", "sowt", "twos", "samr", "sawb"
     };
 
-    private readonly record struct SampleEntry(string Type, byte[]? Config);
+    internal readonly record struct SampleEntry(string Type, byte[]? Config);
 
     /// <summary>
     /// Bounded walk to the first audio entry inside any stsd. Same limits as the TrueHD probe:
     /// a hostile file cannot make it recurse deeply or visit more than a few thousand boxes.
     /// </summary>
-    private static SampleEntry? FindAudioSampleEntry(Stream input, CancellationToken token)
+    internal static SampleEntry? FindAudioSampleEntry(Stream input, CancellationToken token)
     {
         int remaining = 10000;
         byte[] header = new byte[8];

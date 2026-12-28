@@ -242,6 +242,7 @@ namespace AudioQualityChecker
                     {
                         SpectrogramImage.Width = SpectrogramScrollViewer.ActualWidth;
                         SpectrogramImage.Height = SpectrogramScrollViewer.ActualHeight;
+                        AlignStripHeight();
                         SpectrogramScrollViewer.ScrollToHorizontalOffset(0);
                     }
 

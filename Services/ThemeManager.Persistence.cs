@@ -608,7 +608,7 @@ namespace AudioQualityChecker.Services
                             if (val.Length > 0) FirstLaunchComplete = true;
                             break;
                         case "VisualizerFullVolume": VisualizerFullVolume = OptionsBool.Parse(val, true); break; // default true
-                        case "Volume": if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var bvol)) Volume = Math.Clamp(bvol, 0, 100); break;
+                        case "Volume": Volume = OptionsVolume.Parse(val); break;
                         case "ColumnLayout": ColumnLayout = val; break;
                         // Derive each flagless default-hidden column's shown/hidden preference
                         // from legacy files (no explicit key) by whether it was hidden; the

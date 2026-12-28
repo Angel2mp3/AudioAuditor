@@ -59,11 +59,10 @@ namespace AudioQualityChecker.Services
 
         /// <summary>
         /// Bump when a code change alters the verdict the same audio would get under the same
-        /// settings (a detector rule, a threshold, a demotion). Every entry stored under an older
-        /// revision is then rescanned on its next lookup, so the fix reaches users without anyone
-        /// clearing the cache. Entries written before this field existed read as 0.
+        /// settings. RulesAreCurrent selects older results that need to be rescanned on lookup.
+        /// Entries written before this field existed read as 0.
         /// </summary>
-        public const int DetectorRulesRevision = 4;
+        public const int DetectorRulesRevision = 8;
 
         /// <summary>
         /// Revision 2 stopped calling a hi-res upsample with a late resampler edge a lossy
@@ -91,9 +90,8 @@ namespace AudioQualityChecker.Services
             revision < 4 && bitsPerSample == 32 && !string.Equals(extension, ".wv", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
-        /// The oldest revision whose results still match this build for a given file. Revision 1
-        /// moved FLAC analysis to sample-exact seeks (Media Foundation's were seconds off), which
-        /// changes FLAC measurements only, so other files keep their revision-0 results.
+        /// Revision 5 validates fallback FLAC frame checksums and positions. Old snapshots
+        /// do not identify the decoder, so FLAC needs a one-time refresh, including CUE tracks.
         /// </summary>
         internal static int RequiredRulesRevision(string filePath)
         {
@@ -103,7 +101,7 @@ namespace AudioQualityChecker.Services
                 path = path[..cue];
             var extension = Path.GetExtension(path);
             return extension.Equals(".flac", StringComparison.OrdinalIgnoreCase)
-                || extension.Equals(".fla", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                || extension.Equals(".fla", StringComparison.OrdinalIgnoreCase) ? 5 : 0;
         }
 
         /// <summary>What a scan would do with a file, judged without changing the cache.</summary>
@@ -118,12 +116,57 @@ namespace AudioQualityChecker.Services
         public static bool HasOutdatedEvidence(AiDetectionReport? report) =>
             report?.Evidence.Any(e => e.DetectorId == "perth" && e.Outcome == AiEvidenceOutcome.Detected) == true;
 
+        // Revision 6 needs per-window evidence that older full-band results did not retain.
+        private static bool PredatesQuietEdgeRule(CacheEntry entry) =>
+            entry.RulesRevision < 6 && entry.Status == (int)AudioStatus.Valid
+            && AudioAnalyzer.CanReviewQuietEdge(entry.BitsPerSample,
+                entry.AnalysisSampleRate > 0 ? entry.AnalysisSampleRate : entry.SampleRate,
+                entry.EffectiveFrequency, entry.CutoffDropDb)
+            && (entry.QualityEvidence == null || entry.QualityEvidence.RuleId == "lossless.full-band");
+
+        /// <summary>
+        /// Before revision 7 a WAV written without a length was read as hours long, and an integrity
+        /// check called it Corrupt. Both leave a duration the file is too small to hold.
+        /// </summary>
+        internal static bool PredatesStreamedWaveRule(int revision, string? extension, double seconds, int kbps, long bytes, string? error) =>
+            revision < 7 && extension?.ToLowerInvariant() is ".wav" or ".wave" or ".bwf"
+            && (seconds * kbps * 125 > bytes * 1.5 || error == "WAVE container size exceeds the available data.");
+
+        /// <summary>Before revision 7 a tag after the last FLAC frame failed the integrity check.</summary>
+        internal static bool PredatesTaggedFlacRule(int revision, int status, string? extension) =>
+            revision < 7 && status == (int)AudioStatus.Corrupt && extension?.ToLowerInvariant() is ".flac" or ".fla";
+
+        /// <summary>
+        /// Before revision 8 a raw AAC file and an MP3 without a length header had their length and
+        /// bitrate guessed from the first frames, a DSF file included its padding, ALAC in an M4B or M4R
+        /// was taken for AAC, and AC-3 and DTS showed a bitrate guessed from the cutoff. An MP3 is only
+        /// suspect when its stored bitrate and the audio itself are far apart.
+        /// </summary>
+        internal static bool PredatesStreamLengthRule(int revision, string? extension, double seconds, int reported, int estimated, long bytes) =>
+            revision < 8 && extension?.ToLowerInvariant() switch
+            {
+                ".aac" or ".dsf" => true,
+                ".mp3" or ".mp2" => estimated > 0 && reported > 0 && (estimated >= reported * 2 || estimated * 2 <= reported),
+                ".m4b" or ".m4r" => seconds > 0 && bytes / seconds >= 160 * 125,
+                ".ac3" or ".eac3" or ".ec3" or ".dts" or ".dtshd" => reported <= 0,
+                _ => false
+            };
+
         private static bool RulesAreCurrent(CacheEntry entry, string filePath) =>
             entry.RulesRevision >= RequiredRulesRevision(filePath) && entry.RulesRevision <= DetectorRulesRevision
             && !PredatesUpsampleRule(entry.RulesRevision, entry.Status,
                 entry.AnalysisSampleRate > 0 ? entry.AnalysisSampleRate : entry.SampleRate)
             && !PredatesUncalibratedCodecRule(entry.RulesRevision, entry.Status, entry.Extension, entry.ContainerCodec, entry.IsAlac)
             && !Predates32BitIntegerRule(entry.RulesRevision, entry.BitsPerSample, entry.Extension)
+            && !PredatesQuietEdgeRule(entry)
+            && !PredatesStreamedWaveRule(entry.RulesRevision, entry.Extension, entry.DurationSeconds, entry.ReportedBitrate,
+                entry.FileSizeBytes, entry.ErrorMessage)
+            && !PredatesTaggedFlacRule(entry.RulesRevision, entry.Status, entry.Extension)
+            && !PredatesStreamLengthRule(entry.RulesRevision, entry.Extension, entry.DurationSeconds, entry.ReportedBitrate,
+                entry.EstimatedSourceBitrate, entry.FileSizeBytes)
+            && !(entry.RulesRevision < 5 && entry.ReportedBitrate <= 0
+                && (string.Equals(entry.Extension, ".mka", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(entry.Extension, ".webm", StringComparison.OrdinalIgnoreCase)))
             && !HasOutdatedEvidence(entry.AiEvidenceReport);
 
         private static bool IsTransientError(int status, string? error) =>
@@ -812,6 +855,17 @@ namespace AudioQualityChecker.Services
             catch { }
         }
 
+        internal static void InvalidateSource(AudioFileStamp source)
+        {
+            lock (CacheLock)
+            {
+                if (!_cache.TryGetValue(source.Path, out var existing) || existing.FileSizeBytes != source.Length
+                    || existing.LastWriteUtc != source.LastWriteUtc) return;
+                _contents.Remove(source.Path);
+                Pending[source.Path] = new(++_revision, existing, Remove: true);
+            }
+        }
+
         private static void Invalidate(string filePath, string? settingsFingerprint)
         {
             EnsureLoaded();
@@ -1244,6 +1298,7 @@ namespace AudioQualityChecker.Services
             public bool IsAlac { get; set; }
             public string? ContainerCodec { get; set; }
             public string? CodecProfile { get; set; }
+            public string? ActualFormat { get; set; }
             public string? ErrorMessage { get; set; }
 
             // Silence
@@ -1252,6 +1307,12 @@ namespace AudioQualityChecker.Services
             public int MidTrackSilenceGaps { get; set; }
             public double TotalMidSilenceMs { get; set; }
             public bool HasExcessiveSilence { get; set; }
+
+            /// <summary>Null in entries stored before this existed; their settings key says what was off.</summary>
+            public string[]? ChecksNotRun { get; set; }
+            private string[] SwitchedOffChecks() => SettingsFingerprint is not { Length: > 0 } key ? [] :
+                new[] { ("clip", "clipping"), ("silence", "silence"), ("fakeStereo", "fakeStereo"), ("mqa", "mqa") }
+                    .Where(check => key.Contains($"|{check.Item1}=0|", StringComparison.Ordinal)).Select(check => check.Item2).ToArray();
 
             // Dynamic Range
             public double DynamicRange { get; set; }
@@ -1286,6 +1347,7 @@ namespace AudioQualityChecker.Services
             public AudioFileInfo ToAudioFileInfo()
             {
                 var info = BuildAudioFileInfo();
+                info.SetChecksNotRun(ChecksNotRun ?? SwitchedOffChecks());
                 // Entries from builds that used SH Labs may still carry its record. That service is
                 // no longer used, so its old verdict must not keep deciding the AI column.
                 info.AiEvidenceReport.Evidence.RemoveAll(e => e.DetectorId == "shlabs");
@@ -1360,6 +1422,7 @@ namespace AudioQualityChecker.Services
                     IsAlac = IsAlac,
                     ContainerCodec = ContainerCodec ?? "",
                     CodecProfile = CodecProfile ?? "",
+                    ActualFormat = ActualFormat ?? "",
                     ErrorMessage = ErrorMessage ?? "",
                     LeadingSilenceMs = LeadingSilenceMs,
                     TrailingSilenceMs = TrailingSilenceMs,
@@ -1457,12 +1520,14 @@ namespace AudioQualityChecker.Services
                     IsAlac = info.IsAlac,
                     ContainerCodec = S(info.ContainerCodec),
                     CodecProfile = S(info.CodecProfile),
+                    ActualFormat = S(info.ActualFormat),
                     ErrorMessage = S(info.ErrorMessage),
                     LeadingSilenceMs = info.LeadingSilenceMs,
                     TrailingSilenceMs = info.TrailingSilenceMs,
                     MidTrackSilenceGaps = info.MidTrackSilenceGaps,
                     TotalMidSilenceMs = info.TotalMidSilenceMs,
                     HasExcessiveSilence = info.HasExcessiveSilence,
+                    ChecksNotRun = info.GetChecksNotRun(),
                     DynamicRange = info.DynamicRange,
                     HasDynamicRange = info.HasDynamicRange,
                     IsFakeStereo = info.IsFakeStereo,

@@ -54,14 +54,14 @@ namespace AudioQualityChecker
         private static readonly (string Label, Func<TagLib.Tag, string> Read, Action<BatchFieldEditOptions, string> Write)[] MwFieldDefs =
         {
             ("Title",        t => t.Title ?? "",                       (o, v) => { o.SetTitle = true; o.Title = v; }),
-            ("Artist",       t => t.FirstPerformer ?? "",              (o, v) => { o.SetArtist = true; o.Artist = v; }),
+            ("Artist",       TagFields.Artist,                        (o, v) => { o.SetArtist = true; o.Artist = v; }),
             ("Album",        t => t.Album ?? "",                       (o, v) => { o.SetAlbum = true; o.Album = v; }),
-            ("Album Artist", t => t.FirstAlbumArtist ?? "",            (o, v) => { o.SetAlbumArtist = true; o.AlbumArtist = v; }),
+            ("Album Artist", TagFields.AlbumArtist,                   (o, v) => { o.SetAlbumArtist = true; o.AlbumArtist = v; }),
             ("Year",         t => t.Year > 0 ? t.Year.ToString() : "", (o, v) => { o.SetYear = true; o.Year = v; }),
             ("Track",        t => t.Track > 0 ? t.Track.ToString() : "", (o, v) => { o.TrackMode = BatchTrackMode.Fixed; o.TrackFixed = v; }),
             ("Disc",         t => t.Disc > 0 ? t.Disc.ToString() : "", (o, v) => { o.SetDisc = true; o.Disc = v; }),
-            ("Genre",        t => t.FirstGenre ?? "",                  (o, v) => { o.SetGenre = true; o.Genre = v; }),
-            ("Composer",     t => t.FirstComposer ?? "",               (o, v) => { o.SetComposer = true; o.Composer = v; }),
+            ("Genre",        TagFields.Genre,                          (o, v) => { o.SetGenre = true; o.Genre = v; }),
+            ("Composer",     TagFields.Composer,                       (o, v) => { o.SetComposer = true; o.Composer = v; }),
             ("Comment",      t => t.Comment ?? "",                     (o, v) => { o.SetComment = true; o.Comment = v; }),
         };
 
@@ -186,7 +186,7 @@ namespace AudioQualityChecker
             try
             {
                 using var tagFile = TagLib.File.Create(file.FilePath);
-                var tag = tagFile.Tag;
+                var tag = TagFields.Of(tagFile);
                 foreach (var f in _mwFields)
                     (isRight ? f.Right : f.Left).Text = f.Read(tag);
                 MwLoadAllValues(isRight, tag);

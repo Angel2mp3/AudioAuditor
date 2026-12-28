@@ -175,7 +175,6 @@ namespace AudioQualityChecker.Services
 
             // Read interleaved float samples (L, R, L, R, ...)
             float[] buffer = ArrayPool<float>.Shared.Rent(maxSamples * 2);
-            int[]? left = null, right = null;
             try
             {
                 int samplesRead = 0;
@@ -186,6 +185,17 @@ namespace AudioQualityChecker.Services
                     if (read <= 0) break;
                     samplesRead += read;
                 }
+                return DetectFromBuffer(filePath, sharedTagFile, buffer, samplesRead, token);
+            }
+            finally { ArrayPool<float>.Shared.Return(buffer); }
+        }
+
+        internal static MqaResult? DetectFromBuffer(string filePath, TagLib.File? sharedTagFile,
+            float[] buffer, int samplesRead, CancellationToken token)
+        {
+            int[]? left = null, right = null;
+            try
+            {
                 int frameCount = samplesRead / 2;
 
                 if (frameCount < 100) return null;
@@ -213,7 +223,6 @@ namespace AudioQualityChecker.Services
             {
                 if (right != null) ArrayPool<int>.Shared.Return(right);
                 if (left != null) ArrayPool<int>.Shared.Return(left);
-                ArrayPool<float>.Shared.Return(buffer);
             }
         }
 

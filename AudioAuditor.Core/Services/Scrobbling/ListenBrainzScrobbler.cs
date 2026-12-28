@@ -13,7 +13,11 @@ namespace AudioQualityChecker.Services.Scrobbling
         private const string ApiUrl = "https://api.listenbrainz.org/1/submit-listens";
 
         // See LastFmScrobbler: the 100s HttpClient default is far too long for a small POST.
-        private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
+        private readonly HttpClient _http;
+
+        public ListenBrainzScrobbler() : this(new HttpClient { Timeout = TimeSpan.FromSeconds(10) }) { }
+        internal ListenBrainzScrobbler(HttpClient http) => _http = http;
+
         private string _userToken = "";
         private string _username = "";
         private bool _enabled;
@@ -25,6 +29,7 @@ namespace AudioQualityChecker.Services.Scrobbling
         public bool IsEnabled => _enabled;
         public bool IsAuthenticated => !string.IsNullOrEmpty(_userToken);
         public string Username => _username;
+        string IScrobbler.AccountSecret => _userToken;
         public string ProfileUrl =>
             string.IsNullOrEmpty(_username) ? "https://listenbrainz.org" : $"https://listenbrainz.org/user/{Uri.EscapeDataString(_username)}";
 
@@ -35,23 +40,23 @@ namespace AudioQualityChecker.Services.Scrobbling
             _enabled = enabled;
         }
 
-        public async Task TrackStartedAsync(ScrobbleTrack track, CancellationToken ct)
+        public async Task<ScrobbleResult> TrackStartedAsync(ScrobbleTrack track, CancellationToken ct)
         {
-            if (AudioAuditorSettings.OfflineMode || !IsEnabled || !IsAuthenticated) return;
-            if (string.IsNullOrEmpty(track.Artist) || string.IsNullOrEmpty(track.Title)) return;
-            await SendAsync("playing_now", track, listenedAt: null, ct);
+            if (AudioAuditorSettings.OfflineMode || !IsEnabled || !IsAuthenticated) return ScrobbleResult.Skipped;
+            if (string.IsNullOrEmpty(track.Artist) || string.IsNullOrEmpty(track.Title)) return ScrobbleResult.Skipped;
+            return await SendAsync("playing_now", track, listenedAt: null, ct);
         }
 
         public Task TrackStoppedAsync(CancellationToken ct) => Task.CompletedTask;
 
-        public async Task ScrobbleAsync(ScrobbleTrack track, DateTimeOffset playedAt, CancellationToken ct)
+        public async Task<ScrobbleResult> ScrobbleAsync(ScrobbleTrack track, DateTimeOffset playedAt, CancellationToken ct)
         {
-            if (AudioAuditorSettings.OfflineMode || !IsEnabled || !IsAuthenticated) return;
-            if (string.IsNullOrEmpty(track.Artist) || string.IsNullOrEmpty(track.Title)) return;
-            await SendAsync("single", track, playedAt.ToUnixTimeSeconds(), ct);
+            if (AudioAuditorSettings.OfflineMode || !IsEnabled || !IsAuthenticated) return ScrobbleResult.Skipped;
+            if (string.IsNullOrEmpty(track.Artist) || string.IsNullOrEmpty(track.Title)) return ScrobbleResult.Skipped;
+            return await SendAsync("single", track, playedAt.ToUnixTimeSeconds(), ct);
         }
 
-        private async Task SendAsync(string listenType, ScrobbleTrack track, long? listenedAt, CancellationToken ct)
+        private async Task<ScrobbleResult> SendAsync(string listenType, ScrobbleTrack track, long? listenedAt, CancellationToken ct)
         {
             try
             {
@@ -92,17 +97,23 @@ namespace AudioQualityChecker.Services.Scrobbling
                 req.Headers.Authorization = new AuthenticationHeaderValue("Token", _userToken);
 
                 using var response = await _http.SendAsync(req, ct);
+                string body = await response.Content.ReadAsStringAsync(ct);
                 if (!response.IsSuccessStatusCode)
                 {
-                    string body = await response.Content.ReadAsStringAsync(ct);
                     string apiMsg = ExtractApiErrorMessage(body);
                     _lastError = $"{ServiceName} {listenType}: HTTP {(int)response.StatusCode} {response.ReasonPhrase}{apiMsg}";
-                    return;
+                    return ScrobbleResult.FromStatus(response.StatusCode, _lastError);
                 }
+                if (ScrobbleResult.IsWebPage(body))
+                    return new(ScrobbleOutcome.Retry, _lastError = $"{ServiceName} {listenType}: this network answered instead of the service");
                 _lastError = null;
+                return ScrobbleResult.Sent;
             }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { _lastError = $"{ServiceName} {listenType}: {ex.Message}"; }
+            catch (OperationCanceledException)
+            {
+                return new(ScrobbleOutcome.Retry, _lastError = $"{ServiceName} {listenType}: " + (ct.IsCancellationRequested ? "cancelled" : "the service did not answer in time"));
+            }
+            catch (Exception ex) { return new(ScrobbleOutcome.Retry, _lastError = $"{ServiceName} {listenType}: {ex.Message}"); }
         }
 
         /// <summary>Reads the ListenBrainz "error" message from a response body, if present.</summary>

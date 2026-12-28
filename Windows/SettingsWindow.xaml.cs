@@ -53,6 +53,29 @@ namespace AudioQualityChecker
         /// <summary>When true, MainWindow should show the AI config overlay after Settings closes.</summary>
         public bool RequestAiConfigOnClose { get; private set; }
 
+        private bool _credentialErrorShown;
+
+        private void CredentialSaveFailed(CredentialStore.Recovery? offer)
+        {
+            if (Dispatcher.HasShutdownStarted) return;
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (!IsVisible || _credentialErrorShown) return;
+                _credentialErrorShown = true;
+                if (offer != null)
+                {
+                    if (!ErrorDialog.Confirm("Recover credentials", CredentialStore.RecoveryPrompt, this)) return;
+                    if (CredentialStore.TryRecover(offer))
+                    {
+                        ErrorDialog.Show("Credentials reset", "The encrypted backup was saved. Enter your credentials again.", this);
+                        _credentialErrorShown = false;
+                        return;
+                    }
+                }
+                ErrorDialog.Show("Credentials could not be saved", CredentialStore.SaveError, this);
+            });
+        }
+
         public SettingsWindow()
         {
             InitializeComponent();
@@ -66,6 +89,12 @@ namespace AudioQualityChecker
                 new System.Windows.Controls.Primitives.DragCompletedEventHandler((_, _) =>
                 { if (Owner is MainWindow main) main.FlushNpVisualPreviews(); }), true);
             WireCustomThemeEditorEvents();
+            Loaded += (_, _) =>
+            {
+                CredentialStore.SaveFailed -= CredentialSaveFailed;
+                CredentialStore.SaveFailed += CredentialSaveFailed;
+            };
+            Closed += (_, _) => CredentialStore.SaveFailed -= CredentialSaveFailed;
             Closed += (_, _) =>
             {
                 if (Owner is MainWindow main) main.FlushNpVisualPreviews();

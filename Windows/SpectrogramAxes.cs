@@ -187,6 +187,8 @@ namespace AudioQualityChecker
         /// <summary>Draws labels right-aligned against the right edge of <paramref name="area"/>, which spans the plot's height.</summary>
         public static void DrawFrequencyAxis(DrawingContext dc, SpectrogramMetadata metadata, Rect area, Brush brush, double pixelsPerDip)
         {
+            // The equalizer can squeeze the plot to nothing; a label would then spill over it.
+            if (area.Height < MinimumLabelGap) return;
             var pen = Freeze(new Pen(brush, 1));
             int linearTicks = Math.Max(2, (int)(area.Height / (MinimumLabelGap * 2)));
             double lastLabelY = double.PositiveInfinity;

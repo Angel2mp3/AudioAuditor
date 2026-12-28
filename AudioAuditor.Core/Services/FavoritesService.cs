@@ -120,19 +120,19 @@ namespace AudioQualityChecker.Services
         public static void Apply(IEnumerable<AudioFileInfo> files)
         {
             EnsureLoaded();
-            foreach (var f in files)
-            {
-                if (_map.TryGetValue(f.FilePath, out int order))
-                {
-                    f.IsFavorite = true;
-                    f.FavoriteOrder = order;
-                }
-                else
-                {
-                    f.IsFavorite = false;
-                    f.FavoriteOrder = 0;
-                }
-            }
+            foreach (var file in files) ApplySavedOrder(file);
+        }
+
+        public static void ApplyTo(AudioFileInfo file)
+        {
+            EnsureLoaded();
+            ApplySavedOrder(file);
+        }
+
+        private static void ApplySavedOrder(AudioFileInfo file)
+        {
+            file.IsFavorite = _map.TryGetValue(file.FilePath, out int order);
+            file.FavoriteOrder = order;
         }
 
         // ── Toggle favorite on/off ─────────────────────────────────────────────

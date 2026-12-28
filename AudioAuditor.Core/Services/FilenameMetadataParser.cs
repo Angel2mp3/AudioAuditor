@@ -23,19 +23,19 @@ public readonly record struct ParsedFilenameMetadata(
 public static class FilenameMetadataParser
 {
     private static readonly Regex LeadingTrackRegex = new(
-        @"^\s*(?:disc\s*\d+\s*)?(?:track\s*)?(?<track>\d{1,3})\s*(?:[-._)]\s*)?",
+        @"^\s*(?:disc\s*\d+\s*)?(?:track\s*)?(?<track>\d{1,3})(?:\s*[-._)]\s*|\s+)(?=\S)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex DomainRegex = new(
-        @"(?ix)\b(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)+(?:/\S*)?\b",
+        @"(?ix)\b(?:(?:https?://|www\.)[a-z0-9.-]+|[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|co|info|music))(?:/\S*)?\b",
         RegexOptions.Compiled);
 
     private static readonly Regex JunkBracketRegex = new(
-        @"(?ix)[\[\(]\s*(?:official\s+audio|audio\s+only|lyrics?|lyric\s+video|320\s*kbps|256\s*kbps|192\s*kbps|128\s*kbps|mp3|flac|wav|ytmp3|youtube|download|free\s+download)\s*[\]\)]",
+        @"(?ix)[\[\(]\s*(?:official\s+audio|audio\s+only|lyrics?|lyric\s+video|320\s*kbps|256\s*kbps|192\s*kbps|128\s*kbps|mp3|flac|wav|ytmp3|youtube|download|free\s+download|soundcloud|spotify|deezer|tidal|qobuz|bandcamp|youtube\s+music)\s*[\]\)]",
         RegexOptions.Compiled);
 
     private static readonly Regex LooseJunkRegex = new(
-        @"(?ix)\b(?:official\s+audio|audio\s+only|lyrics?|lyric\s+video|ytmp3|youtube\s+music|youtube|download|free\s+download|soundcloud|spotify|deezer|tidal|qobuz|bandcamp|mp3\s*download)\b",
+        @"(?ix)\b(?:official\s+audio|audio\s+only|lyric\s+video|ytmp3|youtube\s+music|free\s+download|mp3\s+download)\b",
         RegexOptions.Compiled);
 
     public static ParsedFilenameMetadata Parse(string fileName)

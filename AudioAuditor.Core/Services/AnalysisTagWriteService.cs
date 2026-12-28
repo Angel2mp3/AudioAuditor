@@ -37,6 +37,8 @@ public sealed class AnalysisTagWriteOptions
     public bool WriteCustomTags { get; set; } = true;
     public bool WriteCommentSummary { get; set; } = true;
     public bool CreateBackups { get; set; }
+    public IReadOnlyDictionary<string, AudioFileStamp>? Sources { get; set; }
+    public bool InvalidateCache { get; set; }
 }
 
 public sealed class AnalysisTagWriteSummary
@@ -173,10 +175,11 @@ public sealed class AnalysisTagWriteService
                     {
                         string line = CommentPrefix + " " +
                             string.Join(" | ", values.Select(x => $"{x.def.Label}={x.val}"));
-                        tagFile.Tag.Comment = MergeCommentSummary(tagFile.Tag.Comment, line);
+                        WriteCommentSummary(TagFields.Of(tagFile), line, TagFields.Of(tagFile).Comment);
                     }
 
-                    });
+                    }, ct, options.Sources?[file.FilePath]);
+                    if (options.InvalidateCache && options.Sources != null) ScanCacheService.InvalidateSource(options.Sources[file.FilePath]);
                     summary.FilesChanged++;
                 }
                 catch (Exception ex)
@@ -243,6 +246,33 @@ public sealed class AnalysisTagWriteService
 
             default: return false;
         }
+    }
+
+    private static void WriteCommentSummary(TagLib.Tag tag, string line, string? fallback)
+    {
+        // The combined setter duplicates the first comment into every tag. RIFF and
+        // ID3 may have different text, and ID3's setter only edits the current language.
+        if (tag is TagLib.CombinedTag combined && combined.Tags.Any(t => t is TagLib.Id3v2.Tag))
+        {
+            foreach (var child in combined.Tags)
+                if (child != null) WriteCommentSummary(child, line, fallback);
+            return;
+        }
+
+        if (tag is TagLib.Id3v2.Tag id3)
+        {
+            bool updated = false;
+            foreach (var frame in id3.GetFrames<TagLib.Id3v2.CommentsFrame>())
+            {
+                if (!string.IsNullOrEmpty(frame.Description)) continue;
+                frame.Text = MergeCommentSummary(frame.Text, line);
+                updated = true;
+            }
+            if (!updated) id3.Comment = MergeCommentSummary(id3.Comment == null ? fallback : null, line);
+            return;
+        }
+
+        tag.Comment = MergeCommentSummary(tag.Comment ?? fallback, line);
     }
 
     private static void SetOrAddTxxx(TagLib.Id3v2.Tag id3, string description, string value)

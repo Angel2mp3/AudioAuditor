@@ -79,7 +79,7 @@ namespace AudioQualityChecker
             _scrobbler.ScrobbleAtSeconds = ThemeManager.ScrobbleAtSeconds;
             _scrobbler.MinScrobbleTrackSeconds = ThemeManager.MinScrobbleTrackSeconds;
             _scrobbler.LoadBlacklist(ParseBlacklist(ThemeManager.ScrobbleBlacklist));
-            _scrobbler.RaiseStateChanged();
+            _scrobbler.ApplyAccounts();
         }
 
         private static IEnumerable<string> ParseBlacklist(string raw)

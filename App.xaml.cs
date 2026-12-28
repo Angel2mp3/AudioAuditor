@@ -302,6 +302,7 @@ namespace AudioQualityChecker
         /// </summary>
         private static void RelaunchAfterFatal()
         {
+            if (Closing) return;
             try
             {
                 bool wasRelaunched = (Environment.GetCommandLineArgs() ?? Array.Empty<string>())
@@ -320,6 +321,9 @@ namespace AudioQualityChecker
             }
             catch { /* best effort — never throw from a crash path */ }
         }
+
+        /// <summary>Set once the main window has closed: a late error must not start the app again.</summary>
+        internal static bool Closing { get; set; }
 
         // Command-line marker telling a relaunched instance it came from a crash.
         public const string RelaunchMarkerArg = "--recovered-from-crash";

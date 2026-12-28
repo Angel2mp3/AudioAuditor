@@ -13,9 +13,11 @@ public partial class MainWindow
 {
     private bool _folderGroupingReady;
     private bool _changingFolderGrouping;
+    private Style? _groupedRowStyle;
 
     private void InitializeFolderGrouping()
     {
+        ConfigureGroupedRowStyle(ThemeManager.GroupFilesByFolder);
         ConfigureFlatRowHeight(ThemeManager.GroupFilesByFolder);
         if (ThemeManager.GroupFilesByFolder)
             _filteredView!.GroupDescriptions.Add(new PropertyGroupDescription(nameof(AudioFileInfo.FolderPath)));
@@ -44,6 +46,7 @@ public partial class MainWindow
                 _filteredView.GroupDescriptions.Clear();
                 if (grouped) _filteredView.GroupDescriptions.Add(new PropertyGroupDescription(nameof(AudioFileInfo.FolderPath)));
             }
+            ConfigureGroupedRowStyle(grouped);
             var remainingSelection = FileGrid.SelectedItems.OfType<AudioFileInfo>().ToHashSet(ReferenceEqualityComparer.Instance);
             foreach (var row in selected)
                 if (_filteredView.Contains(row) && remainingSelection.Add(row)) FileGrid.SelectedItems.Add(row);
@@ -56,6 +59,19 @@ public partial class MainWindow
             }
         }
         finally { _changingFolderGrouping = false; }
+    }
+
+    private void ConfigureGroupedRowStyle(bool grouped)
+    {
+        if (grouped && _groupedRowStyle == null)
+        {
+            // A recycled group temporarily detaches its rows from the grid. Keep the same
+            // cell template in scope so WPF can reuse each cell's content presenter.
+            _groupedRowStyle = new Style(typeof(DataGridRow), FileGrid.RowStyle);
+            _groupedRowStyle.Resources[typeof(DataGridCell)] = FileGrid.CellStyle;
+        }
+        if (_groupedRowStyle != null)
+            FileGrid.RowStyle = grouped ? _groupedRowStyle : _groupedRowStyle.BasedOn;
     }
 
     private void ConfigureFlatRowHeight(bool grouped)

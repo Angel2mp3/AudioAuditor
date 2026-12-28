@@ -68,7 +68,9 @@ namespace AudioQualityChecker
             _columnLayoutSaveTimer.Tick += (_, _) =>
             {
                 _columnLayoutSaveTimer!.Stop();
+                int previousRevision = ThemeManager.SettingsRevision;
                 SaveColumnLayout();
+                PreservePreloadAfterBookkeeping(previousRevision);
             };
 
             // Reorder fires once per drag-drop.

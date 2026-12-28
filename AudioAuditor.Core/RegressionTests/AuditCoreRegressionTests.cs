@@ -4,6 +4,7 @@ using NAudio.Wave;
 
 namespace AudioAuditor.Core.Tests;
 
+[Collection("Analyzer pause state")]
 public sealed class AuditCoreRegressionTests : IDisposable
 {
     private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("aa-audit-core-");

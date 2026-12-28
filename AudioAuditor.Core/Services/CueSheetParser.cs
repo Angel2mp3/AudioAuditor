@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
+using System.Text;
 
 namespace AudioQualityChecker.Services
 {
@@ -27,6 +27,7 @@ namespace AudioQualityChecker.Services
         public string AudioFilePath { get; set; } = ""; // resolved absolute path
         public string AudioFileName { get; set; } = ""; // from FILE directive
         public List<CueTrack> Tracks { get; } = new();
+        internal List<(string Name, string Path)> Sources { get; } = new();
         public IEnumerable<string> AudioFilePaths => Tracks.Select(t => string.IsNullOrEmpty(t.AudioFilePath) ? AudioFilePath : t.AudioFilePath)
             .Where(p => !string.IsNullOrEmpty(p)).Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         public bool ReferencesAudioFile(string path) => AudioFilePaths.Contains(path,
@@ -39,16 +40,140 @@ namespace AudioQualityChecker.Services
         /// Parse a .cue file and resolve the referenced audio file path.
         /// Returns null if the cue file is invalid or the audio file can't be found.
         /// </summary>
-        public static CueSheet? Parse(string cuePath)
+        public static CueSheet? Parse(string cuePath) => Inspect(cuePath).Sheet;
+
+        internal sealed record Inspection(string Path, CueSheet? Sheet, HashSet<string> Candidates, bool Unreadable);
+
+        internal static Inspection Inspect(string cuePath)
         {
-            if (!File.Exists(cuePath)) return null;
+            var candidates = new HashSet<string>(CueReferenceIndex.Comparer);
+            try
+            {
+                var bytes = File.ReadAllBytes(cuePath);
+                var encoding = new Encoding[] { Encoding.UTF32, new UTF32Encoding(true, true), Encoding.Unicode,
+                    Encoding.BigEndianUnicode, Encoding.UTF8 }.FirstOrDefault(e => bytes.AsSpan().StartsWith(e.Preamble));
+                string body;
+                if (encoding != null)
+                {
+                    var strict = Encoding.GetEncoding(encoding.CodePage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+                    body = strict.GetString(bytes, encoding.Preamble.Length, bytes.Length - encoding.Preamble.Length);
+                }
+                else
+                {
+                    try { body = new UTF8Encoding(false, true).GetString(bytes); }
+                    catch (DecoderFallbackException)
+                    {
+                        var legacy = CodePagesEncodingProvider.Instance.GetEncoding(1252,
+                            EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)!;
+                        body = legacy.GetString(bytes);
+                    }
+                }
 
-            string[] lines;
-            try { lines = File.ReadAllLines(cuePath); }
-            catch { return null; }
+                if (body.Contains('\0')) return new(cuePath, null, candidates, true);
+                var lines = new List<string>();
+                var sources = new Queue<string>();
+                string folder = Path.GetDirectoryName(Path.GetFullPath(cuePath))!;
+                bool complete = true;
+                using var reader = new StringReader(body);
+                while (reader.ReadLine() is { } raw)
+                {
+                    string line = raw.Trim();
+                    int quote = line.IndexOf('"');
+                    if (line.Contains('\t'))
+                        line = quote < 0 ? line.Replace('\t', ' ') : line[..quote].Replace('\t', ' ') + line[quote..];
+                    lines.Add(line);
+                    if (!line.StartsWith("FILE ", StringComparison.OrdinalIgnoreCase)) continue;
+                    var name = FileName(line);
+                    var resolved = ResolveSource(folder, name, candidates);
+                    if (resolved == null) complete = false;
+                    else sources.Enqueue(resolved);
+                }
 
+                // Collect every FILE before parsing tracks. A missing second disc must not
+                // remove protection from a readable first disc (or the reverse).
+                var sheet = complete ? ParseTracks(cuePath, lines, sources) : null;
+                if (sheet != null && !candidates.SetEquals(sheet.AudioFilePaths)) sheet = null;
+                return new(cuePath, sheet, candidates, false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return new(cuePath, null, candidates, true);
+            }
+        }
+
+        private static string FileName(string line)
+        {
+            string name = ExtractQuoted(line, 5);
+            if (line.AsSpan(5).TrimStart().StartsWith("\"")) return name;
+            int space = name.LastIndexOf(' ');
+            return space > 0 && name[(space + 1)..].ToUpperInvariant() is "WAVE" or "MP3" or "AIFF" or "BINARY" or "MOTOROLA"
+                ? name[..space].TrimEnd() : name;
+        }
+
+        // A different file already in the destination can take precedence over a
+        // fallback extension, even when none of the planned names collide.
+        public static bool CanTransferTo(CueSheet sheet, string destination, IReadOnlySet<string> planned)
+        {
+            string folder = Path.GetDirectoryName(destination)!;
+            string original = Path.GetDirectoryName(sheet.SourcePath)!;
+            try
+            {
+                foreach (var (name, path) in sheet.Sources)
+                {
+                    string expected = Path.Combine(folder, Path.GetRelativePath(original, path));
+                    if (!planned.Contains(expected) || !CueReferenceIndex.Comparer.Equals(expected,
+                            ResolveSource(folder, name, new(CueReferenceIndex.Comparer), planned))) return false;
+                }
+                return sheet.Sources.Count != 0;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+        }
+
+        private static readonly string[] FallbackExtensions = [".flac", ".wav", ".ape", ".wv", ".mp3", ".ogg", ".m4a"];
+
+        private static string? ResolveSource(string folder, string name, HashSet<string> candidates,
+            IReadOnlySet<string>? planned = null)
+        {
+            name = name.Replace('\\', '/');
+            if (name.StartsWith('/') || name.Contains(':') || name.Split('/').Contains("..")) return null;
+            var exact = ResolveInsideCueDir(folder, name);
+            if (exact == null) return null;
+            var parent = folder;
+            var parts = Path.GetRelativePath(folder, exact).Split(Path.DirectorySeparatorChar);
+            for (int i = 0; i < parts.Length - 1; i++)
+            {
+                parent = Path.Combine(parent, parts[i]);
+                if (!Directory.Exists(parent) || !File.GetAttributes(parent).HasFlag(FileAttributes.ReparsePoint)) continue;
+
+                // Keep the lexical names protected without resolving audio through a link.
+                candidates.Add(exact);
+                foreach (var ext in FallbackExtensions) candidates.Add(Path.ChangeExtension(exact, ext));
+                return null;
+            }
+
+            if (planned?.Contains(exact) == true) return exact;
+            if (File.Exists(exact))
+            {
+                candidates.Add(exact);
+                return File.GetAttributes(exact).HasFlag(FileAttributes.ReparsePoint) ? null : exact;
+            }
+
+            var matches = new List<string>();
+            foreach (var ext in FallbackExtensions)
+            {
+                var path = Path.ChangeExtension(exact, ext);
+                if (planned?.Contains(path) != true && !File.Exists(path)) continue;
+                candidates.Add(path);
+                matches.Add(path);
+            }
+            if (matches.Count != 1) return null;
+            return planned?.Contains(matches[0]) == true || !File.GetAttributes(matches[0]).HasFlag(FileAttributes.ReparsePoint)
+                ? matches[0] : null;
+        }
+
+        private static CueSheet? ParseTracks(string cuePath, List<string> lines, Queue<string> sources)
+        {
             var sheet = new CueSheet { SourcePath = Path.GetFullPath(cuePath) };
-            string cueDir = Path.GetDirectoryName(cuePath) ?? "";
             CueTrack? currentTrack = null;
             int sourceSection = 0;
             var trackNumbers = new HashSet<int>();
@@ -81,30 +206,9 @@ namespace AudioQualityChecker.Services
                 {
                     sourceSection++;
                     currentTrack = null;
-                    sheet.AudioFilePath = "";
-                    // FILE "filename.flac" WAVE
-                    string val = ExtractQuoted(line, 5);
-                    sheet.AudioFileName = val;
-
-                    // Resolve relative to cue file location
-                    string? resolved = ResolveInsideCueDir(cueDir, val);
-                    if (resolved != null && File.Exists(resolved))
-                        sheet.AudioFilePath = resolved;
-                    else
-                    {
-                        // Try same name with common extensions
-                        string baseName = Path.GetFileNameWithoutExtension(val);
-                        foreach (var ext in new[] { ".flac", ".wav", ".ape", ".wv", ".mp3", ".ogg", ".m4a" })
-                        {
-                            string? candidate = ResolveInsideCueDir(cueDir, baseName + ext);
-                            if (candidate != null && File.Exists(candidate))
-                            {
-                                sheet.AudioFilePath = candidate;
-                                break;
-                            }
-                        }
-                    }
-                    if (string.IsNullOrEmpty(sheet.AudioFilePath)) return null;
+                    sheet.AudioFileName = FileName(line);
+                    sheet.AudioFilePath = sources.Dequeue();
+                    sheet.Sources.Add((sheet.AudioFileName, sheet.AudioFilePath));
                 }
                 else if (line.StartsWith("TRACK ", StringComparison.OrdinalIgnoreCase))
                 {
@@ -177,32 +281,9 @@ namespace AudioQualityChecker.Services
         }
 
         /// <summary>
-        /// The cue sheet beside <paramref name="audioPath"/> that plays its tracks from it, or null.
-        /// Renaming or moving such a file alone breaks the sheet's FILE reference and every track
-        /// built from it. Sheets in other folders are not searched; an unreadable folder reads as none.
+        /// A known or unresolved CUE reference that prevents a standalone file change.
         /// </summary>
-        public static string? FindReferencingSheet(string audioPath)
-        {
-            if (string.IsNullOrWhiteSpace(audioPath)) return null;
-            string full, folder;
-            try
-            {
-                full = Path.GetFullPath(audioPath);
-                folder = Path.GetDirectoryName(full) ?? "";
-            }
-            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
-            if (folder.Length == 0 || string.Equals(Path.GetExtension(full), ".cue", StringComparison.OrdinalIgnoreCase)) return null;
-
-            List<string> sheets;
-            try { sheets = Directory.EnumerateFiles(folder, "*.cue").ToList(); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
-
-            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-            foreach (string cue in sheets)
-                if (Parse(cue) is { } sheet && sheet.AudioFilePaths.Any(p => comparer.Equals(Path.GetFullPath(p), full)))
-                    return cue;
-            return null;
-        }
+        public static string? FindReferencingSheet(string audioPath) => new CueReferenceIndex().Find(audioPath);
 
         /// <summary>
         /// Resolves a FILE reference against the cue's own folder, rejecting anything that lands

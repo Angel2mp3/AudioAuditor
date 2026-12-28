@@ -37,10 +37,16 @@ namespace AudioQualityChecker.Services
         private bool _disposed;
         private float _userVolume = 1f;
         private float _normalizationGain = 1f;
+        private float _normalizationEnvelope = 1f;                 // below 1 while a higher gain is being approached
+        private System.Threading.Timer? _normalizationRampTimer;
+        private const int NormalizationRampMs = 1000;
+        private float LevelGain => _normalizationGain * _normalizationEnvelope;
         private long _playbackGeneration;
         private System.Threading.CancellationTokenSource? _normalizationCancellation;
         private long _normalizationGeneration;
         internal Func<string, System.Threading.CancellationToken, float>? NormalizationGainOverride { get; set; }
+        /// <summary>Stands in for the audio device, so tests can run real playback without a sound.</summary>
+        internal Func<IWavePlayer>? OutputOverride { get; set; }
         private float _crossfadeInEnvelope = 1f;
         private float _fadeOutGainScale = 1f;
         private float _fadeOutEnvelope = 1f;
@@ -267,18 +273,32 @@ namespace AudioQualityChecker.Services
             private readonly IWaveProvider _source;
             private readonly AudioPlayer _player;
             private readonly object _readLock = new();
+            private long _bytesRead;
+
+            /// <summary>The audio ran out (or could not be decoded further), as opposed to the device stopping.</summary>
+            public bool SourceEnded { get; private set; }
+            public Exception? SourceFailure { get; private set; }
+            public double SecondsRead => (double)_bytesRead / WaveFormat.AverageBytesPerSecond;
 
             public CaptureWaveProvider(IWaveProvider source, AudioPlayer player)
             {
                 _source = source;
                 _player = player;
                 lock (player._readerLock)
+                {
                     System.Threading.Volatile.Write(ref player._decoderReadLock, _readLock);
+                    System.Threading.Volatile.Write(ref player._capture, this);
+                    // What a seek in the previous track left over would silence this track's opening.
+                    player._seekMuteBuffers = 0;
+                    player._seekFadeSamplesRemaining = 0;
+                }
                 player.VisualizerSampleRate = source.WaveFormat.SampleRate;
                 player.VisualizerChannels = source.WaveFormat.Channels;
             }
 
             public WaveFormat WaveFormat => _source.WaveFormat;
+            /// <summary>The equalizer in this pipeline; its boost raises the ceiling.</summary>
+            public Equalizer? Equalizer { get; init; }
 
             public int Read(byte[] buffer, int offset, int count)
             {
@@ -311,16 +331,31 @@ namespace AudioQualityChecker.Services
 
                 // Serialize against Seek() so the underlying reader's state can't be
                 // mutated mid-decode. Prevents process crashes when seeking under load.
-                int read = _source.Read(buffer, offset, count);
+                int read;
+                try { read = _source.Read(buffer, offset, count); }
+                catch (Exception ex)
+                {
+                    // End the stream instead of failing the device: buffered sound plays out, and
+                    // OnPlaybackStopped can tell a damaged file from a lost audio device.
+                    SourceFailure = ex;
+                    read = 0;
+                }
                 _player.UpdatePositionSnapshots(_readLock);
-                if (read <= 0) return read;
+                SourceEnded = read <= 0;
+                if (read <= 0) return 0;
+                SourceFailure = null;
+                _bytesRead += read;
                 if (_startup != null)
                     System.Threading.Interlocked.Exchange(ref _startup, null)?.Mark("first-pcm");
+
+                // Seeks and fades belong to the current track. The outgoing side of a crossfade is
+                // read here too and must neither use them up nor go silent because of them.
+                bool current = ReferenceEquals(System.Threading.Volatile.Read(ref _player._capture), this);
 
                 // CHECK 1: Did a seek happen DURING _source.Read()?
                 // If so, the buffer is corrupted — zero it entirely.
                 int genAfter = System.Threading.Volatile.Read(ref _player._seekGeneration);
-                if (genAfter != genBefore)
+                if (current && genAfter != genBefore)
                 {
                     Array.Clear(buffer, offset, read);
                     _player.CaptureVisualizerSamples(buffer, offset, read, _source.WaveFormat);
@@ -330,7 +365,7 @@ namespace AudioQualityChecker.Services
                 // CHECK 2: Post-seek mute period — decoder needs several buffer
                 // fills to produce clean output after a position change.
                 int muteLeft = System.Threading.Volatile.Read(ref _player._seekMuteBuffers);
-                if (muteLeft > 0)
+                if (current && muteLeft > 0)
                 {
                     Array.Clear(buffer, offset, read);
                     System.Threading.Interlocked.Decrement(ref _player._seekMuteBuffers);
@@ -343,13 +378,17 @@ namespace AudioQualityChecker.Services
                     && _source.WaveFormat.BitsPerSample == 32)
                 {
                     int sampleCount = read / 4;
-                    if (System.Threading.Interlocked.Exchange(ref _player._startFadePending, 0) == 1)
+                    // The volume was applied long before this point, so a fault in between could still
+                    // play at full scale. Tied to the volume, it cannot: silence stays silence.
+                    float ceiling = Math.Min(1f, System.Threading.Volatile.Read(ref _player._userVolume)
+                        * VolumeHeadroom * (Equalizer?.MaxBoost ?? 1f));
+                    if (current && System.Threading.Interlocked.Exchange(ref _player._startFadePending, 0) == 1)
                     {
                         var format = _source.WaveFormat;
                         _player._seekFadeTotalSamples = Math.Max(1, format.SampleRate * format.Channels / 1000 * StartFadeMs);
                         _player._seekFadeSamplesRemaining = _player._seekFadeTotalSamples;
                     }
-                    int fadeRemaining = _player._seekFadeSamplesRemaining;
+                    int fadeRemaining = current ? _player._seekFadeSamplesRemaining : 0;
                     int fadeTotal = _player._seekFadeTotalSamples;
 
                     for (int i = 0; i < sampleCount; i++)
@@ -361,9 +400,8 @@ namespace AudioQualityChecker.Services
                         if (float.IsNaN(sample) || float.IsInfinity(sample))
                             sample = 0f;
 
-                        // Hard clamp to [-1, 1]
-                        if (sample > 1f) sample = 1f;
-                        else if (sample < -1f) sample = -1f;
+                        if (sample > ceiling) sample = ceiling;
+                        else if (sample < -ceiling) sample = -ceiling;
 
                         // Post-mute fade-in ramp
                         if (fadeRemaining > 0)
@@ -376,16 +414,45 @@ namespace AudioQualityChecker.Services
                         BitConverter.TryWriteBytes(buffer.AsSpan(pos, 4), sample);
                     }
 
-                    _player._seekFadeSamplesRemaining = fadeRemaining;
+                    if (current) _player._seekFadeSamplesRemaining = fadeRemaining;
 
                     // FINAL CHECK: if a seek happened during the limiter loop, nuke it
-                    if (System.Threading.Volatile.Read(ref _player._seekGeneration) != genAfter)
+                    if (current && System.Threading.Volatile.Read(ref _player._seekGeneration) != genAfter)
                     {
                         Array.Clear(buffer, offset, read);
                     }
                 }
 
                 _player.CaptureVisualizerSamples(buffer, offset, read, _source.WaveFormat);
+                return read;
+            }
+        }
+
+        /// <summary>
+        /// How far above the chosen volume playback may go: 6 dB, enough for the overshoot of lossy
+        /// decoders and for recordings mastered above full scale.
+        /// </summary>
+        private const float VolumeHeadroom = 2f;
+
+        /// <summary>
+        /// Keeps broken samples out of the resampler, equalizer and crossfeed. Their filters remember
+        /// what they were fed: one NaN would silence the rest of the track.
+        /// </summary>
+        private sealed class SafeSampleProvider(ISampleProvider source, AudioPlayer player) : ISampleProvider
+        {
+            public WaveFormat WaveFormat => source.WaveFormat;
+
+            public int Read(float[] buffer, int offset, int count)
+            {
+                int read = source.Read(buffer, offset, count);
+                float limit = System.Threading.Volatile.Read(ref player._userVolume) * VolumeHeadroom;
+                for (int i = offset; i < offset + read; i++)
+                {
+                    float sample = buffer[i];
+                    if (!float.IsFinite(sample)) buffer[i] = 0f;
+                    else if (sample > limit) buffer[i] = limit;
+                    else if (sample < -limit) buffer[i] = -limit;
+                }
                 return read;
             }
         }
@@ -409,6 +476,17 @@ namespace AudioQualityChecker.Services
         public event EventHandler? PlaybackStarted;
         public event EventHandler? PlaybackStopped;
         public event EventHandler<StoppedEventArgs>? PlaybackFailed;
+
+        /// <summary>The exception <see cref="PlaybackFailed"/> carries when the file, not the audio device, was the problem.</summary>
+        internal sealed class DamagedFileException(string path, Exception? inner)
+            : IOException($"{Path.GetFileName(path)} is damaged and stopped early.", inner);
+
+        internal static string FailureMessage(Exception? failure) => failure is DamagedFileException
+            ? failure.Message : "Audio output stopped. Check the audio device and press Play to retry.";
+
+        private CaptureWaveProvider? _capture;
+        // A file that breaks before this much sound must not advance: a queue of such files would race through itself.
+        private const double MinimumSecondsBeforeAdvancing = 1;
 
         public bool IsPlaying => _waveOut?.PlaybackState == PlaybackState.Playing;
         public bool IsPaused => _waveOut?.PlaybackState == PlaybackState.Paused;
@@ -459,13 +537,15 @@ namespace AudioQualityChecker.Services
             try
             {
                 TimeSpan position = TimeSpan.Zero, duration = TimeSpan.Zero;
-                if (_reader != null) { position = _reader.CurrentTime; duration = _reader.TotalTime; }
-                else if (_mfReader != null) { position = _mfReader.CurrentTime; duration = _mfReader.TotalTime; }
-                else if (_waveStreamReader != null) { position = _waveStreamReader.CurrentTime; duration = _waveStreamReader.TotalTime; }
+                // Read once: a track change on the UI thread can clear a field between check and use.
+                WaveStream? playing = _reader ?? (WaveStream?)_mfReader ?? _waveStreamReader;
+                if (playing != null) { position = playing.CurrentTime; duration = playing.TotalTime; }
                 System.Threading.Interlocked.Exchange(ref _currentPositionTicks, Math.Max(0, position.Ticks));
                 System.Threading.Interlocked.Exchange(ref _totalDurationTicks, Math.Max(0, duration.Ticks));
             }
-            catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+            // The track change may already have closed the file, and a closed AudioFileReader answers with a
+            // NullReferenceException. On the audio thread that would end playback as a lost device.
+            catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or NullReferenceException)
             {
             }
         }
@@ -509,7 +589,7 @@ namespace AudioQualityChecker.Services
             {
             _startFadeTimer?.Dispose();
             _startFadeTimer = null;
-            float effective = _userVolume * _normalizationGain;
+            float effective = _userVolume * LevelGain;
             effective = Math.Clamp(effective, 0f, 1f);
             if (!float.IsFinite(effective)) effective = 0f;
             if (_fadeTimer != null || _crossfadeInEnvelope < 1f) effective *= _crossfadeInEnvelope;
@@ -522,7 +602,7 @@ namespace AudioQualityChecker.Services
 
         /// <summary>
         /// Ramps volume from 0 to the target effective volume over a short period.
-        /// Prevents clicks / spikes at the very start of playback or gapless switches.
+        /// Prevents clicks / spikes at the very start of playback.
         /// </summary>
         private void CancelStartFadeTimer()
         {
@@ -537,7 +617,7 @@ namespace AudioQualityChecker.Services
         {
             lock (_readerLock)
             {
-            float targetVol = _userVolume * _normalizationGain;
+            float targetVol = _userVolume * LevelGain;
             targetVol = Math.Clamp(targetVol, 0f, 1f);
 
             // If a fade is already running, let it continue unless we're forcing a restart
@@ -589,14 +669,66 @@ namespace AudioQualityChecker.Services
         /// </summary>
         public void SetNormalization(bool enabled)
         {
+            // A prepared next track still carries the gain of the old setting; the player prepares it again.
+            CancelPreparedGapless();
             if (enabled && _currentFile != null)
             {
                 StartNormalizationScan(_currentFile, System.Threading.Volatile.Read(ref _playbackGeneration));
                 return;
             }
             CancelNormalizationScan();
-            _normalizationGain = 1f;
-            ApplyVolume();
+            ChangeNormalizationGain(1f);
+        }
+
+        private void SetNormalizationGain(float gain)
+        {
+            lock (_readerLock)
+            {
+                _normalizationRampTimer?.Dispose();
+                _normalizationRampTimer = null;
+                _normalizationEnvelope = 1f;
+                _normalizationGain = gain;
+            }
+        }
+
+        /// <summary>
+        /// Changes the gain of a track that is already playing. The scan ends seconds into the track
+        /// and can ask for three times the level, so a rise is spread out; a reduction applies at once.
+        /// </summary>
+        private void ChangeNormalizationGain(float gain)
+        {
+            lock (_readerLock)
+            {
+                float before = LevelGain;
+                SetNormalizationGain(gain);
+                if (before > 0f && gain > before)
+                {
+                    float start = _normalizationEnvelope = before / gain;
+                    int currentStep = 0;
+                    System.Threading.Timer? self = null;
+                    self = new System.Threading.Timer(_ =>
+                    {
+                        lock (_readerLock)
+                        {
+                            // As in StartPlaybackFadeIn: a tick of an earlier track must not touch this one.
+                            if (!ReferenceEquals(_normalizationRampTimer, self)) return;
+                            if (_waveOut?.PlaybackState == PlaybackState.Paused) return;
+                            float progress = Math.Min(1f, (float)(++currentStep * FadeStepMs) / NormalizationRampMs);
+                            _normalizationEnvelope = MathF.Pow(start, 1f - progress);
+                            if (progress >= 1f)
+                            {
+                                _normalizationRampTimer?.Dispose();
+                                _normalizationRampTimer = null;
+                            }
+                            // Applying the volume would cut a running start fade short; it ends at this level anyway.
+                            if (_startFadeTimer == null) ApplyVolume();
+                        }
+                    }, null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+                    _normalizationRampTimer = self;
+                    self.Change(FadeStepMs, FadeStepMs);
+                }
+                ApplyVolume();
+            }
         }
 
         private long CancelNormalizationScan()
@@ -642,8 +774,7 @@ namespace AudioQualityChecker.Services
             {
                 if (_currentFile != file || generation != System.Threading.Volatile.Read(ref _playbackGeneration)
                     || normalizationGeneration != System.Threading.Volatile.Read(ref _normalizationGeneration)) return;
-                _normalizationGain = float.IsFinite(gain) ? gain : 1f;
-                ApplyVolume();
+                ChangeNormalizationGain(float.IsFinite(gain) ? gain : 1f);
             }
         }
 
@@ -654,11 +785,12 @@ namespace AudioQualityChecker.Services
 
             if (_currentFile == filePath && _waveOut?.PlaybackState == PlaybackState.Paused)
             {
-                _waveOut.Play();
-                float currentEffective = _userVolume * _normalizationGain;
+                ResumeOutputs();
+                float currentEffective = _userVolume * LevelGain;
                 currentEffective = Math.Clamp(currentEffective, 0f, 1f);
                 float actualVol = _reader?.Volume ?? (_sampleChannel?.Volume ?? currentEffective);
-                if (Math.Abs(actualVol - currentEffective) > 0.05f)
+                // During a crossfade the fade itself decides the level.
+                if (_fadeTimer == null && Math.Abs(actualVol - currentEffective) > 0.05f)
                     StartPlaybackFadeIn(80);
                 PlaybackStarted?.Invoke(this, EventArgs.Empty);
                 return;
@@ -682,7 +814,7 @@ namespace AudioQualityChecker.Services
             try
             {
                 _currentFile = filePath;
-                _normalizationGain = 1f;
+                SetNormalizationGain(1f);
 
                 // Unified decoder fallback chain (cold open only when no warm decoder was ready).
                 using var trueHdOpenCancellation = new System.Threading.CancellationTokenSource();
@@ -745,7 +877,7 @@ namespace AudioQualityChecker.Services
                 // Build processing chain and try to init WaveOut.
                 // Use larger buffers for fallback readers (MediaFoundation, etc.)
                 // to prevent stuttering from slower decode paths.
-                bool useLargeBuffers = _mfReader != null || _waveStreamReader != null;
+                bool useLargeBuffers = NeedsLargeBuffers;
                 // Try native rate first, fall back to resample on failure.
                 if (!TryInitPlaybackPipeline(sampleSource, false, 48000, useLargeBuffers))
                 {
@@ -768,6 +900,8 @@ namespace AudioQualityChecker.Services
             }
         }
 
+        private bool NeedsLargeBuffers => _mfReader != null || _waveStreamReader != null;
+
         /// <summary>
         /// Builds the EQ → Spatial → WaveOut pipeline and attempts to init + play.
         /// Returns true on success. If resample is requested, inserts a resampler before the EQ.
@@ -779,7 +913,7 @@ namespace AudioQualityChecker.Services
             PlaybackStartupTrace.Mark("pipeline-begin", resample ? targetRate.ToString(System.Globalization.CultureInfo.InvariantCulture) : "native");
             try
             {
-                ISampleProvider sampleSource = source;
+                ISampleProvider sampleSource = new SafeSampleProvider(source, this);
 
 #if CROSS_PLATFORM
                 // OpenAL output is mono/stereo. Preserve multichannel playback with the same
@@ -807,7 +941,7 @@ namespace AudioQualityChecker.Services
                 int sampleRate = _spatialAudio.WaveFormat.SampleRate;
                 int baseLatency = sampleRate > 48000 ? 300 : 200;
                 int baseBuffers = sampleRate > 48000 ? 4 : 3;
-                if (TryStartOutputSession(new CaptureWaveProvider(finalSource, this),
+                if (TryStartOutputSession(new CaptureWaveProvider(finalSource, this) { Equalizer = _equalizer },
                     useLargeBuffers ? Math.Max(baseLatency, 300) : baseLatency,
                     useLargeBuffers ? Math.Max(baseBuffers, 4) : baseBuffers)) return true;
 #if CROSS_PLATFORM
@@ -818,7 +952,7 @@ namespace AudioQualityChecker.Services
                     useLargeBuffers ? Math.Max(baseLatency, 300) : baseLatency,
                     useLargeBuffers ? Math.Max(baseBuffers, 4) : baseBuffers);
 #else
-                _waveOut = new WaveOutEvent
+                _waveOut = OutputOverride?.Invoke() ?? new WaveOutEvent
                 {
                     DesiredLatency = useLargeBuffers ? Math.Max(baseLatency, 300) : baseLatency,
                     NumberOfBuffers = useLargeBuffers ? Math.Max(baseBuffers, 4) : baseBuffers
@@ -826,7 +960,7 @@ namespace AudioQualityChecker.Services
 #endif
                 _waveOut.PlaybackStopped += OnPlaybackStopped;
                 PlaybackStartupTrace.Mark("device-init-begin");
-                _waveOut.Init(new CaptureWaveProvider(finalSource, this));
+                _waveOut.Init(new CaptureWaveProvider(finalSource, this) { Equalizer = _equalizer });
                 PlaybackStartupTrace.Mark("device-init-end");
                 _waveOut.Play();
                 PlaybackStartupTrace.Mark("device-play-returned");
@@ -878,7 +1012,7 @@ namespace AudioQualityChecker.Services
                     for (int i = 0; i < read; i++)
                     {
                         float abs = Math.Abs(buf[i]);
-                        if (abs > maxSample) maxSample = abs;
+                        if (abs > maxSample && float.IsFinite(abs)) maxSample = abs;
                     }
                 }
 
@@ -905,15 +1039,27 @@ namespace AudioQualityChecker.Services
         {
             if (_waveOut?.PlaybackState == PlaybackState.Playing)
             {
+                // The new track first: the crossfade timer stands still while it is paused.
                 _waveOut.Pause();
+                var outgoing = _fadeOutDevice;
+                try { if (outgoing?.PlaybackState == PlaybackState.Playing) outgoing.Pause(); }
+                catch (Exception ex) when (ex is ObjectDisposedException or NAudio.MmException) { } // the fade ended meanwhile
             }
+        }
+
+        private void ResumeOutputs()
+        {
+            var outgoing = _fadeOutDevice;
+            try { if (outgoing?.PlaybackState == PlaybackState.Paused) outgoing.Play(); }
+            catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or NAudio.MmException) { }
+            _waveOut?.Play();
         }
 
         public void Resume()
         {
             if (_waveOut?.PlaybackState == PlaybackState.Paused)
             {
-                _waveOut.Play();
+                ResumeOutputs();
                 PlaybackStarted?.Invoke(this, EventArgs.Empty);
             }
         }
@@ -1035,7 +1181,7 @@ namespace AudioQualityChecker.Services
             _equalizer = null;
             _spatialAudio = null;
             _currentFile = null;
-            _normalizationGain = 1f;
+            SetNormalizationGain(1f);
             PlaybackStopped?.Invoke(this, EventArgs.Empty);
         }
 
@@ -1066,24 +1212,12 @@ namespace AudioQualityChecker.Services
         {
             if (!double.IsFinite(positionSeconds)
                 || !ReferenceEquals(System.Threading.Volatile.Read(ref _decoderReadLock), decoderLock)) return;
-            // ── NUCLEAR SAFETY: mute the WaveOut device at the Windows audio level ──
-            // This is the absolute last line of defense. Even if every other safety
-            // mechanism fails, no sound can physically reach the speakers while the
-            // device volume is 0.
-            var waveOut = _waveOut;
-            float restoreDeviceVolume = 1f;
-            bool shouldRestoreDeviceVolume = false;
-
+            // Never write _waveOut.Volume here. On Windows that is this app's slider in the volume mixer:
+            // muting it and writing the old value back undid a level the user chose in between.
             try
             {
                 (_waveStreamReader as ProgressivePlaybackStream)?.PrepareSeek();
                 (_waveStreamReader as CueTrackStream)?.PrepareSeek();
-                if (waveOut != null)
-                {
-                    restoreDeviceVolume = waveOut.Volume;
-                    waveOut.Volume = 0f;
-                    shouldRestoreDeviceVolume = true;
-                }
 
                 // Increment generation counter so the audio thread knows the current
                 // buffer (if one is being filled right now) is tainted
@@ -1124,26 +1258,10 @@ namespace AudioQualityChecker.Services
                     UpdatePositionSnapshots(decoderLock);
                 }
             }
-            catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or IOException)
+            catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or IOException
+                or NAudio.MmException or COMException)
             {
                 System.Diagnostics.Debug.WriteLine($"AudioPlayer.Seek failed: {ex.GetType().Name}: {ex.Message}");
-            }
-            finally
-            {
-                // Restore WaveOut device volume even when reader seeking throws.
-                // The mute buffers + fade-in in Read() still keep audio silent until
-                // it is safe, but the output device cannot remain stuck muted.
-                if (shouldRestoreDeviceVolume)
-                {
-                    try
-                    {
-                        if (waveOut != null)
-                            waveOut.Volume = restoreDeviceVolume;
-                    }
-                    catch
-                    {
-                    }
-                }
             }
         }
 
@@ -1167,18 +1285,23 @@ namespace AudioQualityChecker.Services
                 return;
             }
             // Determine if playback reached the end naturally
-            bool reachedEnd = false;
-            if (_waveOut != null && sender == _waveOut)
+            var pos = CurrentPosition;
+            var dur = TotalDuration;
+            bool reachedEnd = dur.TotalSeconds > 0 && pos >= dur - TimeSpan.FromMilliseconds(200);
+            Exception? failure = null;
+            if (_capture is { SourceEnded: true } capture)
             {
-                var pos = CurrentPosition;
-                var dur = TotalDuration;
-                if (dur.TotalSeconds > 0)
-                    reachedEnd = pos >= dur - TimeSpan.FromMilliseconds(200);
+                // The stored length is only a claim. When the audio itself ran out, the track is over.
+                bool advance = reachedEnd || capture.SecondsRead >= MinimumSecondsBeforeAdvancing;
+                if (capture.SourceFailure != null || !advance)
+                    failure = new DamagedFileException(_currentFile ?? "", capture.SourceFailure);
+                reachedEnd = advance;
             }
 
             PlaybackStopped?.Invoke(this, EventArgs.Empty);
+            if (failure != null) PlaybackFailed?.Invoke(this, new StoppedEventArgs(failure));
 
-            if (reachedEnd)
+            if (reachedEnd && ReferenceEquals(sender, _waveOut) && System.Threading.Volatile.Read(ref _stoppingPlayback) == 0)
                 TrackFinished?.Invoke(this, EventArgs.Empty);
         }
 

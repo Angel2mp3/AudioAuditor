@@ -37,6 +37,8 @@ internal static class AnalysisDecoder
         if (Path.GetExtension(filePath).ToLowerInvariant() is ".wav" or ".wave" or ".bwf" or ".rf64")
             try
             {
+                if (StreamedWaveReader.TryOpen(filePath, out var streamed))
+                    using (streamed) return streamed!.TotalTime.TotalSeconds;
                 // A generic decoder can report the truncated length it managed to read rather than
                 // the length in the WAV header. The header is the coverage claim being checked.
                 using var header = new WaveFileReader(filePath);
@@ -74,20 +76,28 @@ internal static class AnalysisDecoder
 
     internal static (IDisposable reader, ISampleProvider samples, WaveFormat format) Open(string filePath, CancellationToken ct = default)
     {
+        if (DecodedCopyScope.Reopen(filePath) is { } copy)
+            return (copy, new WaveToSampleProvider(copy), copy.WaveFormat);
         if (TrueHdAudio.TryOpen(filePath, out var trueHd, ct) && trueHd != null)
             return (trueHd, new Pcm24BitToSampleProvider(trueHd), trueHd.WaveFormat);
         string ext = Path.GetExtension(filePath).ToLowerInvariant();
-        // ACM/Media Foundation can reject ordinary multichannel PCM after opening it, leaving the
-        // rejected native reader for its finalizer. Managed PCM16 needs no codec and keeps the
-        // original extensible header, including the speaker mask needed for BS.1770 weights.
+        // AudioFileReader can reject extensible PCM after opening the file, even for mono
+        // and stereo, leaving a handle until finalization. Keep the original speaker mask.
         if (ext is ".wav" or ".wave" or ".bwf" or ".rf64")
         {
-            WaveFileReader? multichannel = null;
+            if (StreamedWaveReader.TryOpen(filePath, out var streamed) && streamed != null)
+            {
+                try { return (streamed, streamed.ToSampleProvider(), streamed.SourceFormat); }
+                catch { streamed.Dispose(); throw; }
+            }
+            WaveFileReader? wave = null;
             try
             {
-                multichannel = new WaveFileReader(filePath);
-                var sourceFormat = multichannel.WaveFormat;
-                if (sourceFormat.Channels > 2 && sourceFormat.BitsPerSample == 16)
+                wave = new WaveFileReader(filePath);
+                var sourceFormat = wave.WaveFormat;
+                if (sourceFormat.BitsPerSample == 16 && (sourceFormat.Channels > 2
+                    || (sourceFormat.Encoding == WaveFormatEncoding.Extensible && sourceFormat.Channels is 1 or 2
+                        && sourceFormat.BlockAlign == sourceFormat.Channels * sizeof(short))))
                 {
                     bool pcmSubtype = sourceFormat.Encoding == WaveFormatEncoding.Pcm
                         || sourceFormat.Encoding == WaveFormatEncoding.Extensible
@@ -97,16 +107,16 @@ internal static class AnalysisDecoder
                     if (pcmSubtype)
                     {
                         var pcm = new WaveFormat(sourceFormat.SampleRate, 16, sourceFormat.Channels);
-                        var samples = new RawSourceWaveStream(multichannel, pcm).ToSampleProvider();
-                        return (multichannel, samples, sourceFormat);
+                        var samples = new RawSourceWaveStream(wave, pcm).ToSampleProvider();
+                        var owner = wave;
+                        wave = null;
+                        return (owner, samples, sourceFormat);
                     }
                 }
             }
-            catch
-            {
-                multichannel?.Dispose();
-            }
-            multichannel?.Dispose();
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            { /* Other readers below can handle unsupported WAV encodings. */ }
+            finally { wave?.Dispose(); }
         }
         // Every block below declares its reader OUTSIDE the try and disposes it on failure.
         // The wrapper constructors (Pcm16BitToSampleProvider / SampleChannel) throw on
@@ -368,7 +378,7 @@ internal static class AnalysisDecoder
 
         // ── OptimFROG, through the user's own installation ──
         if (OptimFrog.IsOptimFrogExtension(Path.GetExtension(filePath)) && OptimFrog.TryOpen(filePath, out var optimFrog, ct) && optimFrog != null)
-            return (optimFrog, new WaveToSampleProvider(optimFrog), optimFrog.WaveFormat);
+            return (DecodedCopyScope.Keep(filePath, optimFrog), new WaveToSampleProvider(optimFrog), optimFrog.WaveFormat);
 
         // ── ffmpeg, last resort for everything else ──
         // Deliberately after every managed and Media Foundation decoder: formats that already
@@ -379,7 +389,7 @@ internal static class AnalysisDecoder
         {
             // WaveToSampleProvider, not WaveFormatConversionStream: that one is ACM-backed and
             // therefore Windows-only. ffmpeg already gave us IEEE float, so no conversion is needed.
-            return (ffmpeg, new WaveToSampleProvider(ffmpeg), ffmpeg.WaveFormat);
+            return (DecodedCopyScope.Keep(filePath, ffmpeg), new WaveToSampleProvider(ffmpeg), ffmpeg.WaveFormat);
         }
 
         throw new InvalidOperationException($"Cannot open audio file: {Path.GetFileName(filePath)}");

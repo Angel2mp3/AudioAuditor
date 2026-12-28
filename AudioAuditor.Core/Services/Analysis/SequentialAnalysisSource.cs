@@ -133,15 +133,34 @@ internal sealed class SequentialAnalysisSource : ISampleProvider, IDisposable
     /// </summary>
     internal static bool StreamsThroughFfmpeg(string path, string extension) =>
         !OperatingSystem.IsWindows() && !TrueHdAudio.IsRaw(path)
-        && extension is ".ape" or ".wv" or ".tak" or ".m4a" or ".m4b" or ".mp4" or ".aac" or ".alac" or ".wma"
+        && extension is ".ape" or ".wv" or ".tak" or ".m4a" or ".m4b" or ".m4r" or ".mp4" or ".aac" or ".alac" or ".wma"
             or ".tta" or ".mpc" or ".mp+" or ".spx";
+
+    internal float[]? Prefix { get; private set; }
+    internal int Captured { get; private set; }
+    private int _prefixLength;
+
+    internal void CapturePrefix(int length)
+    {
+        _prefixLength = length;
+        Prefix = System.Buffers.ArrayPool<float>.Shared.Rent(length);
+    }
 
     public int Read(float[] buffer, int offset, int count)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _token.ThrowIfCancellationRequested();
         if (_samples != null)
-            return _samples.Read(buffer, offset, count);
+        {
+            int received = _samples.Read(buffer, offset, count);
+            if (Captured < _prefixLength && received > 0)
+            {
+                int copy = Math.Min(_prefixLength - Captured, received);
+                Array.Copy(buffer, offset, Prefix!, Captured, copy);
+                Captured += copy;
+            }
+            return received;
+        }
         if (_available == 0)
         {
             _available = _pcm!.Read(_scratch, _token);
@@ -160,6 +179,8 @@ internal sealed class SequentialAnalysisSource : ISampleProvider, IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        if (Prefix != null) System.Buffers.ArrayPool<float>.Shared.Return(Prefix);
+        Prefix = null;
         _owner.Dispose();
     }
 }

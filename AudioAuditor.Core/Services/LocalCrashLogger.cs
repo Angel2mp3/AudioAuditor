@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -48,6 +49,7 @@ namespace AudioQualityChecker.Services
             if (ex == null) return;
             try
             {
+                if (!ShouldWrite(LastWritten, ex, channel, Environment.TickCount64)) return;
                 EnsureDirectory();
 
                 // Milliseconds + a random suffix: two channels can report within the same second,
@@ -100,6 +102,26 @@ namespace AudioQualityChecker.Services
             catch
             {
                 // If crash logging itself fails, silently fail — don't crash the crash handler
+            }
+        }
+
+        private static readonly Dictionary<string, long> LastWritten = new();
+
+        /// <summary>
+        /// False when the same failure was already logged in the last minute. Something that fails on
+        /// every frame or every file would otherwise write reports nonstop, only for
+        /// <see cref="PurgeOldLogs()"/> to delete them again.
+        /// </summary>
+        internal static bool ShouldWrite(Dictionary<string, long> lastWritten, Exception ex, string? channel, long nowMs)
+        {
+            // The message can name a different file each time, so it only counts when there is no stack.
+            string key = channel + "|" + ex.GetType().FullName + "|" + (ex.StackTrace ?? ex.Message);
+            lock (lastWritten)
+            {
+                if (lastWritten.TryGetValue(key, out long previous) && nowMs - previous < 60_000) return false;
+                if (lastWritten.Count >= 256) lastWritten.Clear();
+                lastWritten[key] = nowMs;
+                return true;
             }
         }
 

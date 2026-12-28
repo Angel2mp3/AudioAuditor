@@ -85,6 +85,23 @@ namespace AudioQualityChecker.Services
             return BiQuadFilter.PeakingEQ(_sampleRate, freq, q, gain);
         }
 
+        // A band at or above half the sample rate has no audio to shape, and its filter is unstable:
+        // it turned a quiet 22.05 kHz file into full-scale noise.
+        private bool IsActive(int band) =>
+            _bands[band].Gain != 0f && _bands[band].Frequency < _sampleRate / 2f;
+
+        /// <summary>How much the curve can raise a tone: the gain of its highest band, 1 when it raises nothing.</summary>
+        public float MaxBoost
+        {
+            get
+            {
+                float highest = 0f;
+                for (int b = 0; _enabled && b < _bands.Length; b++)
+                    if (IsActive(b)) highest = Math.Max(highest, _bands[b].Gain);
+                return MathF.Pow(10f, highest / 20f);
+            }
+        }
+
         public void UpdateBand(int bandIndex, float gainDb)
         {
             if (bandIndex < 0 || bandIndex >= _bands.Length) return;
@@ -130,7 +147,7 @@ namespace AudioQualityChecker.Services
             bool anyGain = false;
             for (int b = 0; b < _bands.Length; b++)
             {
-                if (_bands[b].Gain != 0f) { anyGain = true; break; }
+                if (IsActive(b)) { anyGain = true; break; }
             }
             if (!anyGain) return read;
 
@@ -142,8 +159,8 @@ namespace AudioQualityChecker.Services
 
                 for (int b = 0; b < _bands.Length; b++)
                 {
-                    // Skip bands with zero gain to save CPU
-                    if (_bands[b].Gain == 0f) continue;
+                    // Skip bands that do nothing to save CPU
+                    if (!IsActive(b)) continue;
                     sample = _filters[ch, b].Transform(sample);
 
                     // Guard against filter instability (NaN/Infinity from stale state after seek)

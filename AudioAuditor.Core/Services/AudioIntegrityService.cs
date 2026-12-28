@@ -24,8 +24,16 @@ public static class AudioIntegrityService
             using var file = File.OpenRead(path);
             byte[] magic = new byte[12];
             int read = file.ReadAtLeast(magic, magic.Length, throwOnEndOfStream: false);
+            // Tags before or after the stream are not audio and say nothing about its health.
+            file.Position = AudioContentType.SkipId3(file);
+            byte[] marker = new byte[4];
+            if (file.ReadAtLeast(marker, 4, throwOnEndOfStream: false) == 4 && marker.AsSpan().SequenceEqual("fLaC"u8))
+            {
+                long end = AudioPayloadHash.AudioEnd(file);
+                file.Position = AudioContentType.SkipId3(file);
+                return VerifyFlac(file, end, cancellationToken);
+            }
             file.Position = 0;
-            if (read >= 4 && magic.AsSpan(0, 4).SequenceEqual("fLaC"u8)) return VerifyFlac(file, cancellationToken);
             if (read == 12 && magic.AsSpan(8, 4).SequenceEqual("WAVE"u8)
                 && (magic.AsSpan(0, 4).SequenceEqual("RIFF"u8) || magic.AsSpan(0, 4).SequenceEqual("RF64"u8)))
                 return VerifyWave(file, cancellationToken);
@@ -42,7 +50,7 @@ public static class AudioIntegrityService
         return VerifyExternal(path, cancellationToken, limited: false);
     }
 
-    private static AudioIntegrityResult VerifyFlac(FileStream file, CancellationToken token)
+    private static AudioIntegrityResult VerifyFlac(FileStream file, long end, CancellationToken token)
     {
         byte[] header = new byte[4]; file.ReadExactly(header);
         byte[]? info = null;
@@ -52,7 +60,7 @@ public static class AudioIntegrityService
             token.ThrowIfCancellationRequested(); file.ReadExactly(header);
             last = (header[0] & 128) != 0;
             int type = header[0] & 127, length = (header[1] << 16) | (header[2] << 8) | header[3];
-            if (length > file.Length - file.Position) throw new InvalidDataException("FLAC metadata extends beyond the file.");
+            if (length > end - file.Position) throw new InvalidDataException("FLAC metadata extends beyond the file.");
             if (info == null && (type != 0 || length != 34)) throw new InvalidDataException("FLAC must start with a 34-byte STREAMINFO block.");
             if (type == 0)
             {
@@ -73,11 +81,11 @@ public static class AudioIntegrityService
         int bytesPerSample = (bits + 7) / 8;
         var pcm = new byte[blockSize * channels * bytesPerSample];
         long frames = 0, frameNumber = 0;
-        while (file.Position < file.Length)
+        while (file.Position < end)
         {
             token.ThrowIfCancellationRequested();
             long offset = file.Position;
-            int length = file.ReadAtLeast(encoded, (int)Math.Min(encoded.Length, file.Length - offset), throwOnEndOfStream: false);
+            int length = file.ReadAtLeast(encoded, (int)Math.Min(encoded.Length, end - offset), throwOnEndOfStream: false);
             var frame = FlacFileReader.DecodePlaybackFrame(encoded, length, channels, bits, rate, nativeSamples: samples =>
             {
                 if (samples[0].Length > blockSize) throw new InvalidDataException("FLAC frame exceeds the declared maximum block size.");
@@ -105,7 +113,8 @@ public static class AudioIntegrityService
     {
         using var reader = new BinaryReader(file, System.Text.Encoding.ASCII, leaveOpen: true);
         string kind = new(reader.ReadChars(4)); uint riffSize = reader.ReadUInt32(); reader.ReadUInt32();
-        long end = kind == "RF64" ? file.Length : checked((long)riffSize + 8);
+        bool streamed = StreamedWaveReader.HasPlaceholderLength(file);
+        long end = kind == "RF64" || streamed ? file.Length : checked((long)riffSize + 8);
         if (end > file.Length || end < 12) throw new InvalidDataException("WAVE container size exceeds the available data.");
         long rfData = -1; bool hasDs64 = false, hasFormat = false, hasData = false;
         int align = 0, code = 0, bits = 0;
@@ -118,8 +127,10 @@ public static class AudioIntegrityService
             if (kind == "RF64" && size32 == uint.MaxValue && (id != "data" || rfData < 0))
                 throw new NotSupportedException("This RF64 size-table layout requires an external decoder.");
             long length = size32 == uint.MaxValue && id == "data" && rfData >= 0 ? rfData : size32;
+            if (streamed && id == "data") length = end - file.Position;
             if (length > end - file.Position) throw new InvalidDataException("WAVE chunk extends beyond the container.");
             long next = checked(file.Position + length + (length & 1));
+            if (streamed && id == "data") next = end;
             if (next > end) throw new InvalidDataException("WAVE chunk padding is missing.");
             if (id == "ds64" && kind == "RF64")
             {
@@ -144,6 +155,14 @@ public static class AudioIntegrityService
             else if (id == "data")
             {
                 if (!hasFormat || hasData) throw new NotSupportedException("This WAVE chunk layout requires an external decoder.");
+                // An odd-length payload may be followed by one pad byte, which a stored size would exclude.
+                if (streamed && align > 1 && length % align == 1 && (length & 1) == 0)
+                {
+                    long start = file.Position;
+                    file.Position = end - 1;
+                    if (file.ReadByte() == 0) length--;
+                    file.Position = start;
+                }
                 if (length == 0 || length % align != 0) throw new InvalidDataException("WAVE data contains an incomplete or empty audio payload.");
                 long remaining = length;
                 while (remaining > 0)
@@ -165,7 +184,8 @@ public static class AudioIntegrityService
         if (!hasData || !hasFormat || kind == "RF64" && !hasDs64) throw new InvalidDataException("WAVE is missing a required audio or size chunk.");
         return new(end == file.Length ? AudioIntegrityStatus.Passed : AudioIntegrityStatus.Incomplete,
             "RIFF/RF64 bounds, PCM frame alignment, complete payload, finite float samples",
-            end == file.Length ? "Structural checks passed. WAVE has no embedded audio checksum; valid sample values cannot prove unchanged audio."
+            streamed ? "Structural checks passed to the end of the file. The header was written without a length, which is normal for streamed or piped audio, so a cut-off ending cannot be detected."
+                : end == file.Length ? "Structural checks passed. WAVE has no embedded audio checksum; valid sample values cannot prove unchanged audio."
                 : "The declared container ends before the file does; trailing data was not verified.");
     }
 
@@ -211,7 +231,7 @@ public static class AudioIntegrityService
                     ExternalMediaTool.RunAsync(ffmpeg, new[] { "-nostdin", "-hide_banner", "-v", "error", "-i", full, "-map", $"0:a:{stream}",
                         "-c", "copy", "-f", "flac", temp }, ExternalDecodeLimit, token, failOnErrorOutput: true).GetAwaiter().GetResult();
                     using var file = File.OpenRead(temp);
-                    allMd5 &= VerifyFlac(file, token).Checks.EndsWith("audio MD5", StringComparison.Ordinal);
+                    allMd5 &= VerifyFlac(file, file.Length, token).Checks.EndsWith("audio MD5", StringComparison.Ordinal);
                 }
                 catch (Exception damage) when (damage is InvalidDataException or EndOfStreamException)
                 {

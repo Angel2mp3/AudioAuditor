@@ -352,8 +352,68 @@ namespace AudioQualityChecker.Services
     }
 
     /// <summary>
+    /// Keeps one file's temporary decode until the scope ends. Several checks each read the whole
+    /// recording, and without this every one of them wrote the same decode (about 85 MB for four
+    /// minutes of stereo) to disk again.
+    /// </summary>
+    internal sealed class DecodedCopyScope : IDisposable
+    {
+        private static readonly AsyncLocal<DecodedCopyScope?> Current = new();
+        private readonly DecodedCopyScope? _previous = Current.Value;
+        private readonly object _gate = new();
+        private readonly string _path;
+        private string? _copy;
+        private bool _disposed;
+
+        private DecodedCopyScope(string path) => _path = path;
+
+        internal static IDisposable Begin(string filePath)
+            => Current.Value = new DecodedCopyScope(Path.GetFullPath(filePath));
+
+        /// <summary>A new reader over the copy this scope already holds, or null when the file must be decoded.</summary>
+        internal static FfmpegWaveStream? Reopen(string filePath)
+        {
+            if (Current.Value is not { } scope || !scope.Covers(filePath)) return null;
+            lock (scope._gate)
+            {
+                if (scope._copy == null) return null;
+                try { return new FfmpegWaveStream(new WaveFileReader(scope._copy), scope._copy, ownsFile: false); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+                {
+                    FfmpegWaveStream.TryDelete(scope._copy);
+                    scope._copy = null;
+                    return null;
+                }
+            }
+        }
+
+        /// <summary>Leaves <paramref name="stream"/>'s file in place for the next check on the same file.</summary>
+        internal static FfmpegWaveStream Keep(string filePath, FfmpegWaveStream stream)
+        {
+            if (Current.Value is { } scope && scope.Covers(filePath))
+                lock (scope._gate)
+                    if (!scope._disposed && scope._copy == null) scope._copy = stream.ReleaseFile();
+            return stream;
+        }
+
+        private bool Covers(string filePath) => string.Equals(_path, Path.GetFullPath(filePath), StringComparison.Ordinal);
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                if (_copy != null) FfmpegWaveStream.TryDelete(_copy);
+                _copy = null;
+            }
+            Current.Value = _previous;
+        }
+    }
+
+    /// <summary>
     /// A <see cref="WaveStream"/> over an ffmpeg-produced temp WAV that deletes the file when
-    /// disposed. It is a real WaveStream rather than a bare ISampleProvider so callers can read an
+    /// disposed, unless a <see cref="DecodedCopyScope"/> holds it for the next check. It is a real WaveStream rather than a bare ISampleProvider so callers can read an
     /// exact <see cref="Length"/> — <c>AnalyzeSpectralContent</c> distributes its FFT segments across
     /// the file using that frame count and would otherwise fall back to estimating it from metadata.
     /// </summary>
@@ -363,9 +423,11 @@ namespace AudioQualityChecker.Services
         private readonly WaveFormat _waveFormat;
         private readonly string _tempPath;
         private int _disposed;
+        private bool _ownsFile;
 
-        internal FfmpegWaveStream(WaveFileReader inner, string tempPath)
+        internal FfmpegWaveStream(WaveFileReader inner, string tempPath, bool ownsFile = true)
         {
+            _ownsFile = ownsFile;
             _inner = inner;
             _waveFormat = NormalizeDecodedFormat(inner.WaveFormat);
             _tempPath = tempPath;
@@ -406,9 +468,21 @@ namespace AudioQualityChecker.Services
             if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
             {
                 try { _inner.Dispose(); } catch { }
-                try { if (File.Exists(_tempPath)) File.Delete(_tempPath); } catch { }
+                if (_ownsFile) TryDelete(_tempPath);
             }
             base.Dispose(disposing);
+        }
+
+        /// <summary>Hands the temp file to the caller, which must delete it.</summary>
+        internal string ReleaseFile()
+        {
+            _ownsFile = false;
+            return _tempPath;
+        }
+
+        internal static void TryDelete(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
         }
     }
 }

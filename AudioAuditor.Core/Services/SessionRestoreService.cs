@@ -65,10 +65,20 @@ namespace AudioQualityChecker.Services
 
             public bool WasCleanExit { get; set; }
             public bool WasCrashSnapshot { get; set; }
+
+            public void ValidateForRestore()
+            {
+                if (Schema != CurrentSchema || Roots?.Any(string.IsNullOrWhiteSpace) == true
+                    || Files?.Any(string.IsNullOrWhiteSpace) == true)
+                    throw new InvalidDataException("Invalid session format or source path.");
+                if (ImportedRows != null)
+                    foreach (var row in ImportedRows) ReportSnapshotStore.Validate(row);
+            }
         }
 
         public static string SessionFilePath => SessionFile;
         public static string RecoveryMarkerPath => RecoveryMarker;
+        public static long SaveRevision => Volatile.Read(ref _saveRevision);
 
         public static bool HasSavedSession()
         {

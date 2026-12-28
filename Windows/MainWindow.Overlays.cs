@@ -352,11 +352,34 @@ namespace AudioQualityChecker
         //  Restore Last Session prompt (startup)
         // ═══════════════════════════════════════════
 
+        private Task? _sessionOfferTask;
+        private TaskCompletionSource<bool>? _startupSessionAllowed;
+
+        private void BeginStartupSessionRead()
+        {
+            if (!ThemeManager.RestoreLastSessionEnabled || App.PendingStartupPaths.Count != 0 || _sessionOfferTask != null) return;
+            // Reading can overlap window construction. Showing the offer must still wait for
+            // startup guidance and the single consumer of the interrupted-scan record.
+            _startupSessionAllowed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _sessionOfferTask = PrepareSessionOfferAsync();
+        }
+
+        private bool StartupLibraryIsEmpty() =>
+            !_mainWindowClosed && _analysisGeneration == 0 && _scanCompletionEpoch == 0
+            && !_isAnalyzing && _files.Count == 0;
+
         /// <summary>
         /// If the user enabled "restore last session" and a saved session exists, shows a
         /// themed prompt offering to reload it. Called once at startup after the window is up.
         /// </summary>
         private void MaybeOfferSessionRestore()
+        {
+            _startupSessionAllowed?.TrySetResult(true);
+            if (_sessionOfferTask != null || !StartupLibraryIsEmpty()) return;
+            _sessionOfferTask = PrepareSessionOfferAsync();
+        }
+
+        private async Task PrepareSessionOfferAsync()
         {
             try
             {
@@ -364,10 +387,46 @@ namespace AudioQualityChecker
                 // Don't fight the startup file-open path: if the user launched us with
                 // explicit paths (Open With / drag-onto-exe), skip the restore prompt.
                 if (App.PendingStartupPaths is { Count: > 0 }) return;
+                long revision = SessionRestoreService.SaveRevision;
+                await Task.Run(() => ReadSessionOfferAsync(revision));
+            }
+            catch (Exception ex)
+            {
+                if (ThemeManager.CrashLoggingEnabled) LocalCrashLogger.Write(ex);
+            }
+        }
+
+        private async Task ReadSessionOfferAsync(long revision)
+        {
+            try
+            {
+                var allowed = _startupSessionAllowed?.Task;
+                if (allowed != null && File.Exists(SessionRestoreService.InterruptedScanPath)
+                    && !await allowed.ConfigureAwait(false)) return;
                 if (!SessionRestoreService.HasSavedSession()) return;
+                if (AudioFileStamp.Capture(SessionRestoreService.SessionFilePath) is not { } stamp) return;
 
                 var state = SessionRestoreService.Load();
                 if (state == null) return;
+                state.ValidateForRestore();
+                if (allowed != null && !await allowed.ConfigureAwait(false)) return;
+
+                await Dispatcher.InvokeAsync(() => AfterStartupGuidance(() =>
+                {
+                    // A save request invalidates the read even before its file replacement lands.
+                    if (StartupLibraryIsEmpty() && ThemeManager.RestoreLastSessionEnabled
+                        && App.PendingStartupPaths.Count == 0 && revision == SessionRestoreService.SaveRevision
+                        && stamp.IsCurrent())
+                        ShowSessionRestore(state);
+                }), DispatcherPriority.Background);
+            }
+            catch (OperationCanceledException) when (Dispatcher.HasShutdownStarted) { }
+        }
+
+        private void ShowSessionRestore(SessionRestoreService.SessionState state)
+        {
+            try
+            {
 
                 _pendingRestoreRoots = state.Roots ?? new List<string>();
                 _pendingRestoreFiles = state.Files ?? new List<string>();

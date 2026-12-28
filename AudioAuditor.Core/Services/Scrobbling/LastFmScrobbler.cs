@@ -41,6 +41,7 @@ namespace AudioQualityChecker.Services.Scrobbling
         public bool IsAuthenticated =>
             !string.IsNullOrEmpty(_apiKey) && !string.IsNullOrEmpty(_apiSecret) && !string.IsNullOrEmpty(_sessionKey);
         public string Username => _username;
+        string IScrobbler.AccountSecret => _sessionKey;
         public string ApiKey => _apiKey;
         public string ApiSecret => _apiSecret;
         public string SessionKey => _sessionKey;
@@ -145,47 +146,71 @@ namespace AudioQualityChecker.Services.Scrobbling
         }
 
         /// <summary>
-        /// POSTs an Audioscrobbler request and records LastError on transport, HTTP, or API failure.
-        /// Returns true only when the call clearly succeeded.
+        /// POSTs an Audioscrobbler request, records LastError and says whether sending it again can help.
         /// </summary>
-        private async Task<bool> PostSignedAsync(SortedDictionary<string, string> parms, string op, CancellationToken ct)
+        private async Task<ScrobbleResult> PostSignedAsync(SortedDictionary<string, string> parms, string op, CancellationToken ct)
         {
+            ScrobbleResult result;
             try
             {
                 using var response = await _http.PostAsync(ApiUrl, new FormUrlEncodedContent(parms!), ct);
                 string body = await response.Content.ReadAsStringAsync(ct);
-                if (!response.IsSuccessStatusCode)
-                {
-                    string apiMsg = "";
-                    try { using var doc = JsonDocument.Parse(body); apiMsg = " — " + ExtractApiErrorMessage(doc.RootElement); } catch { }
-                    _lastError = $"{ServiceName} {op}: HTTP {(int)response.StatusCode} {response.ReasonPhrase}{apiMsg}";
-                    return false;
-                }
-                // A 200 can still carry an Audioscrobbler error object.
-                if (!string.IsNullOrEmpty(body) && body.Contains("\"error\"", StringComparison.Ordinal))
-                {
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(body);
-                        if (doc.RootElement.TryGetProperty("error", out _))
-                        {
-                            _lastError = $"{ServiceName} {op}: {ExtractApiErrorMessage(doc.RootElement)}";
-                            return false;
-                        }
-                    }
-                    catch { /* not JSON — treat 200 as success */ }
-                }
-                _lastError = null;
-                return true;
+                result = ReadReply(response, body, op);
             }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex) { _lastError = $"{ServiceName} {op}: {ex.Message}"; return false; }
+            catch (OperationCanceledException)
+            {
+                result = new(ScrobbleOutcome.Retry, $"{ServiceName} {op}: " + (ct.IsCancellationRequested ? "cancelled" : "the service did not answer in time"));
+            }
+            catch (Exception ex) { result = new(ScrobbleOutcome.Retry, $"{ServiceName} {op}: {ex.Message}"); }
+            _lastError = result.Message;
+            return result;
         }
 
-        public async Task TrackStartedAsync(ScrobbleTrack track, CancellationToken ct)
+        private ScrobbleResult ReadReply(HttpResponseMessage response, string body, string op)
         {
-            if (AudioAuditorSettings.OfflineMode || !IsEnabled || !IsAuthenticated) return;
-            if (string.IsNullOrEmpty(track.Artist) || string.IsNullOrEmpty(track.Title)) return;
+            string status = $"{ServiceName} {op}: HTTP {(int)response.StatusCode} {response.ReasonPhrase}";
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                // A 200 can still carry an Audioscrobbler error object.
+                if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var error))
+                {
+                    string message = (response.IsSuccessStatusCode ? $"{ServiceName} {op}: " : status + " — ") + ExtractApiErrorMessage(root);
+                    return (int.TryParse(error.ToString(), out int code) ? code : 0) switch
+                    {
+                        // Wrong or expired session, key, secret or token.
+                        4 or 9 or 10 or 13 or 14 or 15 or 26 => new(ScrobbleOutcome.SignIn, message),
+                        // Backend failed, service offline, temporarily unavailable, too many requests.
+                        0 or 8 or 11 or 16 or 29 => new(ScrobbleOutcome.Retry, message),
+                        _ => new(ScrobbleOutcome.Rejected, message)
+                    };
+                }
+                if (response.IsSuccessStatusCode && IgnoredReason(root) is { } ignored)
+                    return new(ignored.Code == 5 ? ScrobbleOutcome.Retry : ScrobbleOutcome.Rejected, $"{ServiceName} {op}: {ignored.Reason}");
+            }
+            catch (JsonException) { }
+            if (!response.IsSuccessStatusCode) return ScrobbleResult.FromStatus(response.StatusCode, status);
+            return ScrobbleResult.IsWebPage(body)
+                ? new(ScrobbleOutcome.Retry, $"{ServiceName} {op}: this network answered instead of the service")
+                : ScrobbleResult.Sent;
+        }
+
+        /// <summary>A play can be received but ignored. Code 5 is the daily limit; the others will not change by waiting.</summary>
+        private static (int Code, string Reason)? IgnoredReason(JsonElement root)
+        {
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("scrobbles", out var scrobbles) || scrobbles.ValueKind != JsonValueKind.Object
+                || !scrobbles.TryGetProperty("scrobble", out var play) || play.ValueKind != JsonValueKind.Object
+                || !play.TryGetProperty("ignoredMessage", out var ignored) || ignored.ValueKind != JsonValueKind.Object
+                || !ignored.TryGetProperty("code", out var value) || !int.TryParse(value.ToString(), out int code) || code == 0) return null;
+            string text = ignored.TryGetProperty("#text", out var reason) ? reason.ToString() : "";
+            return (code, text.Length > 0 ? text : "the play was ignored");
+        }
+
+        public async Task<ScrobbleResult> TrackStartedAsync(ScrobbleTrack track, CancellationToken ct)
+        {
+            if (AudioAuditorSettings.OfflineMode || !IsEnabled || !IsAuthenticated) return ScrobbleResult.Skipped;
+            if (string.IsNullOrEmpty(track.Artist) || string.IsNullOrEmpty(track.Title)) return ScrobbleResult.Skipped;
 
             try
             {
@@ -205,18 +230,17 @@ namespace AudioQualityChecker.Services.Scrobbling
                 parms["api_sig"] = sig;
                 parms["format"] = "json";
 
-                await PostSignedAsync(parms, "now playing", ct);
+                return await PostSignedAsync(parms, "now playing", ct);
             }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { _lastError = $"{ServiceName} now playing: {ex.Message}"; }
+            catch (Exception ex) { return new(ScrobbleOutcome.Retry, _lastError = $"{ServiceName} now playing: {ex.Message}"); }
         }
 
         public Task TrackStoppedAsync(CancellationToken ct) => Task.CompletedTask;
 
-        public async Task ScrobbleAsync(ScrobbleTrack track, DateTimeOffset playedAt, CancellationToken ct)
+        public async Task<ScrobbleResult> ScrobbleAsync(ScrobbleTrack track, DateTimeOffset playedAt, CancellationToken ct)
         {
-            if (AudioAuditorSettings.OfflineMode || !IsEnabled || !IsAuthenticated) return;
-            if (string.IsNullOrEmpty(track.Artist) || string.IsNullOrEmpty(track.Title)) return;
+            if (AudioAuditorSettings.OfflineMode || !IsEnabled || !IsAuthenticated) return ScrobbleResult.Skipped;
+            if (string.IsNullOrEmpty(track.Artist) || string.IsNullOrEmpty(track.Title)) return ScrobbleResult.Skipped;
 
             try
             {
@@ -238,10 +262,9 @@ namespace AudioQualityChecker.Services.Scrobbling
                 parms["api_sig"] = sig;
                 parms["format"] = "json";
 
-                await PostSignedAsync(parms, "scrobble", ct);
+                return await PostSignedAsync(parms, "scrobble", ct);
             }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { _lastError = $"{ServiceName} scrobble: {ex.Message}"; }
+            catch (Exception ex) { return new(ScrobbleOutcome.Retry, _lastError = $"{ServiceName} scrobble: {ex.Message}"); }
         }
 
         private string GenerateSignature(SortedDictionary<string, string> parms)

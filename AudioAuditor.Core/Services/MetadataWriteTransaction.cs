@@ -7,6 +7,9 @@ public static class MetadataWriteTransaction
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     public static void Edit(string path, bool backup, Action<TagLib.File> apply, CancellationToken token = default)
+        => Edit(path, backup, apply, token, null);
+
+    internal static void Edit(string path, bool backup, Action<TagLib.File> apply, CancellationToken token, AudioFileStamp? expected)
         => RunAsync(path, backup, stage =>
         {
             using var file = TagLib.File.Create(stage);
@@ -14,7 +17,7 @@ public static class MetadataWriteTransaction
             token.ThrowIfCancellationRequested();
             file.Save();
             return Task.FromResult(true);
-        }, token).GetAwaiter().GetResult();
+        }, token, expected).GetAwaiter().GetResult();
 
     internal static async Task<T> RunAsync<T>(string path, bool backup, Func<string, Task<T>> edit,
         CancellationToken token = default, AudioFileStamp? expected = null, Action? validateSources = null,
@@ -33,6 +36,8 @@ public static class MetadataWriteTransaction
                 throw new IOException("The recording changed. Reload its metadata and try again.");
         }
         CheckSource();
+        if (File.GetAttributes(target).HasFlag(FileAttributes.ReadOnly))
+            throw new UnauthorizedAccessException("The file is read-only. Turn that off in its properties and try again.");
         string stage = Path.Combine(Path.GetDirectoryName(target)!, $".audioauditor-edit-{Guid.NewGuid():N}{Path.GetExtension(target)}");
         try
         {
@@ -52,6 +57,21 @@ public static class MetadataWriteTransaction
             if (replace == null) File.Replace(stage, target, null);
             else replace(stage, target);
             return result;
+        }
+        catch (Exception ex) when (ex is TagLib.UnsupportedFormatException || ex.Message.Contains(Path.GetFileName(stage), StringComparison.OrdinalIgnoreCase))
+        {
+            // The working copy is gone by the time this is read, so its name would only mislead.
+            string message = ex is TagLib.UnsupportedFormatException
+                ? $"Tags in {Path.GetExtension(target).ToLowerInvariant()} files can't be edited."
+                : ex.Message.Replace(stage, path, StringComparison.OrdinalIgnoreCase)
+                    .Replace(Path.GetFileName(stage), Path.GetFileName(path), StringComparison.OrdinalIgnoreCase);
+            throw ex switch
+            {
+                TagLib.UnsupportedFormatException => new TagLib.UnsupportedFormatException(message, ex),
+                TagLib.CorruptFileException => new TagLib.CorruptFileException(message, ex),
+                UnauthorizedAccessException => new UnauthorizedAccessException(message, ex),
+                _ => new IOException(message, ex)
+            };
         }
         finally
         {

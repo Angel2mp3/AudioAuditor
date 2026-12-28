@@ -66,7 +66,10 @@ public enum SmartRenameWarning
     TargetExists,
     CueVirtualTrack,
     AlreadyClean,
-    ConflictingAlbum
+    ConflictingAlbum,
+    CueSource,
+    InvalidPattern,
+    ExistingVerdict
 }
 
 public sealed class SmartRenameOptions
@@ -159,6 +162,7 @@ public static class SmartRenameService
         options ??= SmartRenameOptions.CreateDefault();
         targetExists ??= File.Exists;
         tagCache ??= new TagCache();
+        var references = new CueReferenceIndex();
         var contexts = BuildAlbumContexts(files);
         var usedTargets = new HashSet<string>(PathComparer);
         var result = new List<SmartRenamePreviewItem>(files.Count);
@@ -166,6 +170,13 @@ public static class SmartRenameService
         foreach (var file in files)
         {
             var preview = BuildItem(file, files, contexts, options, tagCache);
+            if (!file.IsCueVirtualTrack && File.Exists(file.FilePath) && references.Find(file.FilePath) != null)
+            {
+                preview.Confidence = SmartRenameConfidence.Skip;
+                preview.IsSelected = false;
+                preview.Warnings.Add(SmartRenameWarning.CueSource);
+                preview.Reasons.Add("A CUE sheet may reference this recording");
+            }
             ResolveTarget(preview, options, usedTargets, targetExists);
             result.Add(preview);
         }
@@ -201,6 +212,11 @@ public static class SmartRenameService
             preview.Reasons.Add("CUE virtual tracks are not real files");
             return preview;
         }
+
+        if (options.TrackPadWidth is < 1 or > 8
+            || (options.Style == SmartRenameStyle.Custom && !ValidPattern(options.CustomPattern, folder: false))
+            || (options.FolderMode == SmartRenameFolderMode.Custom && !ValidPattern(options.CustomFolderPattern, folder: true)))
+            return InvalidName(preview);
 
         var values = tagCache.Get(file).Clone();
         var parsed = ParseFilenameFallback(currentName, options);
@@ -254,6 +270,18 @@ public static class SmartRenameService
             ext = "." + file.Extension.TrimStart('.');
 
         string relativeTarget = BuildRelativeTarget(values, baseName + ext, options);
+        if (relativeTarget.Split(Path.DirectorySeparatorChar).Any(InvalidSegment))
+            return InvalidName(preview);
+
+        var folders = Path.GetDirectoryName(relativeTarget);
+        if (!string.IsNullOrEmpty(folders))
+        {
+            string directory = Path.GetDirectoryName(Path.GetFullPath(file.FilePath))!;
+            // Compare the complete sequence of path components, never a partial suffix.
+            if (directory.EndsWith(Path.DirectorySeparatorChar + folders,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                relativeTarget = Path.GetFileName(relativeTarget);
+        }
         preview.NewName = relativeTarget;
         preview.TargetPath = BuildTargetPath(file, relativeTarget);
 
@@ -278,8 +306,8 @@ public static class SmartRenameService
         // Compare file name to file name. relativeTarget carries directory segments once a folder
         // mode is on, so comparing it whole never matched and every already-clean file was proposed
         // for a rename. A folder move is still a real change, so it has to keep its own check.
-        bool sameName = PathComparer.Equals(currentName, Path.GetFileName(relativeTarget));
-        bool samePlace = PathComparer.Equals(preview.TargetPath, file.FilePath);
+        bool sameName = string.Equals(currentName, Path.GetFileName(relativeTarget), StringComparison.Ordinal);
+        bool samePlace = PathComparer.Equals(Path.GetFullPath(preview.TargetPath), Path.GetFullPath(file.FilePath));
         if (!options.RenameCleanFiles && sameName && samePlace)
         {
             preview.Confidence = SmartRenameConfidence.Skip;
@@ -300,9 +328,9 @@ public static class SmartRenameService
         if (preview.Confidence == SmartRenameConfidence.Skip)
             return;
 
-        string targetKey = preview.TargetPath;
+        string targetKey = Path.GetFullPath(preview.TargetPath);
         bool duplicate = usedTargets.Contains(targetKey);
-        bool exists = targetExists(targetKey) && !PathComparer.Equals(targetKey, preview.FilePath);
+        bool exists = targetExists(preview.TargetPath) && !PathComparer.Equals(targetKey, Path.GetFullPath(preview.FilePath));
 
         if (!duplicate && !exists)
         {
@@ -325,13 +353,25 @@ public static class SmartRenameService
                 candidateTarget = Path.Combine(directory, $"{name} ({suffix}){ext}");
                 suffix++;
             }
-            while (usedTargets.Contains(candidateTarget) || targetExists(candidateTarget));
+            while (usedTargets.Contains(Path.GetFullPath(candidateTarget))
+                || (targetExists(candidateTarget) && !PathComparer.Equals(Path.GetFullPath(candidateTarget), Path.GetFullPath(preview.FilePath))));
+
+            if (string.Equals(Path.GetFullPath(candidateTarget), Path.GetFullPath(preview.FilePath), StringComparison.Ordinal))
+            {
+                preview.NewName = preview.CurrentName;
+                preview.TargetPath = preview.FilePath;
+                preview.Confidence = SmartRenameConfidence.Skip;
+                preview.IsSelected = false;
+                preview.Warnings.Add(SmartRenameWarning.AlreadyClean);
+                preview.Reasons.Add("Already clean");
+                return;
+            }
 
             preview.NewName = candidateName;
             preview.TargetPath = candidateTarget;
             preview.Warnings.Add(SmartRenameWarning.DuplicateTarget);
             preview.Reasons.Add("Duplicate target resolved with suffix");
-            usedTargets.Add(candidateTarget);
+            usedTargets.Add(Path.GetFullPath(candidateTarget));
             return;
         }
 
@@ -339,6 +379,38 @@ public static class SmartRenameService
         preview.IsSelected = false;
         preview.Warnings.Add(duplicate ? SmartRenameWarning.DuplicateTarget : SmartRenameWarning.TargetExists);
         preview.Reasons.Add(duplicate ? "Duplicate target skipped" : "Target already exists");
+    }
+
+    private static SmartRenamePreviewItem InvalidName(SmartRenamePreviewItem item)
+    {
+        item.NewName = item.CurrentName;
+        item.TargetPath = item.FilePath;
+        item.Confidence = SmartRenameConfidence.Skip;
+        item.IsSelected = false;
+        item.Warnings.Add(SmartRenameWarning.InvalidPattern);
+        item.Reasons.Add("Check the template tokens, track padding and folder or file names");
+        return item;
+    }
+
+    private static bool InvalidSegment(string value) =>
+        value.Length is 0 or > 255 || value.EndsWith('.') || value.EndsWith(' ')
+        || Regex.IsMatch(value, @"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool ValidPattern(string pattern, bool folder)
+    {
+        if (string.IsNullOrWhiteSpace(pattern)) return false;
+        string literal = TokenRegex.Replace(pattern, match =>
+        {
+            string token = match.Groups["name"].Value.ToLowerInvariant();
+            string modifier = match.Groups["mod"].Value.ToLowerInvariant();
+            if (token is "artist" or "album" or "albumartist" or "title" or "year" or "disc" or "genre")
+                return modifier is "" or "title" or "upper" or "lower" ? "x" : "{}";
+            return modifier == "" && Regex.IsMatch(token, @"^track[1-8]?$") ? "x" : "{}";
+        });
+        if (literal.Any(c => char.IsControl(c) || "{}:*?\"<>|".Contains(c))) return false;
+        var parts = literal.Split('/', '\\');
+        return (folder || parts.Length == 1) && !parts.Any(InvalidSegment);
     }
 
     private static string BuildBaseName(RenameValues values, AlbumContext context, SmartRenameOptions options)
@@ -420,7 +492,7 @@ public static class SmartRenameService
         {
             SmartRenameFolderMode.ArtistAlbum => Path.Combine(SanitizePathSegment(values.Artist, "Unknown Artist"), SanitizePathSegment(values.Album, "Unknown Album"), fileName),
             SmartRenameFolderMode.Album => Path.Combine(SanitizePathSegment(values.Album, "Unknown Album"), fileName),
-            SmartRenameFolderMode.Custom => Path.Combine(SanitizeRelativeFolder(ApplyPattern(options.CustomFolderPattern, values, options)), fileName),
+            SmartRenameFolderMode.Custom => Path.Combine(SanitizeRelativeFolder(ApplyPattern(options.CustomFolderPattern, values, options, folder: true)), fileName),
             _ => fileName
         };
     }
@@ -481,7 +553,7 @@ public static class SmartRenameService
     /// {year} {track} {track2}/{track3}/... (zero-pad width) {disc} {genre}, plus a case modifier
     /// suffix: {title:upper}, {title:lower}, {title:title}.
     /// </summary>
-    private static string ApplyPattern(string pattern, RenameValues values, SmartRenameOptions options)
+    private static string ApplyPattern(string pattern, RenameValues values, SmartRenameOptions options, bool folder = false)
     {
         int defaultPad = Math.Max(1, options.TrackPadWidth);
 
@@ -514,6 +586,8 @@ public static class SmartRenameService
                 _ => match.Value // unknown token: leave as-is
             };
 
+            // Only the pattern's own slashes separate folders, not the one in a name.
+            if (folder) value = value.Replace('/', '_').Replace('\\', '_');
             return ApplyCaseModifier(value, mod);
         });
     }
@@ -598,14 +672,15 @@ public static class SmartRenameService
                 try
                 {
                     using var tagFile = TagLib.File.Create(file.FilePath);
-                    values.Title = First(values.Title, tagFile.Tag.Title);
-                    values.Artist = First(values.Artist, string.Join("; ", tagFile.Tag.Performers));
-                    values.Album = First(values.Album, tagFile.Tag.Album);
-                    values.AlbumArtist = string.Join("; ", tagFile.Tag.AlbumArtists);
-                    values.Genre = tagFile.Tag.FirstGenre ?? "";
-                    values.TrackNumber = values.TrackNumber > 0 ? values.TrackNumber : (int)tagFile.Tag.Track;
-                    values.DiscNumber = (int)tagFile.Tag.Disc;
-                    values.Year = (int)tagFile.Tag.Year;
+                    var tag = TagFields.Of(tagFile);
+                    values.Title = First(values.Title, tag.Title);
+                    values.Artist = First(values.Artist, TagFields.Artist(tag));
+                    values.Album = First(values.Album, tag.Album);
+                    values.AlbumArtist = TagFields.AlbumArtist(tag);
+                    values.Genre = TagFields.Genre(tag);
+                    values.TrackNumber = values.TrackNumber > 0 ? values.TrackNumber : (int)tag.Track;
+                    values.DiscNumber = (int)tag.Disc;
+                    values.Year = (int)tag.Year;
                 }
                 catch
                 {

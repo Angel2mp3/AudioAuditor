@@ -306,7 +306,7 @@ public sealed class AudioConversionService
             var probed = await ProbeTagsAsync(converted, ct).ConfigureAwait(false);
             using var before = TagLib.File.Create(source, TagLib.ReadStyle.None);
             using var after = TagLib.File.Create(converted, TagLib.ReadStyle.None);
-            TagLib.Tag a = before.Tag, b = after.Tag;
+            TagLib.Tag a = TagFields.Of(before), b = TagFields.Of(after);
             var lost = new List<string>();
 
             static string Flat(string? value) => string.Join(' ', (value ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
@@ -539,6 +539,7 @@ public sealed class AudioConversionService
 
             if (process.ExitCode == 0 && File.Exists(partial))
             {
+                if (options.TargetFormat == AudioConversionFormat.Wav && options.KeepMetadata) AddWavTags(source, partial);
                 string? lost = compareTags ? await DescribeLostTagsAsync(source, partial, ct).ConfigureAwait(false) : null;
                 EnsureSourceUnchanged();
                 File.Move(partial, target, overwrite: options.Overwrite);
@@ -546,8 +547,8 @@ public sealed class AudioConversionService
             }
             else
             {
-                lock (sync) { result.Failed++; result.Errors.Add($"{file.FileName}: {LastLine(stderr)}"); }
-                return new(source, target, "failed", LastLine(stderr));
+                lock (sync) { result.Failed++; result.Errors.Add($"{file.FileName}: {FailureReason(stderr)}"); }
+                return new(source, target, "failed", FailureReason(stderr));
             }
         }
         catch (OperationCanceledException)
@@ -697,11 +698,20 @@ public sealed class AudioConversionService
 
         // HDCD is only ever encoded in 16-bit audio; anything wider passes through untouched.
         bool hdcd = options.DecodeHdcd && sourceBitsPerSample == 16;
+        var filters = new List<string>();
         if (hdcd)
         {
-            args.AddRange(new[] { "-af", "hdcd" });
+            filters.Add("hdcd");
+            // The filter turns off ffmpeg's own sample conversion, which every encoder but PCM and FLAC needs.
+            if (options.TargetFormat is not (AudioConversionFormat.Wav or AudioConversionFormat.Aiff or AudioConversionFormat.Flac))
+                filters.Add("aresample");
             sourceBitsPerSample = 24;
         }
+        // The WMA encoder refuses anything above 48 kHz or stereo, and unlike the others it does not
+        // tell ffmpeg what it accepts, so nothing is converted for it. This picks the nearest rate.
+        if (options.TargetFormat == AudioConversionFormat.Wma)
+            filters.Add("aformat=sample_fmts=fltp:sample_rates=48000|44100|32000|22050|16000|11025|8000:channel_layouts=stereo|mono");
+        if (filters.Count > 0) args.AddRange(new[] { "-af", string.Join(",", filters) });
 
         switch (options.TargetFormat)
         {
@@ -769,12 +779,36 @@ public sealed class AudioConversionService
         }
     }
 
-    private static string LastLine(string stderr)
+    /// <summary>
+    /// RIFF's own fields have no place for an album artist, disc number or composer, and one artist
+    /// field that is read as the album artist. An ID3 tag beside them holds everything.
+    /// </summary>
+    private static void AddWavTags(string source, string wav)
     {
-        if (string.IsNullOrWhiteSpace(stderr)) return "conversion failed";
-        var line = stderr.Replace("\r", "")
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .LastOrDefault();
-        return string.IsNullOrWhiteSpace(line) ? "conversion failed" : line;
+        try
+        {
+            using var original = TagLib.File.Create(source, TagLib.ReadStyle.None);
+            using var file = TagLib.File.Create(wav, TagLib.ReadStyle.None);
+            TagFields.Of(original).CopyTo(file.GetTag(TagLib.TagTypes.Id3v2, create: true), overwrite: true);
+            file.Save();
+        }
+        catch (Exception ex) when (ex is TagLib.UnsupportedFormatException or TagLib.CorruptFileException) { } // ffmpeg's own tags stay
+    }
+
+    // What ffmpeg prints after the reason: progress, clean-up and follow-up errors.
+    private static readonly string[] FollowUpLines =
+    {
+        "Conversion failed!", "size=", "Nothing was written into output file", "Terminating thread", "Task finished with error",
+        "Error sending frames", "Could not open encoder", "Error while opening encoder", "Error processing packet", "Error opening output",
+        "Error opening input files", "muxing overhead", "Exiting normally", "Press [q]"
+    };
+
+    /// <summary>The last line that says why ffmpeg failed, without the "[name @ address]" in front.</summary>
+    internal static string FailureReason(string stderr)
+    {
+        var lines = (stderr ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string line = lines.LastOrDefault(l => !FollowUpLines.Any(l.Contains)) ?? lines.LastOrDefault() ?? "";
+        while (line.StartsWith('[') && line.IndexOf("] ", StringComparison.Ordinal) is > 0 and var end) line = line[(end + 2)..];
+        return line.Length == 0 ? "conversion failed" : line;
     }
 }

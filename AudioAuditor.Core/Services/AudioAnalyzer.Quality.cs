@@ -33,6 +33,9 @@ namespace AudioQualityChecker.Services
         /// "a real transition was measured here" without re-checking which branch produced it.
         /// </param>
         internal static int FindCutoffFrequency(double[] spectrum, int sampleRate, out double wallDropDb)
+            => MeasureCutoff(spectrum, sampleRate, out wallDropDb, out _);
+
+        internal static int MeasureCutoff(double[] spectrum, int sampleRate, out double wallDropDb, out double[]? dB)
         {
             wallDropDb = 0.0;
 
@@ -40,14 +43,8 @@ namespace AudioQualityChecker.Services
             double binHz = (double)sampleRate / (2 * specLen);
 
             // Step 1: Convert to dB (relative to peak)
-            double peak = 0;
-            for (int i = 5; i < specLen; i++)
-                if (spectrum[i] > peak) peak = spectrum[i];
-            if (peak < 1e-12) return 0;
-
-            double[] dB = new double[specLen];
-            for (int i = 0; i < specLen; i++)
-                dB[i] = spectrum[i] > 1e-12 ? 20.0 * Math.Log10(spectrum[i] / peak) : -120.0;
+            dB = RelativeSpectrumDb(spectrum);
+            if (dB == null) return 0;
 
             // Step 2: Heavy smoothing — 1 kHz wide moving average
             //         This removes fine detail but preserves the macro shape
@@ -292,30 +289,24 @@ namespace AudioQualityChecker.Services
             return sampleRate / 2;
         }
 
-        /// <summary>
-        /// Finds the steepest sustained drop in the spectrum above 10 kHz. Returns the edge
-        /// frequency in Hz, or 0 when nothing reaches <see cref="LossyWallDropDb"/> — below that
-        /// the caller keeps its existing answer, so only files with a genuinely deep wall are
-        /// affected by this scan at all.
-        /// </summary>
-        /// <summary>
-        /// Edge position from <see cref="FindSpectralWall"/> on the raw spectrum. The level scan in
-        /// <see cref="FindCutoffFrequency"/> reports the top of its search window, which on a
-        /// 96 kHz upsample of CD audio reads near 24.4 kHz — too far off to tell a 44.1 kHz source
-        /// from a 48 kHz one. Evidence only; the quality verdict keeps using the level scan.
-        /// </summary>
-        internal static int LocateSpectralWall(double[] spectrum, int sampleRate, out double dropDb)
+        private static double[]? RelativeSpectrumDb(double[] spectrum)
         {
-            dropDb = 0;
             int specLen = spectrum.Length;
             double peak = 0;
             for (int i = 5; i < specLen; i++)
                 if (spectrum[i] > peak) peak = spectrum[i];
-            if (peak < 1e-12) return 0;
+            if (peak < 1e-12) return null;
             double[] dB = new double[specLen];
             for (int i = 0; i < specLen; i++)
                 dB[i] = spectrum[i] > 1e-12 ? 20.0 * Math.Log10(spectrum[i] / peak) : -120.0;
-            return FindSpectralWall(dB, (double)sampleRate / (2 * specLen), specLen, out dropDb);
+            return dB;
+        }
+
+        internal static int LocateSpectralWall(double[] spectrum, int sampleRate, out double dropDb)
+        {
+            dropDb = 0;
+            var dB = RelativeSpectrumDb(spectrum);
+            return dB == null ? 0 : FindSpectralWall(dB, (double)sampleRate / (2 * dB.Length), dB.Length, out dropDb);
         }
 
         internal static int FindSpectralWall(double[] dB, double binHz, int specLen, out double dropDb)
@@ -376,6 +367,12 @@ namespace AudioQualityChecker.Services
         /// wall-depth tests. Raising it makes the scanner more forgiving, never less.
         /// </summary>
         private const double LossyWallDropDb = 25.0;
+
+        // The 20 kHz bandwidth allowance can hide a transition when 16-bit conversion
+        // raises the floor. Restrict review to the measured rates and leave CD edges alone.
+        internal static bool CanReviewQuietEdge(int bits, int rate, int cutoff, double dropDb) =>
+            bits == 16 && rate is 88200 or 96000 && cutoff >= 20000 && cutoff < 22050 - WallMarginHz
+            && dropDb is >= 15 and < LossyWallDropDb;
 
         /// <summary>How close to a sample rate's Nyquist a wall may sit before it counts as "at" it.</summary>
         private const int WallMarginHz = 700;
@@ -480,6 +477,7 @@ namespace AudioQualityChecker.Services
         /// <summary>Maps a file to the encoder family whose lowpass behaviour it actually follows.</summary>
         internal static string CodecFamily(AudioFileInfo info)
         {
+            if (AudioContentType.Codec(info.ActualFormat) is { Length: > 0 } actual) return actual;
             if (info.IsAlac) return "alac";
 
             // Read out of the container itself (Matroska/WebM), which is the only place the encoder
@@ -623,6 +621,23 @@ namespace AudioQualityChecker.Services
         //  Quality Determination
         // ═══════════════════════════════════════════════════════
 
+        /// <summary>The verdict for one track of a CUE image, from measurements of that track alone.</summary>
+        internal static void JudgeCueTrack(AudioFileInfo track, IAnalysisSettings settings, bool optimized)
+        {
+            if (optimized)
+            {
+                track.Status = AudioStatus.Optimized;
+                ExplainQuality(track, settings, "optimizer.pattern", "The supported optimizer check found a processing pattern in this recording.");
+            }
+            else
+            {
+                DetermineQuality(track, settings);
+                if (settings.EnableBitDepthAnalysis) ClassifyHiRes(track);
+            }
+            JudgeActualFormat(track, settings);
+            DescribeActualFormat(track);
+        }
+
         private static void DetermineQuality(AudioFileInfo info, IAnalysisSettings settings)
         {
             int reported = info.ReportedBitrate;
@@ -666,10 +681,14 @@ namespace AudioQualityChecker.Services
                 }
                 if (IsFullBandLossless(cutoff, info.CutoffDropDb, measuredRate))
                 {
-                    // The spectrum has nothing to complain about. The MDCT alignment check is the
-                    // only thing that can see a lossy source this far, so it gets to downgrade to
-                    // Unknown — and no further. It never returns Fake on its own: a single statistic
-                    // with known blind spots may say "look again", not "this file is a fake".
+                    // Neither alignment nor a noise-masked edge establishes a lossy origin.
+                    if (info.MdctPeakRatio < MdctSuspiciousRatio && info.QuietEdge != null)
+                    {
+                        info.Status = AudioStatus.Unknown;
+                        ExplainQuality(info, settings, "lossless.quiet-edge",
+                            "A sharp drop near 20 kHz persists across this quiet 16-bit recording. Noise above the cutoff makes its origin uncertain.");
+                        return;
+                    }
                     info.Status = info.MdctPeakRatio >= MdctSuspiciousRatio
                         ? AudioStatus.Unknown
                         : AudioStatus.Valid;

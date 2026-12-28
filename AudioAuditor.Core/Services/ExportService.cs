@@ -298,12 +298,40 @@ namespace AudioQualityChecker.Services
         /// Binding paths already present as columns. A field promoted into the grid is not repeated
         /// in the detail block.
         /// </param>
-        private static List<(string Label, string Value)> GetDetailFields(AudioFileInfo f, HashSet<string> shown)
+        private static List<(string Label, string Value)> GetDetailFields(AudioFileInfo f, HashSet<string> shown, bool table = false)
         {
             var d = new List<(string, string)>();
             if (f.AudioDefects is { } defects)
+            {
+                StringBuilder? events = table ? new() : null;
+                int part = 0;
+                void FlushEvents()
+                {
+                    if (events is not { Length: > 0 }) return;
+                    d.Add((++part == 1 ? "Audio defect events" : $"Audio defect events ({part})", events.ToString()));
+                    events.Clear();
+                }
                 foreach (var finding in defects.Findings)
-                    d.Add((finding.Label + " at " + finding.TimeDisplay, "Channels " + finding.ChannelDisplay + "; " + finding.DurationDisplay + "; " + finding.Evidence));
+                {
+                    string label = finding.Label + " at " + finding.TimeDisplay;
+                    string value = "Channels " + finding.ChannelDisplay + "; " + finding.DurationDisplay + "; " + finding.Evidence;
+                    if (events == null) { d.Add((label, value)); continue; }
+                    string entry = label + " — " + value;
+                    // Keep the table narrow and split long evidence before Excel truncates it.
+                    const int limit = 32000;
+                    if (events.Length + 1L + entry.Length > limit) FlushEvents();
+                    if (events.Length != 0) events.Append('\n');
+                    for (int offset = 0; offset < entry.Length;)
+                    {
+                        int count = Math.Min(limit, entry.Length - offset);
+                        if (offset + count < entry.Length && char.IsHighSurrogate(entry[offset + count - 1])) count--;
+                        events.Append(entry, offset, count);
+                        offset += count;
+                        if (offset < entry.Length) FlushEvents();
+                    }
+                }
+                FlushEvents();
+            }
 
             void Add(string bindingPath, string label, string? value, bool include = true)
             {
@@ -428,6 +456,8 @@ namespace AudioQualityChecker.Services
             Add("ContainerCodec", "Container Codec",
                 f.ContainerCodec.Length > 0 ? f.ContainerCodec.ToUpperInvariant() : null);
 
+            Add("ActualFormat", "Actual Format", f.ActualFormat, f.ActualFormat.Length > 0);
+
             // ── Cue sheet virtual track ──
             Add("IsCueVirtualTrack", "Cue Virtual Track", f.IsCueVirtualTrack ? "Yes" : null);
             Add("CueSheetPath", "Cue Sheet", f.CueSheetPath, f.IsCueVirtualTrack);
@@ -459,7 +489,7 @@ namespace AudioQualityChecker.Services
             var labels = new List<string>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var f in files)
-                foreach (var (label, _) in GetDetailFields(f, shown))
+                foreach (var (label, _) in GetDetailFields(f, shown, table: true))
                     if (seen.Add(label)) labels.Add(label);
             return labels;
         }
@@ -502,7 +532,7 @@ namespace AudioQualityChecker.Services
             foreach (var f in files)
             {
                 CheckCancellation();
-                var details = GetDetailFields(f, shown)
+                var details = GetDetailFields(f, shown, table: true)
                     .ToDictionary(p => p.Label, p => p.Value, StringComparer.Ordinal);
 
                 var cells = GetRow(f, columns)
@@ -802,7 +832,7 @@ namespace AudioQualityChecker.Services
             foreach (var f in files)
             {
                 CheckCancellation();
-                var details = GetDetailFields(f, shown)
+                var details = GetDetailFields(f, shown, table: true)
                     .ToDictionary(p => p.Label, p => p.Value, StringComparer.Ordinal);
 
                 budget.Set(sheet.Cell(row, 1), ExcelText(f.FileName));
@@ -1213,9 +1243,26 @@ namespace AudioQualityChecker.Services
             xml.WriteEndElement();
         }
 
+        private static string WordText(string text)
+        {
+            // Only the visible Word paragraphs need XML filtering. The embedded
+            // report retains the exact original strings for a lossless reimport.
+            StringBuilder? clean = null;
+            int start = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (System.Xml.XmlConvert.IsXmlChar(text[i])) continue;
+                if (char.IsSurrogatePair(text, i)) { i++; continue; }
+                clean ??= new StringBuilder(text.Length);
+                clean.Append(text, start, i - start);
+                start = i + 1;
+            }
+            return clean == null ? text : clean.Append(text, start, text.Length - start).ToString();
+        }
+
         private static void AddWordParagraph(TextWriter writer, string text, bool bold, int fontSize)
         {
-            string escaped = text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+            string escaped = WordText(text).Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
             writer.Write("<w:p><w:r><w:rPr>");
             if (bold) writer.Write("<w:b/>");
             writer.Write($"<w:sz w:val=\"{fontSize}\"/>");

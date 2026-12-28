@@ -44,7 +44,8 @@ partial class Program
         bool explicitOpenAi = false, explicitResemble = false;
         for (int i = 0; i < args.Length; i++)
         {
-            if (TryParseOutputFlag(args, ref i, ref cf, out var error) || TryParseCommonFlag(args, ref i, ref cf, out error))
+            if (TryListingOption(args, ref i, ref cf.Listing, out var error) ||
+                TryParseOutputFlag(args, ref i, ref cf, out error) || TryParseCommonFlag(args, ref i, ref cf, out error))
             {
                 if (error != null) return Error(error);
                 continue;
@@ -76,6 +77,7 @@ partial class Program
             }
         }
         if (json && jsonl) return Error("Use either --json or --jsonl.");
+        if (cf.Listing.Validate(verbose, json || jsonl) is { } displayError) return Error(displayError);
         using var machineOutput = json || jsonl ? CheckedStdout.Open() : null;
         if (resumed != null)
         {
@@ -222,7 +224,7 @@ partial class Program
             else if (json) WriteJsonArray(cf.Sort is { } sort ? SortRows(retained, sort).ToList() : retained, machineOutput!);
             else
             {
-                PrintAnalysisResults(retained, verbose, cf.Paths);
+                PrintScanListing(retained, verbose, cf);
                 Console.WriteLine($"Processed {processed}/{files.Count}; reused {reusedCount}; failed {failed}.");
             }
             SaveCliCache();

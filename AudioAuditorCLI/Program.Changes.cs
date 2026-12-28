@@ -64,7 +64,7 @@ partial class Program
         }
         else
         {
-            if (shown.Count > 0) PrintAnalysisResults(shown, verbose, cf.Paths);
+            if (shown.Count > 0) PrintScanListing(shown, verbose, cf);
             else _lastListing = new();
             // Search and results still cover the whole library, not only what changed.
             var all = results.SelectMany(ExpandCliCueRows).ToList();

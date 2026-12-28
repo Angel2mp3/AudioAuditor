@@ -116,6 +116,7 @@ namespace AudioQualityChecker.Services
             var trueHdSelection = TrueHdAudio.IsRaw(filePath) || TrueHdAudio.IsContainer(filePath)
                 ? TrueHdAudio.GetSelection(filePath) : null;
             using var trueHdScope = TrueHdAudio.BeginFileScope(filePath, trueHdSelection);
+            using var decodedCopy = DecodedCopyScope.Begin(filePath);
             var analysisSettings = AnalysisSettingsSnapshot.From(settings);
 
             var info = new AudioFileInfo
@@ -125,6 +126,8 @@ namespace AudioQualityChecker.Services
                     Status = AudioDefectStatus.Unavailable, Sensitivity = analysisSettings.AudioDefectSensitivity,
                     Details = "A complete decoded waveform was not available for defect scanning."
                 } : null,
+                // Each check clears its own mark when it finishes.
+                ClippingNotChecked = true, SilenceNotChecked = true, FakeStereoNotChecked = true, MqaNotChecked = true,
                 TrueHdSelection = trueHdSelection,
                 FilePath = filePath,
                 FileName = Path.GetFileName(filePath),
@@ -139,106 +142,15 @@ namespace AudioQualityChecker.Services
             AudioLease? initialAudio = null;
             try
             {
-                var fi = new FileInfo(filePath);
-                info.FileSizeBytes = fi.Length;
-                info.FileSize = FormatFileSize(fi.Length);
-                info.DateModified = fi.LastWriteTime;
-                info.DateCreated = fi.CreationTime;
-
-                // ── Metadata via TagLib (kept open for reuse by MQA + AI watermark detectors) ──
-                try
-                {
-                    WaitIfPaused(ct);
-                    sharedTagFile = TagLib.File.Create(filePath);
-                    info.Artist = sharedTagFile.Tag.FirstPerformer ?? sharedTagFile.Tag.FirstAlbumArtist ?? "";
-                    info.Title = sharedTagFile.Tag.Title ?? "";
-                    info.Album = sharedTagFile.Tag.Album ?? "";
-                    info.TrackNumber = (int)Math.Min(sharedTagFile.Tag.Track, int.MaxValue);
-                    info.DiscNumber = (int)Math.Min(sharedTagFile.Tag.Disc, int.MaxValue);
-                    info.ReportedBitrate = sharedTagFile.Properties.AudioBitrate;
-                    info.SampleRate = sharedTagFile.Properties.AudioSampleRate;
-                    info.BitsPerSample = sharedTagFile.Properties.BitsPerSample;
-                    info.Channels = sharedTagFile.Properties.AudioChannels;
-                    info.Duration = FormatDuration(sharedTagFile.Properties.Duration);
-                    info.DurationSeconds = sharedTagFile.Properties.Duration.TotalSeconds;
-
-                    // Frequency (sample rate is the audio frequency)
-                    info.Frequency = sharedTagFile.Properties.AudioSampleRate;
-
-                    // Extract BPM from tag first
-                    if (sharedTagFile.Tag.BeatsPerMinute > 0)
-                        info.Bpm = (int)sharedTagFile.Tag.BeatsPerMinute;
-                    info.ReportedBpm = info.Bpm > 0 ? info.Bpm : null;
-
-                    // Extract Replay Gain from tags
-                    ExtractReplayGain(sharedTagFile, info);
-
-                    long? matroskaAudioBytes = null;
-                    // Detect ALAC codec inside M4A/MP4 containers
-                    if (info.Extension is ".m4a" or ".mp4")
-                    {
-                        try
-                        {
-                            if (DetectAlacCodec(filePath))
-                            {
-                                info.IsAlac = true;
-                                // TagLib reports 0 for ALAC-in-MP4 bit depth/bitrate. Read the
-                                // real values from the ALAC magic-cookie atom when that happens.
-                                if (info.BitsPerSample <= 0 || info.ReportedBitrate <= 0)
-                                    PopulateAlacMetadata(filePath, info);
-                            }
-                        }
-                        catch { /* ALAC detection is best-effort */ }
-                    }
-                    else if (info.Extension == ".alac")
-                    {
-                        info.IsAlac = true;
-                        if (info.BitsPerSample <= 0 || info.ReportedBitrate <= 0)
-                        {
-                            try { PopulateAlacMetadata(filePath, info); } catch { }
-                        }
-                    }
-                    // Matroska names a container, not an encoder. Its bitrate must come from the
-                    // selected audio packets, never from attachments, other tracks or container overhead.
-                    else if (info.Extension is ".mka" or ".webm")
-                    {
-                        try { matroskaAudioBytes = MatroskaCodec.Apply(filePath, info); } catch { /* codec read is best-effort */ }
-                        try { ApplyMatroskaTagLevels(sharedTagFile, info); } catch { /* tag read is best-effort */ }
-                    }
-
-                    if (info.ReportedBitrate <= 0 && info.DurationSeconds > 0)
-                    {
-                        if (matroskaAudioBytes > 0)
-                            info.ReportedBitrate = (int)(matroskaAudioBytes.Value * 8.0 / info.DurationSeconds / 1000.0);
-                        else if (info.Extension is not (".mka" or ".webm") && info.FileSizeBytes > 0)
-                            info.ReportedBitrate = (int)(info.FileSizeBytes * 8.0 / info.DurationSeconds / 1000.0);
-                    }
-
-                    // Album cover detection (reuse the already-open TagLib instance)
-                    info.HasAlbumCover = sharedTagFile.Tag.Pictures?.Length > 0;
-                }
-                catch (OperationCanceledException) { throw; }
-                catch
-                {
-                    // Metadata read failure is not fatal — audio may still decode fine via NAudio
-                    try { sharedTagFile?.Dispose(); } catch { /* keep the best-effort metadata path */ }
-                    sharedTagFile = null;
-                }
-
-                // Name the codec profile inside MP4-family files (xHE-AAC, HE-AAC, MPEG-H, IAMF):
-                // "AAC decodes" is not evidence that every AAC profile does. Read outside the TagLib
-                // block so a file TagLib rejects is still identified.
-                if (AudioCodecProfile.Mp4Extensions.Contains(info.Extension))
-                    info.CodecProfile = AudioCodecProfile.Read(filePath, ct);
-                // TagLib has no OptimFROG reader; its header names the format directly.
-                if (OptimFrog.IsOptimFrogExtension(info.Extension))
-                    OptimFrog.PopulateInfo(filePath, info);
-
+                ReadHeader(filePath, info, ct, ref sharedTagFile);
                 TrueHdAudio.PopulateInfo(filePath, info, ct);
                 bool sequential;
                 bool sequentialOptimized;
+                bool mqaScanned;
+                MqaDetector.MqaResult? capturedMqa;
                 using (MeasurePhase("sequential"))
-                    sequential = SequentialFileAnalysis.TryRun(info, analysisSettings, ct, out sequentialOptimized);
+                    sequential = SequentialFileAnalysis.TryRun(info, analysisSettings, ct, out sequentialOptimized,
+                        out mqaScanned, out capturedMqa, sharedTagFile);
                 if (!sequential && analysisSettings.EnableBpmDetection)
                 {
                     try
@@ -258,7 +170,23 @@ namespace AudioQualityChecker.Services
                     {
                         using (MeasurePhase("decoder-open"))
                         {
-                            try { sharedAudio = SharedAudioSource.OpenForAnalysis(filePath, ct, out initialAudio); }
+                            try
+                            {
+                                // At smaller spacings the spectral pass reads consecutive windows.
+                                // Keep the existing buffered reader when there is no read-ahead to discard.
+                                if (info.Extension is ".flac" or ".fla" && info.BitsPerSample == 16
+                                    && info.DurationSeconds * info.SampleRate * 0.90 > (AnalysisSegments + 1) * FftSize
+                                    && !analysisSettings.EnableMdctAlignmentCheck && SharedAudioSource.Enabled)
+                                {
+                                    try
+                                    {
+                                        var windows = new FlacWindowStream(filePath, ct);
+                                        initialAudio = AudioLease.Own(windows, new NAudio.Wave.SampleProviders.WaveToSampleProvider(windows), windows.WaveFormat);
+                                    }
+                                    catch (Exception ex) when (ex is IOException or NotSupportedException or ArgumentException or InvalidDataException) { }
+                                }
+                                if (initialAudio == null) sharedAudio = SharedAudioSource.OpenForAnalysis(filePath, ct, out initialAudio);
+                            }
                             catch (OperationCanceledException) { throw; }
                             catch { /* Preserve the spectral pass's fresh-open retry after an initial failure. */ }
                         }
@@ -347,7 +275,10 @@ namespace AudioQualityChecker.Services
                 {
                     try
                     {
-                        var mqaResult = MqaDetector.Detect(filePath, sharedTagFile, IsMqaSampleScanEligible(info), sharedAudio, ct);
+                        bool reuse = sequential && mqaScanned;
+                        var mqaResult = (reuse ? capturedMqa : null)
+                            ?? MqaDetector.Detect(filePath, sharedTagFile, !reuse && IsMqaSampleScanEligible(info), sharedAudio, ct);
+                        info.MqaNotChecked = false;
                         if (mqaResult != null)
                         {
                             info.IsMqa = mqaResult.IsMqa;
@@ -477,6 +408,7 @@ namespace AudioQualityChecker.Services
                 sharedAudio?.Dispose();
                 TrueHdAudio.FinalizeInfo(info);
                 AudioCodecProfile.FinalizeInfo(info, filePath);
+                if (!ct.IsCancellationRequested) JudgeActualFormat(info, analysisSettings);
                 if (analysisSettings.EnableIntegrityVerification && !ct.IsCancellationRequested)
                 {
                     using var phase = MeasurePhase("integrity");
@@ -495,6 +427,7 @@ namespace AudioQualityChecker.Services
                         Limitations = new[] { "An incomplete analysis cannot establish the recording's quality." },
                         NextSteps = new[] { "Check decoder availability and file access, then refresh the result." }
                     };
+                if (!ct.IsCancellationRequested) DescribeActualFormat(info);
                 if (!ct.IsCancellationRequested)
                 {
                     using var phase = MeasurePhase("dolby");
@@ -695,6 +628,147 @@ namespace AudioQualityChecker.Services
         //  Helpers
         // ═══════════════════════════════════════════════════════
 
+        /// <summary>Length, bitrate, sample rate and tags as a scan lists them, without decoding the audio.</summary>
+        public static AudioFileInfo ReadProperties(string filePath, CancellationToken ct = default)
+        {
+            var info = new AudioFileInfo
+            {
+                FilePath = filePath, FileName = Path.GetFileName(filePath),
+                Extension = Path.GetExtension(filePath).ToLowerInvariant(), FolderPath = Path.GetDirectoryName(filePath) ?? ""
+            };
+            TagLib.File? tagFile = null;
+            try { ReadHeader(filePath, info, ct, ref tagFile); }
+            finally { tagFile?.Dispose(); }
+            // Lossy audio has no bit depth of its own; readers fill in 16 for some formats.
+            if (!IsLosslessFile(info)) info.BitsPerSample = 0;
+            return info;
+        }
+
+        private static void ReadHeader(string filePath, AudioFileInfo info, CancellationToken ct, ref TagLib.File? sharedTagFile)
+        {
+            var fi = new FileInfo(filePath);
+            info.FileSizeBytes = fi.Length;
+            info.FileSize = FormatFileSize(fi.Length);
+            info.DateModified = fi.LastWriteTime;
+            info.DateCreated = fi.CreationTime;
+            info.ActualFormat = AudioContentType.Mismatch(filePath);
+
+            // ── Metadata via TagLib (kept open for reuse by MQA + AI watermark detectors) ──
+            try
+            {
+                WaitIfPaused(ct);
+                // TagLib picks its reader by extension, so a misnamed file needs the right one named.
+                sharedTagFile = info.ActualFormat.Length == 0 ? TagLib.File.Create(filePath)
+                    : TagLib.File.Create(filePath, AudioContentType.TagLibType(info.ActualFormat), TagLib.ReadStyle.Average);
+                ReadTagIdentity(sharedTagFile, info);
+                var sharedTags = TagFields.Of(sharedTagFile);
+                info.TrackNumber = (int)Math.Min(sharedTags.Track, int.MaxValue);
+                info.DiscNumber = (int)Math.Min(sharedTags.Disc, int.MaxValue);
+                info.ReportedBitrate = sharedTagFile.Properties.AudioBitrate;
+                info.SampleRate = sharedTagFile.Properties.AudioSampleRate;
+                info.BitsPerSample = sharedTagFile.Properties.BitsPerSample;
+                info.Channels = sharedTagFile.Properties.AudioChannels;
+                info.Duration = FormatDuration(sharedTagFile.Properties.Duration);
+                info.DurationSeconds = sharedTagFile.Properties.Duration.TotalSeconds;
+
+                // Frequency (sample rate is the audio frequency)
+                info.Frequency = sharedTagFile.Properties.AudioSampleRate;
+
+                // Extract BPM from tag first
+                if (sharedTags.BeatsPerMinute > 0)
+                    info.Bpm = (int)sharedTags.BeatsPerMinute;
+                info.ReportedBpm = info.Bpm > 0 ? info.Bpm : null;
+
+                // Extract Replay Gain from tags
+                ExtractReplayGain(sharedTagFile, info);
+
+                long? matroskaAudioBytes = null;
+                // Detect ALAC codec inside M4A/MP4 containers
+                if (info.Extension is ".m4a" or ".m4b" or ".m4r" or ".mp4")
+                {
+                    try
+                    {
+                        if (DetectAlacCodec(filePath))
+                        {
+                            info.IsAlac = true;
+                            // TagLib reports 0 for ALAC-in-MP4 bit depth/bitrate. Read the
+                            // real values from the ALAC magic-cookie atom when that happens.
+                            if (info.BitsPerSample <= 0 || info.ReportedBitrate <= 0)
+                                PopulateAlacMetadata(filePath, info);
+                        }
+                    }
+                    catch { /* ALAC detection is best-effort */ }
+                }
+                else if (info.Extension == ".alac")
+                {
+                    info.IsAlac = true;
+                    if (info.BitsPerSample <= 0 || info.ReportedBitrate <= 0)
+                    {
+                        try { PopulateAlacMetadata(filePath, info); } catch { }
+                    }
+                }
+                // Matroska names a container, not an encoder. Its bitrate must come from the
+                // selected audio packets, never from attachments, other tracks or container overhead.
+                else if (info.Extension is ".mka" or ".webm")
+                {
+                    try { matroskaAudioBytes = MatroskaCodec.Apply(filePath, info); } catch { /* codec read is best-effort */ }
+                }
+
+                if (info.ReportedBitrate <= 0 && info.DurationSeconds > 0)
+                {
+                    if (matroskaAudioBytes > 0)
+                        info.ReportedBitrate = (int)(matroskaAudioBytes.Value * 8.0 / info.DurationSeconds / 1000.0);
+                    else if (info.Extension is not (".mka" or ".webm") && info.FileSizeBytes > 0)
+                        info.ReportedBitrate = (int)(info.FileSizeBytes * 8.0 / info.DurationSeconds / 1000.0);
+                }
+
+                // Album cover detection (reuse the already-open TagLib instance)
+                info.HasAlbumCover = sharedTagFile.Tag.Pictures?.Length > 0;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch
+            {
+                // Metadata read failure is not fatal — audio may still decode fine via NAudio
+                try { sharedTagFile?.Dispose(); } catch { /* keep the best-effort metadata path */ }
+                sharedTagFile = null;
+            }
+
+            if (info.Extension is ".wav" or ".wave" or ".bwf" && StreamedWaveReader.TryOpen(filePath, out var streamedWave))
+                using (streamedWave)
+                {
+                    info.DurationSeconds = streamedWave!.TotalTime.TotalSeconds;
+                    info.Duration = FormatDuration(streamedWave.TotalTime);
+                }
+
+            if ((info.ActualFormat.Length > 0 ? info.ActualFormat is "AAC" or "MP3" or "MP2" or "MP1"
+                    : info.Extension is ".aac" or ".mp3" or ".mp2" or ".mp1")
+                && MpegStreamInfo.Read(filePath, ct) is { } frames)
+            {
+                info.DurationSeconds = frames.Duration.TotalSeconds;
+                info.Duration = FormatDuration(frames.Duration);
+                info.ReportedBitrate = frames.Bitrate;
+            }
+
+            if (info.Extension is ".flac" or ".fla" && info.DurationSeconds <= 0)
+                try
+                {
+                    using var flac = new PlaybackFlacDecoder(filePath, ct);
+                    info.DurationSeconds = (double)flac.SampleFrames / flac.WaveFormat.SampleRate;
+                    info.Duration = FormatDuration(TimeSpan.FromSeconds(info.DurationSeconds));
+                    if (info.ReportedBitrate <= 0) info.ReportedBitrate = (int)(flac.AudioBytes * 8 / info.DurationSeconds / 1000);
+                }
+                catch (Exception ex) when (ex is IOException or NotSupportedException or InvalidDataException or ArgumentException) { }
+
+            // Name the codec profile inside MP4-family files (xHE-AAC, HE-AAC, MPEG-H, IAMF):
+            // "AAC decodes" is not evidence that every AAC profile does. Read outside the TagLib
+            // block so a file TagLib rejects is still identified.
+            if (AudioCodecProfile.Mp4Extensions.Contains(info.Extension))
+                info.CodecProfile = AudioCodecProfile.Read(filePath, ct);
+            // TagLib has no OptimFROG reader; its header names the format directly.
+            if (OptimFrog.IsOptimFrogExtension(info.Extension))
+                OptimFrog.PopulateInfo(filePath, info);
+        }
+
         private static bool IsLosslessExtension(string ext)
             => ext is ".thd" or ".truehd" or ".mlp" or ".flac" or ".wav" or ".aiff" or ".aif"
                    or ".ape" or ".wv" or ".alac" or ".dsf" or ".dff"
@@ -715,7 +789,7 @@ namespace AudioQualityChecker.Services
                && info.Extension switch
                {
                    ".flac" or ".wav" or ".alac" or ".aiff" or ".aif" => true,
-                   ".m4a" or ".mp4" => info.IsAlac,
+                   ".m4a" or ".m4b" or ".m4r" or ".mp4" => info.IsAlac,
                    _ => false
                };
 
@@ -724,7 +798,8 @@ namespace AudioQualityChecker.Services
         /// extension does not name them — ALAC in M4A, and anything in Matroska/WebM.
         /// </summary>
         internal static bool IsLosslessFile(AudioFileInfo info)
-            => info.IsAlac
+            => info.ActualFormat.Length > 0 && AudioContentType.IsLossless(info.ActualFormat) is { } actual ? actual
+            : info.IsAlac
             || IsLosslessExtension(info.Extension)
             || (info.ContainerCodec.Length > 0 && IsLosslessExtension("." + info.ContainerCodec));
 
@@ -888,61 +963,23 @@ namespace AudioQualityChecker.Services
             return v;
         }
         /// <summary>
-        /// Re-reads Title/Album from the Matroska target level each actually belongs to.
-        ///
-        /// TagLib's generic <c>Tag.Title</c> and <c>Tag.Album</c> both resolve against the medium
-        /// (album-level) tag, so on a .mka the two collide: a file carrying only an album-level
-        /// TITLE reports that same string as the track title, and a file with a proper TRACK-level
-        /// title never shows it (taglib-sharp#289). Matroska's whole point is that TITLE at
-        /// TargetTypeValue 30 and TITLE at 50 are different facts; read them as such.
-        /// </summary>
-        /// <summary>
         /// Artist, Title and Album exactly as a scan reads them from tags, for callers that need only
-        /// those (the CLI's tag-based rename) and not an analysis of the audio. Set
-        /// <see cref="AudioFileInfo.Extension"/> first: Matroska track/album titles depend on it.
+        /// those (the CLI's tag-based rename) and not an analysis of the audio.
         /// </summary>
         public static void ReadTagIdentity(TagLib.File tagFile, AudioFileInfo info)
         {
-            info.Artist = tagFile.Tag.FirstPerformer ?? tagFile.Tag.FirstAlbumArtist ?? "";
-            info.Title = tagFile.Tag.Title ?? "";
-            info.Album = tagFile.Tag.Album ?? "";
-            if (info.Extension is ".mka" or ".webm")
-                try { ApplyMatroskaTagLevels(tagFile, info); } catch { /* tag read is best-effort, as in a scan */ }
-        }
-
-        private static void ApplyMatroskaTagLevels(TagLib.File tagFile, AudioFileInfo info)
-        {
-            if (MatroskaTagFields.Anchor(tagFile) == null) return;
-
-            // Non-inheriting reads: the point is to tell the two levels apart, so a value found by
-            // walking up to the album would defeat it.
-            string? trackTitle = MatroskaTagFields.Get(tagFile, "TITLE", TagLib.Matroska.TargetType.TRACK, inherit: false);
-            string? albumTitle = MatroskaTagFields.Get(tagFile, "TITLE", TagLib.Matroska.TargetType.ALBUM, inherit: false);
-            string? trackArtist = MatroskaTagFields.Get(tagFile, "ARTIST", TagLib.Matroska.TargetType.TRACK, inherit: false);
-
-            if (!string.IsNullOrWhiteSpace(albumTitle)) info.Album = albumTitle!;
-
-            if (!string.IsNullOrWhiteSpace(trackTitle))
-            {
-                info.Title = trackTitle!;
-            }
-            else if (!string.IsNullOrWhiteSpace(albumTitle) &&
-                     string.Equals(info.Title, info.Album, StringComparison.Ordinal))
-            {
-                // The exact #289 signature: an album-level TITLE and nothing at track level, which
-                // TagLib copied into both. The file genuinely has no track title, so say so rather
-                // than repeat the album name in a column that means something else.
-                info.Title = "";
-            }
-
-            if (!string.IsNullOrWhiteSpace(trackArtist)) info.Artist = trackArtist!;
+            var tag = TagFields.Of(tagFile);
+            info.Artist = TagFields.ArtistOrAlbumArtist(tag);
+            info.Title = tag.Title ?? "";
+            info.Album = tag.Album ?? "";
         }
 
         private static void ExtractReplayGain(TagLib.File tagFile, AudioFileInfo info)
         {
-            if (double.IsFinite(tagFile.Tag.ReplayGainTrackGain))
+            double stored = TrackReplayGainService.IsOpus(tagFile) ? TrackReplayGainService.Read(tagFile).TrackGain ?? double.NaN : tagFile.Tag.ReplayGainTrackGain;
+            if (double.IsFinite(stored))
             {
-                info.ReplayGain = tagFile.Tag.ReplayGainTrackGain;
+                info.ReplayGain = Math.Round(stored, 2);
                 info.HasReplayGain = true;
                 return;
             }

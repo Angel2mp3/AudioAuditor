@@ -50,6 +50,8 @@ USAGE: audioauditorcli metadata {action} <path> [options]
   --no-recursive         Do not recurse into folders
   --fields <list>         Comma-separated fields to copy/import/write (or all)
   --input <text-file>     Tracklist, CSV/TSV or Field: value input for import
+  --match <how>           Match tracklist lines by title, number or order. Without it, titles
+                          are matched; number and order are only suggested in the preview
   --source <path>         Master file for copy; source folder for transfer
   --remove-comments      Clear all comments during clean
   --title-only           Clean titles only
@@ -69,6 +71,7 @@ Archived and virtual CUE inputs cannot be changed. Completed changes survive can
         var paths = new List<string>();
         bool dryRun = false, yes = false, backup = false, json = false, recursive = true;
         string? input = null, source = null, fieldsArg = null, coverPath = null;
+        var match = TracklistMatch.Automatic;
         var clean = new JunkCleanOptions();
         var batch = new BatchFieldEditOptions();
         var write = new AnalysisTagWriteOptions();
@@ -84,6 +87,10 @@ Archived and virtual CUE inputs cannot be changed. Completed changes survive can
                 case "--recursive" or "-r": recursive = true; break;
                 case "--fields" when action is "import" or "copy" or "transfer" or "write-analysis" or "strip": fieldsArg = args[++i]; break;
                 case "--input" when action == "import": input = args[++i]; break;
+                case "--match" when action == "import":
+                    if (!Enum.TryParse(args[++i], true, out match) || match is not (TracklistMatch.Title or TracklistMatch.Number or TracklistMatch.Order))
+                        return Error("Use --match title, number or order.");
+                    break;
                 case "--source" when action is "copy" or "transfer": source = args[++i]; break;
                 case "--remove-comments" when action == "clean": clean.RemoveAllComments = true; break;
                 case "--title-only" when action == "clean": clean.CleanTitle = true; clean.CleanComment = false; break;
@@ -204,20 +211,41 @@ Archived and virtual CUE inputs cannot be changed. Completed changes survive can
                 // Files are independent: analyze them side by side, as a scan does, and keep input order.
                 int workers = Math.Max(1, Environment.ProcessorCount / 2);
                 var analyzed = new AudioFileInfo?[files.Count];
+                var stamps = new AudioFileStamp[files.Count];
+                var requested = AnalysisTagWriteService.Fields.Where(field => write.Fields.Contains(field.Key)).ToArray();
+                // Only measurements fully represented by a scan snapshot can be reused.
+                bool reuse = _cliCacheEnabled && requested.Length == write.Fields.Count && requested.All(field =>
+                    field.Key is "AUDIOAUDITOR_ACTUAL_BITRATE" or "AUDIOAUDITOR_STATED_BITRATE" or "AUDIOAUDITOR_SAMPLE_RATE"
+                        or "AUDIOAUDITOR_BIT_DEPTH" or "AUDIOAUDITOR_FREQ_CUTOFF" or "AUDIOAUDITOR_LUFS"
+                        or "AUDIOAUDITOR_TRUE_PEAK" or "AUDIOAUDITOR_DYNAMIC_RANGE" or "AUDIOAUDITOR_STEREO_CORRELATION");
+                string fingerprint = settings.CacheFingerprint;
+                if (reuse) LoadCliCache();
                 Parallel.For(0, files.Count, new ParallelOptions { MaxDegreeOfParallelism = workers, CancellationToken = cts.Token }, i =>
                 {
                     try
                     {
+                        if (AudioFileStamp.Capture(files[i]) is not { } source) return;
+                        stamps[i] = source;
+                        if (reuse && ScanCacheService.TryGet(files[i], source.Length, source.LastWriteUtc, fingerprint, out var hit)
+                            && hit != null && PathComparer.Equals(hit.FilePath, files[i]) && string.IsNullOrEmpty(hit.ErrorMessage)
+                            && requested.All(field => !string.IsNullOrWhiteSpace(field.Extract(hit))) && source.IsCurrent())
+                        {
+                            analyzed[i] = hit;
+                            return;
+                        }
                         var row = AnalyzeFileWithTimeout(files[i], settings, cts.Token, out bool completed, workers);
-                        if (completed && string.IsNullOrEmpty(row.ErrorMessage)) analyzed[i] = row;
+                        if (completed && string.IsNullOrEmpty(row.ErrorMessage) && source.IsCurrent()) analyzed[i] = row;
                     }
                     catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
                 });
                 cts.Token.ThrowIfCancellationRequested();
                 rows = new();
+                var sources = new Dictionary<string, AudioFileStamp>(PathComparer);
+                write.Sources = sources;
+                write.InvalidateCache = reuse;
                 for (int i = 0; i < files.Count; i++)
                 {
-                    if (analyzed[i] is { } row) rows.Add(row);
+                    if (analyzed[i] is { } row) { rows.Add(row); sources[row.FilePath] = stamps[i]; }
                     else errorsFound.Add(Path.GetFileName(files[i]) + ": analysis did not complete.");
                 }
             }
@@ -226,7 +254,11 @@ Archived and virtual CUE inputs cannot be changed. Completed changes survive can
             if (action == "import")
             {
                 if (new FileInfo(input!).Length > 64L * 1024 * 1024) return Error("The metadata text file exceeds 64 MiB.");
-                pasted = PastedMetadataService.Parse(rows, await File.ReadAllTextAsync(input!, cts.Token));
+                // A folder is listed in whatever order the disk returns; "first line, first file" needs track order.
+                if (paths.Any(Directory.Exists))
+                    rows = rows.OrderBy(r => System.Text.RegularExpressions.Regex.Replace(r.FilePath, @"\d+", m => m.Value.PadLeft(12, '0')), PathComparer).ToList();
+                pasted = PastedMetadataService.Parse(rows, await File.ReadAllTextAsync(input!, cts.Token), match: match);
+                if (!json) Console.WriteLine(pasted.Summary);
             }
             else if (action == "copy")
             {
@@ -251,7 +283,9 @@ Archived and virtual CUE inputs cannot be changed. Completed changes survive can
             if (!fields.Contains(MetadataEnrichmentField.CoverArt)) pasted.CoverPairs.Clear();
             foreach (var change in pasted.Changes) change.IsSelected = !change.RequiresMatchReview;
             if (pasted.Changes.Any(c => c.RequiresMatchReview))
-                errorsFound.Add("Uncertain metadata matches were left untouched. Review source and destination tracks before transferring them.");
+                errorsFound.Add("Uncertain metadata matches were left untouched. Review source and destination tracks before transferring them."
+                    + (action == "import" ? " Use --match number or --match order if the listed matches are right." : ""));
+            if (action == "import" && pasted.MatchedFiles == 0) errorsFound.Add("No file matched the text. Nothing was changed.");
             var junk = action == "clean" ? SourceJunkCleaner.BuildPreview(rows, clean) : null;
             if (junk != null) preview.AddRange(junk.Select(c => (object)new { path = c.File.FilePath, field = c.Field, before = c.OldValue, after = c.NewValue }));
             else if (action is "import" or "copy" or "transfer")
@@ -263,7 +297,7 @@ Archived and virtual CUE inputs cannot be changed. Completed changes survive can
             else if (action == "write-analysis") preview.AddRange(rows.Select(r => (object)new { path = r.FilePath, fields = write.Fields.ToArray(), customTags = write.WriteCustomTags, summary = write.WriteCommentSummary }));
             else if (action == "strip") preview.AddRange(rows.Select(r => (object)new { path = r.FilePath, fields = strip.ToString() }));
             else preview.AddRange(rows.Select(r => (object)new { path = r.FilePath, edits = batch }));
-            if (!json) foreach (object change in preview) Console.WriteLine(JsonSerializer.Serialize(change));
+            if (!json) foreach (string line in PreviewLines(rows, pasted, junk, batch, write, strip, action)) Console.WriteLine(line);
             if (dryRun || preview.Count == 0) { Finish(); return incomplete || errorsFound.Count > 0 ? 2 : 0; }
             if (!yes)
             {
@@ -300,6 +334,7 @@ Archived and virtual CUE inputs cannot be changed. Completed changes survive can
             else if (action == "write-analysis")
             {
                 var summary = await new AnalysisTagWriteService().ApplyAsync(rows, write, ct: cts.Token);
+                if (write.InvalidateCache && summary.FilesChanged > 0) SaveCliCache();
                 errorsFound.AddRange(summary.Errors); result = summary;
             }
             else
@@ -324,6 +359,41 @@ Archived and virtual CUE inputs cannot be changed. Completed changes survive can
         finally { Console.CancelKeyPress -= cancel; }
     }
 
+    /// <summary>One line per planned edit, as file: field: before -> after.</summary>
+    static IEnumerable<string> PreviewLines(List<AudioFileInfo> rows, PastedMetadataResult pasted, IReadOnlyList<JunkCleanChange>? junk,
+        BatchFieldEditOptions batch, AnalysisTagWriteOptions write, StripFields strip, string action)
+    {
+        static string Line(string path, string field, string? before, string? after, string note = "") => TerminalFrame.HumanText(
+            $"{Path.GetFileName(path)}: {field}: {(string.IsNullOrEmpty(before) ? "(empty)" : before)} -> {(string.IsNullOrEmpty(after) ? "(empty)" : after)}{note}");
+        if (junk != null) return junk.Select(c => Line(c.File.FilePath, c.Field.ToString()!, c.OldValue, c.NewValue));
+        if (action is "import" or "copy" or "transfer")
+            return pasted.Changes.Select(c => Line(c.FilePath, c.Field.ToString(), c.OldValue, c.NewValue, c.IsSelected ? "" : "  (check first; not applied)"))
+                .Concat(pasted.CoverPairs.Select(p => TerminalFrame.HumanText($"{Path.GetFileName(p.TargetPath)}: CoverArt: from {Path.GetFileName(p.SourcePath)}")));
+        if (action == "write-analysis") return rows.Select(r => TerminalFrame.HumanText($"{r.FileName}: write {string.Join(", ", write.Fields.Order(StringComparer.Ordinal))}"));
+        if (action == "strip") return rows.Select(r => TerminalFrame.HumanText($"{r.FileName}: remove {strip}"));
+        return rows.SelectMany((r, i) => BatchLines(r, i));
+
+        IEnumerable<string> BatchLines(AudioFileInfo row, int index)
+        {
+            var now = MetadataEditService.Read(row.FilePath);
+            string track = batch.TrackMode == BatchTrackMode.AutoIncrement ? (batch.TrackStart + index).ToString(CultureInfo.InvariantCulture) : batch.TrackFixed;
+            foreach (var (change, field, before, after) in new[]
+            {
+                (batch.SetTitle, "Title", now.Title, batch.Title), (batch.SetArtist, "Artist", now.Artist, batch.Artist),
+                (batch.SetAlbum, "Album", now.Album, batch.Album), (batch.SetAlbumArtist, "Album artist", now.AlbumArtist, batch.AlbumArtist),
+                (batch.SetYear, "Year", now.Year, batch.Year), (batch.SetGenre, "Genre", now.Genre, batch.Genre),
+                (batch.SetComposer, "Composer", now.Composer, batch.Composer), (batch.SetComment, "Comment", now.Comment, batch.Comment),
+                (batch.SetDisc, "Disc", now.DiscNumber, batch.Disc), (batch.TrackMode != BatchTrackMode.None, "Track", now.TrackNumber, track)
+            })
+                if (change) yield return Line(row.FilePath, field, before, after);
+            if (batch.CoverAction != BatchCoverAction.None)
+                yield return TerminalFrame.HumanText($"{row.FileName}: Cover: " + batch.CoverAction switch
+                {
+                    BatchCoverAction.Remove => "remove", BatchCoverAction.SetFromBytes => "replace", _ => "look up online"
+                });
+        }
+    }
+
     static List<AudioFileInfo> ReadMetadataRows(IEnumerable<string> paths, List<string> errors, CancellationToken cancellationToken)
     {
         var rows = new List<AudioFileInfo>();
@@ -333,12 +403,12 @@ Archived and virtual CUE inputs cannot be changed. Completed changes survive can
             try
             {
                 using var file = TagLib.File.Create(path);
-                var tag = file.Tag;
+                var tag = TagFields.Of(file);
                 rows.Add(new AudioFileInfo
                 {
                     FilePath = Path.GetFullPath(path), FileName = Path.GetFileName(path), FolderPath = Path.GetDirectoryName(Path.GetFullPath(path))!,
-                    Title = tag.Title ?? "", Artist = tag.FirstPerformer ?? "", Album = tag.Album ?? "",
-                    DurationSeconds = file.Properties.Duration.TotalSeconds, HasAlbumCover = tag.Pictures.Length > 0
+                    Title = tag.Title ?? "", Artist = TagFields.Artist(tag), Album = tag.Album ?? "",
+                    TrackNumber = (int)tag.Track, DurationSeconds = file.Properties.Duration.TotalSeconds, HasAlbumCover = tag.Pictures.Length > 0
                 });
             }
             catch (Exception ex) when (ex is IOException or TagLib.CorruptFileException or TagLib.UnsupportedFormatException or UnauthorizedAccessException)

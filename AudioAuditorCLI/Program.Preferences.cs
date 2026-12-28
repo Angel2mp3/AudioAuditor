@@ -16,6 +16,8 @@ partial class Program
 
     static void ValidateExtendedPreferences(UiPreferences ui)
     {
+        if (ui.Listing is not { Valid: true })
+            throw new InvalidDataException("Invalid result display, wrapping mode or adaptive limits.");
         foreach (string? color in new[] { ui.Accent, ui.Success, ui.Warning, ui.Error }) _ = ParsePreferenceColor(color);
         if (ui.Spacing is not ("compact" or "comfortable") || ui.Symbols is not ("ascii" or "unicode")
             || ui.Progress is not ("minimal" or "normal" or "detailed")

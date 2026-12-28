@@ -15,6 +15,9 @@ internal sealed class SpectralWindowAccumulator
     private readonly double[] window = SpectralHann;
     private long clippingSamples, totalSamplesRead, stereoSamples;
     private int validSegments;
+    private int edgeWindows;
+    private const int EdgeHz = 20000, GuardHz = 200;
+    private const float QuietPeak = 1f / 32; // About -30 dBFS, independent of clipping reporting.
     private float maxAbsSample;
     private const int PeakHistBins = 1000;
     private const float PeakHistMin = 0.5f, PeakHistScale = PeakHistBins / (1.0f - PeakHistMin);
@@ -91,7 +94,24 @@ internal sealed class SpectralWindowAccumulator
 
         for (int i = 0; i < spectrumSize; i++)
             avgSpectrum[i] += segmentMax[i];
+        if (sampleRate is 88200 or 96000 && maxAbsSample <= QuietPeak && HasPersistentEdgeSample(segmentMax, sampleRate))
+            edgeWindows++;
         validSegments++;
+    }
+
+    // Compare narrow bands on either side of the bandwidth allowance before averaging.
+    // A transient or a long fade must not establish a persistent edge.
+    private static bool HasPersistentEdgeSample(double[] bins, int rate)
+    {
+        int center = (int)Math.Round((double)EdgeHz * FftSize / rate);
+        int width = GuardHz * FftSize / rate;
+        double below = 0, above = 0;
+        for (int i = 0; i < width; i++)
+        {
+            below += bins[center - 2 * width + i];
+            above += bins[center + width + i];
+        }
+        return above > 0 && below >= 10 * above; // 20 dB magnitude difference.
     }
 
     internal void Complete(AudioFileInfo info)
@@ -107,6 +127,7 @@ internal sealed class SpectralWindowAccumulator
             avgSpectrum[i] /= validSegments;
         if (totalSamplesRead > 0 && settings.EnableClippingDetection)
         {
+            info.ClippingNotChecked = false;
             info.ClippingSamples = clippingSamples;
             info.ClippingPercentage = (double)clippingSamples / totalSamplesRead * 100.0;
             info.HasClipping = info.ClippingPercentage > 0.01;
@@ -134,17 +155,27 @@ internal sealed class SpectralWindowAccumulator
             }
         }
 
-        int rawCutoff = FindCutoffFrequency(avgSpectrum, sampleRate, out double wallDropDb);
+        int rawCutoff = MeasureCutoff(avgSpectrum, sampleRate, out double wallDropDb, out var relativeDb);
         info.EffectiveFrequency = rawCutoff;
         info.CutoffDropDb = wallDropDb;
         info.AnalysisSampleRate = sampleRate;
-        if (settings.EnableBitDepthAnalysis && sampleRate > 48000)
+        bool reportResolution = settings.EnableBitDepthAnalysis && sampleRate > 48000;
+        bool review = validSegments == AnalysisSegments && edgeWindows * 10 >= validSegments * 9
+            && maxAbsSample <= QuietPeak && CanReviewQuietEdge(info.BitsPerSample, sampleRate, rawCutoff, wallDropDb);
+        int wall = 0;
+        double drop = 0;
+        if ((reportResolution || review) && relativeDb != null)
+            wall = FindSpectralWall(relativeDb, (double)sampleRate / FftSize, spectrumSize, out drop);
+        info.QuietEdge = review && Math.Abs(wall - EdgeHz) <= GuardHz
+            ? new AudioFileInfo.QuietEdgeEvidence(wall, drop, edgeWindows) : null;
+        if (reportResolution)
         {
             var evidence = info.Resolution ?? new ResolutionEvidence { DeclaredBits = info.BitsPerSample };
-            evidence.SpectralWallHz = LocateSpectralWall(avgSpectrum, sampleRate, out double drop);
+            evidence.SpectralWallHz = wall;
             evidence.SpectralWallDropDb = drop;
             info.Resolution = evidence;
         }
+        if (settings.EnableFakeStereoDetection) info.FakeStereoNotChecked = false;
         if (settings.EnableFakeStereoDetection && trackStereo && stereoSamples > 0 && corrLL > 0 && corrRR > 0)
         {
             double denom = Math.Sqrt(corrLL * corrRR);
@@ -228,6 +259,11 @@ internal sealed class SpectralWindowAccumulator
                 {
                     info.ActualBitrate = info.ReportedBitrate;
                 }
+            }
+            // The cutoff says nothing reliable about AC-3 or DTS, so give their real average instead.
+            else if (info.DurationSeconds > 0 && info.FileSizeBytes > 0 && IsUncalibratedLossy(info))
+            {
+                info.ReportedBitrate = info.ActualBitrate = (int)Math.Round(info.FileSizeBytes * 8.0 / info.DurationSeconds / 1000.0);
             }
             else
             {

@@ -17,7 +17,7 @@ USAGE: audioauditorcli files copy|move|playlist <paths> -o <destination> [--dry-
 Copy/move destinations are folders. Existing files are never replaced.
 Playlist destinations must end in .m3u or .m3u8; --overwrite permits replacing an existing playlist.
 Preview first, then confirm once or use --yes. Archive entries and virtual CUE tracks cannot be moved or copied.
-A CUE sheet moves or copies with its audio when every file it lists is included.
+A complete CUE group keeps its sheet and relative subfolders. Partial moves are blocked.
 """);
             return 0;
         }
@@ -51,27 +51,49 @@ A CUE sheet moves or copies with its audio when every file it lists is included.
         if (files.Any(p => IsExtractedScanPath(p) || !File.Exists(p) || p.Contains('\n') || p.Contains('\r')))
             return Error("Use original audio files with valid playlist paths.");
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        var partialCueMoves = new HashSet<string>(comparer);
-        if (action == "move")
+        var groups = new Dictionary<string, CueTransfer>(comparer);
+        var blocked = new HashSet<string>(comparer);
+        var completeSheets = new Dictionary<string, CueSheet>(comparer);
+        if (action != "playlist")
         {
             var selected = new HashSet<string>(files, comparer);
-            foreach (string folder in files.Select(Path.GetDirectoryName).OfType<string>().Distinct(comparer))
+            var references = new CueReferenceIndex();
+            var seen = new HashSet<string>(comparer);
+            foreach (var audio in files)
+            foreach (var (path, sheet) in references.References(audio))
             {
-                IEnumerable<string> candidates;
-                try { candidates = Directory.EnumerateFiles(folder, "*.cue").ToList(); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
-                foreach (string cue in candidates)
+                if (sheet == null)
                 {
-                    if (CueSheetParser.Parse(cue) is not { } sheet) continue;
-                    var referenced = sheet.AudioFilePaths.ToList();
-                    if (referenced.Any(selected.Contains) && referenced.Any(audio => !selected.Contains(audio)))
-                        foreach (string audio in referenced.Where(selected.Contains)) partialCueMoves.Add(audio);
+                    if (action == "move") blocked.Add(audio);
+                    continue;
                 }
+                if (!seen.Add(path)) continue;
+                var members = sheet.AudioFilePaths.ToArray();
+                if (!members.All(selected.Contains))
+                {
+                    if (action == "move") blocked.UnionWith(members.Where(selected.Contains));
+                    continue;
+                }
+
+                var group = new CueTransfer(Path.GetDirectoryName(path)!, comparer);
+                foreach (string source in members.Append(path))
+                {
+                    if (groups.TryGetValue(source, out var previous) && previous != group)
+                    {
+                        group.Merge(previous);
+                        foreach (string prior in previous.Stamps.Keys) groups[prior] = group;
+                    }
+                    groups[source] = group;
+                    group.Stamps[source] = AudioFileStamp.Capture(source);
+                }
+                group.Sheets.Add(path);
+                completeSheets.Add(path, sheet);
             }
+            files.AddRange(groups.Values.Distinct().SelectMany(group => group.Sheets));
         }
-        if (action != "playlist") files.AddRange(CueSheetsFor(files, comparer));
         var preview = files.Select(path => new FileCommandOutcome(path,
-            action == "playlist" ? output : Path.Combine(output, Path.GetFileName(path)), "ready")).ToList();
+            action == "playlist" ? output : Path.Combine(output, groups.TryGetValue(path, out var group)
+                ? Path.GetRelativePath(group.Root, path) : Path.GetFileName(path)), "ready")).ToList();
         if (action == "playlist")
         {
             ExportService.ValidateDestination(output, sources.Concat(files));
@@ -80,10 +102,21 @@ A CUE sheet moves or copies with its audio when every file it lists is included.
         else
         {
             var duplicates = preview.GroupBy(p => p.OutputPath, comparer).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(comparer);
-            preview = preview.Select(row => partialCueMoves.Contains(row.SourcePath)
-                ? row with { Outcome = "conflict", Error = "Move every audio file referenced by its CUE sheet together." }
-                : File.Exists(row.OutputPath) || duplicates.Contains(row.OutputPath)
-                ? row with { Outcome = "conflict", Error = "A file already owns this destination, or several inputs have the same name." } : row).ToList();
+            var conflicts = preview.Where(row => File.Exists(row.OutputPath) || Directory.Exists(row.OutputPath)
+                    || duplicates.Contains(row.OutputPath) || UnsafeParent(output, row.OutputPath))
+                .Select(row => row.SourcePath).ToHashSet(comparer);
+            var planned = preview.Select(row => row.OutputPath).ToHashSet(comparer);
+            foreach (var group in groups.Values.Distinct())
+            {
+                if (group.Stamps.Any(pair => pair.Value == null || blocked.Contains(pair.Key) || conflicts.Contains(pair.Key))
+                    || group.Sheets.Any(path => !CueSheetParser.CanTransferTo(completeSheets[path],
+                        Path.Combine(output, Path.GetRelativePath(group.Root, path)), planned)))
+                    blocked.UnionWith(group.Stamps.Keys);
+            }
+            preview = preview.Select(row => blocked.Contains(row.SourcePath)
+                ? row with { Outcome = "conflict", Error = "Cannot safely transfer the complete CUE sheet and its recordings. Check references, selection and destinations." }
+                : conflicts.Contains(row.SourcePath)
+                ? row with { Outcome = "conflict", Error = "A destination is unavailable, or several inputs have the same name." } : row).ToList();
         }
         using var stdout = json ? CheckedStdout.Open() : null;
         var outcomes = new List<FileCommandOutcome>();
@@ -117,6 +150,16 @@ A CUE sheet moves or copies with its audio when every file it lists is included.
             {
                 cts.Token.ThrowIfCancellationRequested();
                 if (row.Outcome != "ready") { outcomes.Add(row); continue; }
+                if (groups.TryGetValue(row.SourcePath, out var group))
+                {
+                    if (!group.Started)
+                    {
+                        group.Started = true;
+                        var batch = preview.Where(item => group.Stamps.ContainsKey(item.SourcePath)).ToList();
+                        TransferCueGroup(group, batch, output, action == "move", outcomes, cts.Token);
+                    }
+                    continue;
+                }
                 try
                 {
                     Directory.CreateDirectory(output);
@@ -150,27 +193,100 @@ A CUE sheet moves or copies with its audio when every file it lists is included.
         }
     }
 
-    /// <summary>
-    /// CUE sheets beside the selected audio whose every referenced file is selected. A sheet
-    /// travels with the audio it splits, or the copy loses its track list.
-    /// </summary>
-    static List<string> CueSheetsFor(IReadOnlyCollection<string> files, StringComparer comparer)
+    private sealed class CueTransfer(string root, StringComparer comparer)
     {
-        var selected = new HashSet<string>(files, comparer);
-        var sheets = new List<string>();
-        foreach (string folder in files.Select(Path.GetDirectoryName).OfType<string>().Distinct(comparer))
+        public string Root { get; private set; } = root;
+        public Dictionary<string, AudioFileStamp?> Stamps { get; } = new(comparer);
+        public HashSet<string> Sheets { get; } = new(comparer);
+        public bool Started { get; set; }
+
+        public void Merge(CueTransfer other)
         {
-            IEnumerable<string> candidates;
-            try { candidates = Directory.EnumerateFiles(folder, "*.cue").ToList(); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
-            foreach (string cue in candidates)
+            // Shared recordings imply nested or identical sheet directories.
+            if (other.Root.Length < Root.Length) Root = other.Root;
+            foreach (var pair in other.Stamps) Stamps[pair.Key] = pair.Value;
+            Sheets.UnionWith(other.Sheets);
+        }
+    }
+
+    private static bool UnsafeParent(string output, string target)
+    {
+        for (string? folder = Path.GetDirectoryName(target); folder != null; folder = Path.GetDirectoryName(folder))
+        {
+            if (File.Exists(folder)) return true;
+            if (folder == Path.TrimEndingDirectorySeparator(output)) return false;
+            if (new DirectoryInfo(folder).LinkTarget != null) return true;
+        }
+        return true;
+    }
+
+    private static void TransferCueGroup(CueTransfer group, List<FileCommandOutcome> rows, string output,
+        bool move, List<FileCommandOutcome> outcomes, CancellationToken token)
+    {
+        var destinations = rows.ToDictionary(r => r.SourcePath, r => r.OutputPath, group.Stamps.Comparer);
+        var published = new List<AudioFileStamp>();
+        bool verified = false;
+        void ValidateSources()
+        {
+            var index = new CueReferenceIndex();
+            foreach (var (path, stamp) in group.Stamps)
             {
-                if (selected.Contains(cue) || CueSheetParser.Parse(cue) is not { } sheet) continue;
-                var audio = sheet.AudioFilePaths.ToList();
-                if (audio.Count > 0 && audio.All(selected.Contains)) { sheets.Add(cue); selected.Add(cue); }
+                if (stamp?.IsCurrent() != true || (move && !group.Sheets.Contains(path) &&
+                    index.References(path).Any(item => item.Sheet == null || !group.Sheets.Contains(item.Path))))
+                    throw new IOException("The CUE group changed. Preview the transfer again.");
             }
         }
-        return sheets;
+        try
+        {
+            using var lease = AudioFileMutationGuard.AcquireWrite(destinations.Values.Concat(move ? destinations.Keys : Enumerable.Empty<string>()).ToArray());
+            ValidateSources();
+            foreach (var row in rows.OrderBy(r => group.Sheets.Contains(r.SourcePath)))
+            {
+                token.ThrowIfCancellationRequested();
+                if (UnsafeParent(output, row.OutputPath)) throw new IOException("The destination folder changed.");
+                var stamp = group.Stamps[row.SourcePath]!.Value;
+                WriteCliArtifact(row.OutputPath, group.Stamps.Keys, tmp => CopyVerifiedSource(row.SourcePath, tmp, stamp, token), token);
+                var copied = AudioFileStamp.Capture(row.OutputPath);
+                if (copied == null || copied.Value.Length != stamp.Length) throw new IOException("The destination could not be verified.");
+                published.Add(copied.Value);
+            }
+            foreach (var sheet in group.Sheets)
+            {
+                var source = CueSheetParser.Parse(sheet);
+                var copy = CueSheetParser.Parse(destinations[sheet]);
+                if (source == null || copy == null || source.AudioFilePaths.Any(p => !destinations.ContainsKey(p))
+                    || !source.Tracks.Select(t => destinations[t.AudioFilePath])
+                    .SequenceEqual(copy.Tracks.Select(t => t.AudioFilePath), group.Stamps.Comparer))
+                    throw new IOException("The copied CUE sheet does not resolve to the copied recordings.");
+            }
+            ValidateSources();
+            token.ThrowIfCancellationRequested();
+            if (published.Any(s => !s.IsCurrent())) throw new IOException("The destination changed.");
+            verified = true;
+            // After this point keep the complete verified copy even if source cleanup fails.
+            // Remove sheets first so no remaining sheet is stranded without its audio.
+            foreach (var row in rows.OrderByDescending(r => group.Sheets.Contains(r.SourcePath)))
+            {
+                if (move)
+                {
+                    if (group.Stamps[row.SourcePath]?.IsCurrent() != true) throw new IOException("The source changed during the move.");
+                    File.Delete(row.SourcePath);
+                }
+                outcomes.Add(row with { Outcome = move ? "moved" : "copied" });
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            foreach (var row in rows.Where(r => !outcomes.Any(done => done.SourcePath == r.SourcePath)))
+                outcomes.Add(row with { Outcome = "failed", Error = verified ? "The destination was preserved. " + ex.Message : ex.Message });
+        }
+        finally
+        {
+            if (!verified)
+                foreach (var item in published.AsEnumerable().Reverse())
+                    try { if (item.IsCurrent()) File.Delete(item.Path); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Console.Error.WriteLine(ex.Message); }
+        }
     }
 
     static void WriteCliArtifact(string destination, IEnumerable<string> protectedPaths, Action<string> write,
@@ -209,15 +325,16 @@ A CUE sheet moves or copies with its audio when every file it lists is included.
         if (args.Length == 0 || args.Contains("--help"))
         {
             WriteHelp("""
-USAGE: audioauditorcli compare <first-file> <second-file> [--json]
+USAGE: audioauditorcli compare <first-file> <second-file> [--exact] [--json]
   --spectrogram -o <png> [--width 1200] [--height 400] [--linear] [--difference]
-Waveform comparison uses the shared mono-sample math, aligned at sample zero; it does not resample or time-align.
+Both files are mixed to mono, brought to the lower of their sample rates and lined up, up to 10 seconds apart.
+  --exact  Compare sample by sample from the start, without resampling or lining up.
 Spectrogram images place the first file above the second, with the same frequency scale and a separate duration for each file.
 """);
             return 0;
         }
         if (ValidateOptionValues(args) is { } invalid) return Error(invalid);
-        var paths = new List<string>(); bool json = false, spectrogram = false, linear = false, difference = false;
+        var paths = new List<string>(); bool json = false, spectrogram = false, linear = false, difference = false, exact = false;
         string? output = null; int width = 1200, height = 400;
         for (int i = 0; i < args.Length; i++)
         {
@@ -225,6 +342,7 @@ Spectrogram images place the first file above the second, with the same frequenc
             {
                 case "--json": json = true; break;
                 case "--spectrogram": spectrogram = true; break;
+                case "--exact": exact = true; break;
                 case "--linear": linear = true; break;
                 case "--difference": difference = true; break;
                 case "-o" or "--output": output = args[++i]; break;
@@ -242,6 +360,7 @@ Spectrogram images place the first file above the second, with the same frequenc
         try
         {
             object result;
+            WaveformStreamMeasurement? comparison = null;
             if (spectrogram)
             {
                 ExportService.ValidateDestination(output!, paths);
@@ -258,20 +377,24 @@ Spectrogram images place the first file above the second, with the same frequenc
             }
             else
             {
-                var first = WaveformCompare.Load(paths[0], cts.Token);
-                var second = WaveformCompare.Load(paths[1], cts.Token);
-                if (first == null || second == null || WaveformCompare.Compare(first, second, cts.Token) is not { } comparison) return Error("Could not decode both waveforms.");
-                result = comparison;
+                WaveformStreamMeasurement? measured = null;
+                try { measured = exact ? WaveformStreamComparison.Measure(paths[0], paths[1], cts.Token) : WaveformStreamComparison.Align(paths[0], paths[1], cts.Token); }
+                catch (IOException) { }
+                if (measured is not { ComparedSamples: > 0 }) return Error("Could not decode both waveforms.");
+                comparison = measured;
+                result = new { measured.Correlation, measured.RmsDifference, measured.PeakDifference, measured.ComparedSamples,
+                    offsetSeconds = Math.Round(measured.OffsetSeconds, 6), sampleRate = measured.SampleRate, resampled = measured.Resampled };
             }
             using var stdout = CheckedStdout.Open();
             if (json)
                 stdout.WriteLine(JsonSerializer.Serialize(result, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
-            else if (result is WaveformComparison c)
+            else if (comparison is { } c)
             {
                 stdout.WriteLine($"Correlation:     {c.Correlation:F4}  (1 = identical, 0 = unrelated, -1 = inverted)");
                 stdout.WriteLine($"RMS difference:  {c.RmsDifference:F4}");
                 stdout.WriteLine($"Peak difference: {c.PeakDifference:F4}");
                 stdout.WriteLine($"Samples compared: {c.ComparedSamples:N0}");
+                if (c.AlignmentNote.Length > 0) stdout.WriteLine(c.AlignmentNote.Replace("  |  ", Environment.NewLine));
             }
             else
                 stdout.WriteLine($"Saved {TerminalFrame.HumanText(output!)} ({width} × {height * 2 + 8} px): top {TerminalFrame.HumanText(Path.GetFileName(paths[0]))}, bottom {TerminalFrame.HumanText(Path.GetFileName(paths[1]))}");

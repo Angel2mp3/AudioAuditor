@@ -1508,6 +1508,8 @@
                             </MenuItem>
                             <Separator/>
                             <MenuItem Header="Write Replay Gain" Tag="WriteReplayGain"/>
+                            <MenuItem Header="Write Track and Album Replay Gain" Tag="WriteAlbumReplayGain"
+                                      ToolTip="Also stores one gain per album. Select every track of the album first."/>
                             <MenuItem Header="Convert Format..." Tag="ConvertFormat"/>
                             <MenuItem Header="Clean Up Tags..." Tag="CleanUpTags"/>
                         </MenuItem>
@@ -1527,6 +1529,7 @@
                             <MenuItem Header="Compare Waveforms" Tag="CompareWaveforms"/>
                             <MenuItem Header="Compare Spectrograms" Tag="CompareSpectrograms"/>
                             <MenuItem Header="Find Duplicates..." Tag="FindDuplicates"/>
+                            <MenuItem Header="Audio Baseline..." Tag="AudioBaseline"/>
                             <MenuItem Header="Check CD Rip Log..." Tag="CdRipChecker"/>
                             <MenuItem Header="Find Sheet Music..." Tag="FindSheetMusic"/>
                         </MenuItem>

@@ -60,7 +60,7 @@ public partial class AudioPlayer
 #if CROSS_PLATFORM
         return false;
 #else
-        bool eligible = !_currentPlaybackSettings.CrossfadeEnabled && !_currentPlaybackSettings.GaplessEnabled
+        bool eligible = OutputOverride == null && !_currentPlaybackSettings.CrossfadeEnabled && !_currentPlaybackSettings.GaplessEnabled
             && Environment.GetEnvironmentVariable("AUDIOAUDITOR_LEGACY_OUTPUT") != "1";
         var session = _outputSession;
         if (!eligible || (session != null && !session.Compatible(source.WaveFormat, latency, buffers)))

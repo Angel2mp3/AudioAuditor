@@ -159,7 +159,10 @@ partial class Program
                     "Appearance / Custom colors, spacing and symbols", "Interaction / Suggestions and highlighting",
                     "Noise / Progress detail: " + draft.Ui.Progress, "Results / Open browser after scan: " + OnOff(draft.Ui.BrowseAfterScan),
                     "Scanning / Selected profile: " + (draft.Ui.ScanProfile ?? "none"), "Results / Selected view: " + (draft.Ui.View ?? "none"),
-                    "Scanning / Remember previous scan results: " + OnOff(draft.Cache)
+                    "Scanning / Remember previous scan results: " + OnOff(draft.Cache),
+                    "Results / Display: " + draft.Ui.Listing.Display,
+                    "Results / Long rows: " + draft.Ui.Listing.Wrap,
+                    $"Results / Adaptive limits: {draft.Ui.Listing.DetailedLimit}, {draft.Ui.Listing.ClassicLimit}, {draft.Ui.Listing.CompactLimit}"
                 ];
                 string[] descriptions =
                 [
@@ -171,9 +174,11 @@ partial class Program
                     "Reset a category in this draft", "Edit cli-config.txt; no draft changes are applied", "Discard unapplied changes",
                     "Fonts, font size and transparency belong in terminal settings", "Control command editing feedback", "Choose minimal, normal or detailed progress",
                     "Open the CLI results browser after a finished interactive scan", "Keep scan choices separate from display settings", "Choose a saved results layout",
-                    "CLI preference only; reports and recovery are separate. Shared cached data is kept when off"
+                    "CLI preference only; reports and recovery are separate. Shared cached data is kept when off",
+                    "Choose how printed results appear in the terminal", "Wrap long fields or shorten filenames",
+                    "Maximum matches for detailed, classic and compact output before showing only issues"
                 ];
-                int[] order = [0, 1, 20, 2, 21, 4, 3, 22, 5, 6, 7, 8, 9, 10, 11, 23, 25, 24, 12, 13, 14, 26, 15, 16, 17, 18, 19];
+                int[] order = [0, 1, 20, 2, 21, 4, 3, 22, 5, 6, 27, 29, 28, 7, 8, 9, 10, 11, 23, 25, 24, 12, 13, 14, 26, 15, 16, 17, 18, 19];
                 int choice = Choose("Settings" + (dirty ? " *" : "") + " — " + message, order.Select(i => labels[i]).ToArray(),
                     order.Select(i => descriptions[i]).ToArray(), Array.IndexOf(order, selectedSetting));
                 int action = choice < 0 ? -1 : order[choice];
@@ -185,6 +190,15 @@ partial class Program
                 }
                 if (action == 2) { RunKeys([]); dirty = true; continue; }
                 if (action == 26) { draft = draft with { Cache = !draft.Cache }; dirty = true; continue; }
+                if (action >= 27)
+                {
+                    var listing = EditListing(draft.Ui.Listing, action);
+                    if (listing == draft.Ui.Listing) continue;
+                    draft = draft with { Ui = draft.Ui with { Listing = listing } };
+                    _ui = draft.Ui;
+                    dirty = true;
+                    continue;
+                }
                 if (action >= 20)
                 {
                     draft = draft with { Ui = action == 23 ? draft.Ui with { BrowseAfterScan = !draft.Ui.BrowseAfterScan }
@@ -222,7 +236,7 @@ partial class Program
                     {
                         0 => draft with { Theme = "default", Ui = draft.Ui with { Banner = true, Accent = null, Success = null, Warning = null, Error = null, Spacing = "comfortable", Symbols = "unicode" } },
                         1 => draft with { Tips = true, Animation = true, Eta = false, Follow = true, Ui = draft.Ui with { Progress = "normal" } },
-                        2 => draft with { Ui = ApplyResultView(draft.Ui, new ResultView()) with { View = null, BrowseAfterScan = false } },
+                        2 => draft with { Ui = ApplyResultView(draft.Ui, new ResultView()) with { View = null, BrowseAfterScan = false, Listing = new() } },
                         3 => draft with { Cpu = "auto", Memory = "auto", Depth = "default", Cache = true, Ui = draft.Ui with { ScanProfile = null } },
                         _ => draft
                     };

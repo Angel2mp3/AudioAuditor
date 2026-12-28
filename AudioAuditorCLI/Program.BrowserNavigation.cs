@@ -53,8 +53,9 @@ partial class Program
 
     internal static bool CanSplitBrowser(int terminalWidth, bool requested) => requested && terminalWidth >= 120;
 
-    static List<string> BrowserDetails(AudioFileInfo file) => CaptureOutput(() => PrintDetailedInfo(file))
-        .Replace("\t", "    ").Split('\n').Select(l => l.TrimEnd('\r')).SkipWhile(string.IsNullOrWhiteSpace).ToList();
+    static List<string> BrowserDetails(AudioFileInfo file, int width) => CaptureOutput(() => WriteDetailedInfo(file, "none"))
+        .Replace("\t", "    ").Split('\n').Select(l => l.TrimEnd('\r')).SkipWhile(string.IsNullOrWhiteSpace)
+        .SelectMany(line => TerminalFrame.WrapHanging(StripColor(line), width)).ToList();
 
     static RowLayout BrowserLayout(IReadOnlyCollection<AudioFileInfo> rows, int width, string[]? columns)
     {
@@ -74,7 +75,7 @@ partial class Program
         ResultSort sort = _browserRequestedSort ?? ParseResultSort(_ui.Sort) ?? ResultSort.Name;
         string[]? columns = _tableColumns ?? _ui.Columns;
         string? identity = _browserSelection, detailsId = null;
-        int selected = 0, scroll = 0, detailsTop = 0;
+        int selected = 0, scroll = 0, detailsTop = 0, detailsWidth = 0;
         var details = new List<string>();
         while (true)
         {
@@ -92,13 +93,22 @@ partial class Program
             BrowserItem? current = items.Count > 0 ? items[selected] : null;
             identity = current?.Id;
             _browserSelection = identity;
+            List<string> preview = split ? [] : SelectionPreview(current?.File, width, height, columns);
+            height -= preview.Count;
             if (selected < scroll) scroll = selected;
             if (selected >= scroll + height) scroll = selected - height + 1;
             scroll = Math.Clamp(scroll, 0, Math.Max(0, items.Count - height));
             var layout = BrowserLayout(found, listWidth, columns);
             if (split && current?.File is { } detailFile)
             {
-                if (detailsId != current.Id) { details = BrowserDetails(detailFile); detailsId = current.Id; detailsTop = 0; }
+                int rightWidth = width - listWidth - 3;
+                if (detailsId != current.Id || detailsWidth != rightWidth)
+                {
+                    detailsWidth = rightWidth;
+                    details = BrowserDetails(detailFile, rightWidth);
+                    detailsId = current.Id;
+                    detailsTop = 0;
+                }
             }
             else { detailsId = null; details = []; detailsTop = 0; }
             detailsTop = Math.Clamp(detailsTop, 0, Math.Max(0, details.Count - height));
@@ -134,6 +144,7 @@ partial class Program
                 }
                 else lines.Add(left);
             }
+            lines.AddRange(preview.Select(line => Paint(ConsoleColor.Cyan, line)));
             if (_ui.Spacing == "comfortable" || status.Length > 0) lines.Add(TerminalFrame.HumanText(status));
             lines.Add(editing ? " Filter: " + editBuffer + "▏  Enter apply · Esc cancel"
                 : ShortFooter(width, "browser.help", $"Enter details · {KeyBindings.Hint("browser.filter")} filter · {KeyBindings.Hint("files.sort")} sort", "Esc close"));

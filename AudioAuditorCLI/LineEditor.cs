@@ -531,13 +531,15 @@ namespace AudioQualityChecker.CLI
             return (start, index, line[start..cursor].Replace("\"", ""));
         }
 
+        private static string ExpandHome(string text) => text.StartsWith('~') && !OperatingSystem.IsWindows()
+            ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + text[1..] : text;
+
         internal static List<string> PathCandidates(string text)
         {
             var result = new List<string>();
             try
             {
-                string expanded = text.StartsWith('~') && !OperatingSystem.IsWindows()
-                    ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + text[1..] : text;
+                string expanded = ExpandHome(text);
                 bool endsWithSeparator = expanded.EndsWith(Path.DirectorySeparatorChar) || expanded.EndsWith(Path.AltDirectorySeparatorChar);
                 string dirPart = endsWithSeparator ? expanded : Path.GetDirectoryName(expanded) ?? "";
                 string prefix = endsWithSeparator ? "" : Path.GetFileName(expanded);
@@ -577,14 +579,46 @@ namespace AudioQualityChecker.CLI
             return first[..length];
         }
 
+        /// <summary>
+        /// The word Tab completes. A path may have unquoted spaces, because commands accept it that way, and a
+        /// folder followed by a space still means that folder rather than a new word in the current directory.
+        /// </summary>
+        private static (int Start, int Index, string Text) CompletionWord(string line, int cursor, bool pathsOnly)
+        {
+            var word = CurrentWord(line, cursor);
+            bool finished = cursor == line.Length && line.EndsWith(' ');
+            var last = finished ? CurrentWord(line, line.TrimEnd(' ').Length) : word;
+            bool startsWithPath = pathsOnly || (!line.Contains('"') && line.TrimStart().Split(' ')[0] is var first && HasSeparator(first));
+            string typed = line[..cursor];
+            if (typed.Contains('"'))
+                return finished && (last.Index > 0 || pathsOnly) && IsFinishedFolder(last.Text) ? last with { Text = last.Text + Path.DirectorySeparatorChar } : word;
+
+            var starts = Enumerable.Range(0, cursor).Where(i => typed[i] != ' ' && (i == 0 || typed[i - 1] == ' ')).Skip(startsWithPath ? 0 : 1).ToList();
+            if (finished)
+                foreach (int start in starts)
+                    if (typed[start..].TrimEnd(' ') is var folder && IsFinishedFolder(folder))
+                        return (start, 1, folder + Path.DirectorySeparatorChar);
+            if (typed.EndsWith(' ') && cursor < line.Length) return word; // between two words
+            foreach (int start in starts)
+                if (typed[start..] is var path && path.Contains(' ') && !path.StartsWith('-') && PathCandidates(path).Count > 0)
+                    return (start, 1, path);
+            return word;
+        }
+
+        private static bool HasSeparator(string text) => text.Contains('/') || text.Contains(Path.DirectorySeparatorChar);
+
+        private static bool IsFinishedFolder(string text) =>
+            text.Length > 0 && !Path.EndsInDirectorySeparator(text) && Directory.Exists(ExpandHome(text));
+
         private void Complete(StringBuilder buffer, ref int cursor, bool pathsOnly, bool listCandidates)
         {
             string line = buffer.ToString();
-            var (start, index, text) = CurrentWord(line, cursor);
-            bool command = index == 0 && !pathsOnly;
+            var (start, index, text) = CompletionWord(line, cursor, pathsOnly);
+            bool openFolder = line.EndsWith(' ') && start < cursor && Path.EndsInDirectorySeparator(text);
+            bool command = index == 0 && !pathsOnly && !HasSeparator(text);
             string commandWord = Tokenize(line) is { Count: > 0 } tokens ? tokens[0].Text : "";
             bool flag = !command && !pathsOnly && text.StartsWith('-') && OptionsFor?.Invoke(commandWord) is not null;
-            var candidates = command
+            var candidates = openFolder ? [text] : command
                 ? _commands.Where(c => c.StartsWith(text, StringComparison.OrdinalIgnoreCase)).ToList()
                 : flag
                     ? OptionsFor!(commandWord)!.Where(o => o.StartsWith(text, StringComparison.OrdinalIgnoreCase))
@@ -601,18 +635,21 @@ namespace AudioQualityChecker.CLI
                 {
                     // One flag per line with what it does, taken from the command's help screen.
                     int column = Math.Min(candidates.Max(c => c.Length) + 3, width / 2);
-                    foreach (string option in candidates.Take(60))
+                    foreach (string option in candidates)
                     {
                         string? help = FlagHelp?.Invoke(commandWord, option);
                         string row = "  " + option.PadRight(column) + (help ?? "");
                         Console.WriteLine(row.Length <= width ? row : row[..(width - 1)] + "…");
                     }
-                    if (candidates.Count > 60) Console.WriteLine($"… and {candidates.Count - 60} more");
                     return;
                 }
+                int rows;
+                try { rows = Math.Max(5, Console.WindowHeight - 4); } catch (IOException) { rows = 20; }
                 var names = candidates.Select(c => command ? c : Path.GetFileName(c.TrimEnd(Path.DirectorySeparatorChar)) + (c.EndsWith(Path.DirectorySeparatorChar) ? Path.DirectorySeparatorChar : "")).Take(200).ToList();
                 int cell = Math.Min(names.Max(n => n.Length) + 2, width);
                 int perLine = Math.Max(1, width / cell);
+                // Keep the list on one screen, so the command being typed stays in view.
+                if (names.Count > rows * perLine) names.RemoveRange(rows * perLine, names.Count - rows * perLine);
                 for (int i = 0; i < names.Count; i++)
                 {
                     Console.Write(names[i].PadRight(cell));

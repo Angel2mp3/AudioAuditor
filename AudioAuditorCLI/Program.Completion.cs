@@ -34,22 +34,22 @@ partial class Program
             + " --profile --view --cpu --memory --threads --format --from-report --output --columns --sort --filter --status --strict --fail-on --rip-log"
             + " --bitrate --quality --overwrite --no-metadata --decode-hdcd --delete-original --dry-run --yes --recursive --no-recursive"
             + " --style --pattern --folder-mode --folder-pattern --conflict --no-track-numbers --rename-clean --name-case --spaces --strip-featuring --track-padding --find --replace --include-review"),
-        ("results", "", "--view --sort --columns --browse --verbose"),
+        ("results", "", "--view --sort --columns --browse --verbose --display --wrap --no-truncate"),
         ("browse", "", "--view"),
         ("scan", "", AnalysisToggleOptions + " --checkpoint --cpu --eta --integrity --json --jsonl --memory --no-eta --no-integrity --no-recursive "
             + "--recursive --resume --rip-log --status --strict --threads --truehd-presentation --truehd-track --verbose --changed --no-tips --no-fun --no-config --defaults --no-update-check "
-            + "--sort --filter --columns --fail-on --profile --view"),
+            + "--sort --filter --columns --fail-on --profile --view --display --wrap --no-truncate"),
         ("export", "", AnalysisToggleOptions.Replace(" --cosmic", "").Replace(" --openai --resemble", "") + " --cpu --format --from-report --memory --no-recursive --output --recursive --rip-log --status --strict --threads --sort --filter --columns --fail-on --profile --view"),
         ("report", "diff", "--allow-report-network --format --from-report --json --output --status --strict --sort --filter --columns --fail-on --view"),
         ("stats", "", "--from --json --overwrite --png --to"),
         ("files", "copy move playlist", "--dry-run --json --no-recursive --output --overwrite --yes"),
-        ("compare", "", "--difference --height --json --linear --output --spectrogram --width"),
+        ("compare", "", "--difference --exact --height --json --linear --output --spectrogram --width"),
         ("lookup", "", "--custom-url --json --region --region-aware --service"),
         ("favorites", "list add remove up down", "--json"),
         ("sheetmusic", "", "--json"),
         ("metadata", "show set enrich remove-cover save-cover strip backups restore clean import copy transfer write-analysis batch",
             "--acoustid --album --album-artist --all --api-key --artist --backup --bpm --comment --composer --conductor --copyright --cover "
-            + "--deezer --disc --disc-count --discogs-token --dry-run --fanarttv-key --genre --grouping --include-uncertain --lyrics --newest "
+            + "--deezer --disc --disc-count --discogs-token --dry-run --fanarttv-key --genre --grouping --include-uncertain --input --lyrics --match --newest "
             + "--no-recursive --spotify-id --spotify-secret --streaming-link --theaudiodb --title --track --track-count --year --yes --youtube-key"),
         ("info", "", AnalysisToggleOptions),
         ("spectrogram", "", "--allow-report-network --ceiling --channel --colormap --cpu --cue-tracks --cutoff --difference --dry-run --end "
@@ -58,8 +58,9 @@ partial class Program
         ("rename", "", "--conflict --dry-run --find --folder-mode --folder-pattern --include-review --name-case --no-recursive --no-track-numbers "
             + "--pattern --rename-clean --replace --spaces --strip-featuring --style --track-padding --yes"),
         ("convert", "", "--bitrate --decode-hdcd --delete-original --dry-run --format --json --no-metadata --no-recursive --output --overwrite --quality --threads --yes"),
-        ("replaygain", "", "--dry-run --json --no-backup --no-recursive --threads --yes"),
-        ("duplicates", "", "--by --no-recursive"),
+        ("replaygain", "", "--album-gain --dry-run --json --no-backup --no-recursive --threads --yes"),
+        ("duplicates", "", "--by --json --no-recursive"),
+        ("baseline", "save check accept forget", "--json --no-recursive"),
         ("identify", "", "--api-key --apply"),
         ("checklog", "", "--json"),
         ("ai-capabilities", "", ""),

@@ -42,6 +42,10 @@ namespace AudioQualityChecker.CLI
                 }
             }
 
+            // Windows starts elevated and some shell-launched programs in System32, where Tab, ls and the file picker are no use.
+            if (isWindows && string.Equals(Directory.GetCurrentDirectory(), Environment.SystemDirectory, StringComparison.OrdinalIgnoreCase)
+                && Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) is { Length: > 0 } home && Directory.Exists(home))
+                Directory.SetCurrentDirectory(home);
             string lastPath = Directory.GetCurrentDirectory();
             _interactiveSession = true;
             _lineEditor = new LineEditor(AppPaths.AppDataPath("cli-history.txt"), InteractiveCommands);
@@ -92,7 +96,7 @@ namespace AudioQualityChecker.CLI
                 // rejoin when nothing was quoted — quoting is how you pass two separate paths,
                 // and merging those into one would be a worse bug than the one being fixed.
                 if (!input.Contains('"'))
-                    parts = RejoinArgs(parts);
+                    parts = RejoinArgs(JoinLeadingPath(parts));
 
                 using var cachePolicy = new CliCacheScope(parts, useConfig);
                 using var uiDefaults = new CommandUiDefaults(!useConfig || HasGlobalSwitch(parts, "--no-config") || HasGlobalSwitch(parts, "--resume"));
@@ -111,6 +115,7 @@ namespace AudioQualityChecker.CLI
                 if (parts.Length == 0) continue;
 
                 string cmd = parts[0].ToLowerInvariant();
+                using var interruptGuard = new PromptInterruptGuard();
                 try
                 {
                 if (!_runningReviewedCommand && CanUseLiveTerminal() && MissingGuidedChoices(parts)
@@ -284,6 +289,10 @@ namespace AudioQualityChecker.CLI
                         RunDuplicates(parts.Skip(1).ToArray());
                         break;
 
+                    case "baseline":
+                        RunBaseline(parts.Skip(1).ToArray());
+                        break;
+
                     case "identify" or "id":
                         if (parts.Length < 2)
                         {
@@ -377,12 +386,13 @@ namespace AudioQualityChecker.CLI
                         }
                         else
                         {
-                            ColorWriteLine(ConsoleColor.Yellow, $"  Unknown command: {cmd}.{DidYouMean(cmd, InteractiveCommands)} Type 'help' for available commands.");
+                            ColorWriteLine(ConsoleColor.Yellow, $"  Unknown command: {TerminalFrame.HumanText(parts[0])}.{DidYouMean(cmd, InteractiveCommands)} Type 'help' for available commands.");
                         }
                         break;
                 }
 
                 }
+                catch (OperationCanceledException) { Console.WriteLine("  Cancelled."); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or System.Text.Json.JsonException)
                 { Error(error.Message); }
                 Console.WriteLine();
@@ -398,7 +408,7 @@ namespace AudioQualityChecker.CLI
             "profile", "view", "recent", "guide", "user-guide", "cache", "whats-new",
             "scan", "analyze", "info", "export", "report", "stats", "files", "compare", "lookup", "favorites",
             "sheetmusic", "truehd", "ffmpeg", "metadata", "spectrogram", "rename", "convert", "replaygain",
-            "duplicates", "identify", "checklog", "search", "results", "browse", "open", "history", "path", "cd", "ls",
+            "duplicates", "baseline", "identify", "checklog", "search", "results", "browse", "open", "history", "path", "cd", "ls",
             "clear", "version", "credits", "ai-capabilities", "selfcheck", "mdct-scan", "config", "theme", "autoscroll", "updates", "watch", "completion",
             "keys", "menu", "settings", "pick", "help", "exit"
         };
@@ -446,6 +456,7 @@ namespace AudioQualityChecker.CLI
     convert <path>       Convert formats with a preview; originals are kept by default
     replaygain <path>    Preview and write track loudness tags
     duplicates <path>    Find duplicate tracks in a folder
+    baseline <cmd> <path>  Save, check, accept or forget audio fingerprints
     identify <file>      Identify a track via AcoustID fingerprint
     checklog <path>      Score an EAC/XLD/whipper CD rip log (alias: riplog)
 
@@ -466,8 +477,9 @@ namespace AudioQualityChecker.CLI
     search               Open the search bar: type to filter, ↑↓ choose, Enter details
                          Tab, then o open · r reveal · c copy path · s spectrogram · t sort
     search <words>       List matching files (alias: /words). Filters: status:fake
-                         folder:<name> ext:flac is:ai is:clip is:stereo is:error is:mqa
-    results [-v]         Show the last scan or report again, grouped by folder
+                         folder:<name> ext:flac artist:<name> is:ai is:clip bitrate<256
+                         A minus sign excludes: search remix -is:clip
+    results [-v]         Show the last scan or report. Use results --help for display options
     results --sort <key> Sort within each folder: cutoff, bitrate, status or name
     results --browse     Open the last results in the full-screen browser
     open <n|name>        Full details for row n of the last listing, or a file name
@@ -516,6 +528,15 @@ namespace AudioQualityChecker.CLI
         /// Splits interactive input respecting quoted strings.
         /// e.g. scan "C:\My Music\album" -v → ["scan", "C:\My Music\album", "-v"]
         /// </summary>
+        /// <summary>A path typed on its own is scanned; this keeps one with unquoted spaces in one piece.</summary>
+        internal static string[] JoinLeadingPath(string[] parts)
+        {
+            string[] words = parts.TakeWhile(part => !IsFlagToken(part)).ToArray();
+            string path = string.Join(' ', words);
+            return words.Length > 1 && !IsKnownCommand(words[0]) && (File.Exists(path) || Directory.Exists(path))
+                ? [path, .. parts.Skip(words.Length)] : parts;
+        }
+
         internal static string[] SplitInteractiveInput(string input)
         {
             var parts = new List<string>();

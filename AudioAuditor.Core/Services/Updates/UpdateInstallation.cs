@@ -103,12 +103,14 @@ public static class UpdateInstallation
 
     public static bool TryStart(StagedUpdate staged, bool restart, string[] arguments, bool allowElevation, bool manual = false, bool downloadPending = false)
     {
-        if (!OperatingSystem.IsWindows() || (!manual && !UpdatePreferences.Read().AutomaticUpdates)
+        if (!OperatingSystem.IsWindows() || !UpdatePreferences.Allowed(manual)
             || !CanRunHelper || !IsProductExecutable(staged.Product, staged.TargetExecutable)) return false;
         try
         {
             string source = Environment.ProcessPath!;
             if (!string.Equals(Path.GetFullPath(source), Path.GetFullPath(staged.TargetExecutable), StringComparison.OrdinalIgnoreCase)) return false;
+            using var lease = UpdateCoordinator.LockJobs();
+            if (UpdateCoordinator.ReadStaged(staged.Product, staged.TargetExecutable) != staged) return false;
             string folder = UpdateCoordinator.JobDirectory(staged.JobId);
             if (HasReparsePoint(folder)) return false;
             string runner = Path.Combine(folder, "runner.exe");
@@ -157,7 +159,7 @@ public static class UpdateInstallation
                 await Task.Delay(250, ct);
             }
             canRestart = true;
-            if (!request.Manual && !UpdatePreferences.Read().AutomaticUpdates) return 0;
+            if (!await UpdatePreferences.AllowedAsync(request.Manual, ct)) return 0;
             var manifest = UpdateCoordinator.ReadStagedManifest(staged);
             string packagePath = Path.Combine(folder, "package.exe");
             var package = manifest?.Packages.SingleOrDefault(package => package.Product == staged.Product && package.Kind == staged.Kind);
@@ -177,9 +179,12 @@ public static class UpdateInstallation
             var scope = Detect(staged.Product, staged.TargetExecutable);
             if ((scope == null ? "portable" : "installer") != staged.Kind) return Report(staged, false, "The installation changed. Download a new update.");
             UpdateApplyResult result;
+            if (!await UpdatePreferences.AllowedAsync(request.Manual, ct)) return 0;
             if (scope == null) result = await ReplacePortableAsync(packagePath, staged.TargetExecutable, package, ct);
             else
             {
+                var expected = manifest!.Packages.SingleOrDefault(p => p.Product == staged.Product && p.Kind == "portable");
+                if (expected == null) return Report(staged, false, "The installer has no matching portable package.");
                 if (scope.AllUsers && !request.AllowElevation) return Report(staged, false, "Update deferred: run audioauditor update from an interactive terminal to approve the installed update.");
                 using var pinned = new FileStream(packagePath, FileMode.Open, FileAccess.Read, FileShare.Read);
                 if (!Convert.ToHexString(await SHA256.HashDataAsync(pinned, ct)).Equals(package.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -191,7 +196,7 @@ public static class UpdateInstallation
                 start.ArgumentList.Add("/NOCLOSEAPPLICATIONS"); start.ArgumentList.Add("/NORESTARTAPPLICATIONS");
                 start.ArgumentList.Add(scope.AllUsers ? "/ALLUSERS" : "/CURRENTUSER");
                 start.ArgumentList.Add("/DIR=" + scope.Directory);
-                ct.ThrowIfCancellationRequested();
+                if (!await UpdatePreferences.AllowedAsync(request.Manual, ct)) return 0;
                 canRestart = false;
                 Process? installerProcess;
                 try { installerProcess = Process.Start(start); }
@@ -206,14 +211,12 @@ public static class UpdateInstallation
                 // Cancellation must not release the pinned file or restart into a live installer.
                 await WaitForInstallerExitAsync(installer, ct);
                 canRestart = true;
-                var expected = manifest!.Packages.Single(package => package.Product == staged.Product && package.Kind == "portable");
                 result = new(installer.ExitCode is 0 or 3010 && await UpdateMetadata.VerifyPackageAsync(staged.TargetExecutable, expected, CancellationToken.None),
                     "The installer did not complete. The current installation may need a manual update.");
             }
             if (result.Applied)
             {
-                UpdateCoordinator.WriteAtomic(Path.Combine(folder, "completed"), []);
-                File.Delete(UpdateCoordinator.PendingPath(staged.Product, staged.TargetExecutable));
+                UpdateCoordinator.Complete(staged);
                 try { File.Delete(packagePath); } catch { }
             }
             return Report(staged, result.Applied, result.Applied ? "Update installed." : result.Message);

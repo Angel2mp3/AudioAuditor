@@ -28,7 +28,7 @@ public partial class MainWindow
         Dispatcher.InvokeAsync(() =>
         {
             if (!_mainWindowClosed && !_player.IsPlaying && !_player.IsPaused)
-                StatusText.Text = "Audio output stopped. Check the audio device and press Play to retry.";
+                StatusText.Text = AudioPlayer.FailureMessage(e.Exception);
         });
     }
 

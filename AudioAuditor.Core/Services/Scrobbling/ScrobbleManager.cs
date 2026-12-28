@@ -16,14 +16,24 @@ namespace AudioQualityChecker.Services.Scrobbling
         private readonly List<IScrobbler> _scrobblers = new();
         private readonly HashSet<string> _blacklist = new(StringComparer.OrdinalIgnoreCase);
         private readonly object _lock = new();
-        private CancellationTokenSource _cts = new();
+        private readonly CancellationTokenSource _cts = new();
 
         // Threshold settings — set by the host app on load and whenever the user changes them.
         // 0 disables that threshold; both can be active (whichever fires first wins).
         public int ScrobbleAtPercent { get; set; } = 50;
         public int ScrobbleAtSeconds { get; set; } = 240;
         public int MinScrobbleTrackSeconds { get; set; } = 30;
-        public bool PauseScrobbling { get; set; }
+        public bool PauseScrobbling
+        {
+            get => _paused;
+            set
+            {
+                bool resumed = _paused && !value;
+                _paused = value;
+                if (resumed) _ = Task.Run(() => { foreach (var s in Snapshot()) Deliver(s, announce: false); });
+            }
+        }
+        private volatile bool _paused;
 
         // Per-track session state
         private ScrobbleTrack? _currentTrack;
@@ -56,10 +66,154 @@ namespace AudioQualityChecker.Services.Scrobbling
             {
                 string? error = t.IsFaulted
                     ? t.Exception?.GetBaseException().Message
-                    : scrobbler.LastError;
-                if (!string.IsNullOrEmpty(error))
+                    : (t as Task<ScrobbleResult>)?.Result is { Outcome: not (ScrobbleOutcome.Sent or ScrobbleOutcome.Skipped) } result ? result.Message : null;
+                if (!string.IsNullOrEmpty(error) && !_disposed)
                     SubmissionFailed?.Invoke(this, $"{scrobbler.ServiceName} {op} failed: {error}");
-            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }, CancellationToken.None, TaskContinuationOptions.NotOnCanceled, TaskScheduler.Default);
+        }
+
+        // ─── Delivery ───
+        // Every play is stored first and removed once the service has answered, so a lost connection,
+        // a crash or closing the app never loses one. A play that did arrive before a timeout is sent
+        // again with its original time, which is how the services recognise a repeat.
+
+        private readonly ScrobbleQueue _queue;
+        private readonly Dictionary<IScrobbler, Delivery> _deliveries = new();
+        private volatile bool _disposed;
+
+        /// <summary>Pause after each failed attempt; the last one repeats. A new play is always tried at once.</summary>
+        internal TimeSpan[] RetryDelays { get; init; } =
+            { TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15), TimeSpan.FromHours(1) };
+
+        /// <summary>Gap between stored plays, to stay below the services' request limits.</summary>
+        internal TimeSpan SendGap { get; init; } = TimeSpan.FromMilliseconds(400);
+
+        public ScrobbleManager() : this(AppPaths.AppDataPath("unsent_scrobbles.json")) { }
+        internal ScrobbleManager(string queuePath) => _queue = new ScrobbleQueue(queuePath);
+
+        private sealed class Delivery
+        {
+            public bool Running, Again;
+            public int Failures;
+            public Timer? Timer;
+            public (string Name, string Secret, string? Destination)? Account;
+        }
+
+        /// <summary>Plays that are stored and not delivered yet, over all services.</summary>
+        public int UnsentCount => Snapshot().Sum(s => _queue.For(s.ServiceName, s.QueueDestination).Count);
+
+        private void Submit(ScrobbleTrack track, DateTimeOffset playedAt)
+        {
+            // Settings can change before the background write runs.
+            var targets = Snapshot().Where(s => s.IsEnabled && s.IsAuthenticated)
+                .Select(s => (Service: s, Destination: s.QueueDestination)).ToArray();
+            _ = Task.Run(() =>
+            {
+                foreach (var (s, destination) in targets)
+                {
+                    if (!string.IsNullOrWhiteSpace(track.Artist) && !string.IsNullOrWhiteSpace(track.Title))
+                        _queue.Add(new(s.ServiceName, track.Artist, track.Title, track.Album, track.DurationSeconds, playedAt.ToUnixTimeSeconds())
+                            { Destination = destination });
+                    Deliver(s, announce: true);
+                }
+            });
+        }
+
+        private void Deliver(IScrobbler scrobbler, bool announce)
+        {
+            lock (_lock)
+            {
+                if (_disposed || !_scrobblers.Contains(scrobbler)) return;
+                if (!_deliveries.TryGetValue(scrobbler, out var state)) _deliveries[scrobbler] = state = new();
+                if (state.Running) { state.Again = true; return; }
+                state.Running = true;
+                _ = DeliverAsync(scrobbler, state, announce, _cts.Token);
+            }
+        }
+
+        private async Task DeliverAsync(IScrobbler scrobbler, Delivery state, bool announce, CancellationToken ct)
+        {
+            await Task.Yield();
+            bool failed = false, sent = false;
+            string? problem = null;
+            try
+            {
+                var tried = new List<PendingScrobble>();
+                while (!ct.IsCancellationRequested && !PauseScrobbling && !AudioAuditorSettings.OfflineMode && scrobbler.IsEnabled && scrobbler.IsAuthenticated
+                    && _queue.For(scrobbler.ServiceName, scrobbler.QueueDestination).FirstOrDefault(p => !tried.Any(p.IsSame)) is { } play)
+                {
+                    if (tried.Count > 0) await Task.Delay(SendGap, ct).ConfigureAwait(false);
+                    tried.Add(play);
+                    ScrobbleResult result;
+                    try { result = await scrobbler.SendQueuedAsync(play, ct).ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { result = new(ScrobbleOutcome.Retry, ex.GetBaseException().Message); }
+                    if (ct.IsCancellationRequested) return;
+                    if (result.Outcome == ScrobbleOutcome.Skipped) break;
+                    if (result.Outcome is ScrobbleOutcome.Sent or ScrobbleOutcome.Rejected)
+                    {
+                        _queue.Remove(play);
+                        sent |= result.Outcome == ScrobbleOutcome.Sent;
+                        if (result.Outcome == ScrobbleOutcome.Rejected)
+                            problem = $"{scrobbler.ServiceName} scrobble failed: {result.Message}";
+                        continue;
+                    }
+                    _queue.MarkFailed(play);
+                    failed = true;
+                    problem = result.Outcome == ScrobbleOutcome.SignIn
+                        ? $"{scrobbler.ServiceName} scrobble failed: {result.Message}. Sign in again in Settings; plays are saved until then."
+                        : announce ? $"{scrobbler.ServiceName} scrobble failed: {result.Message}. The play is saved and will be sent later." : null;
+                    break;
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { problem = $"{scrobbler.ServiceName} scrobble failed: {ex.Message}"; failed = true; }
+            finally
+            {
+                bool again;
+                lock (_lock)
+                {
+                    state.Running = false;
+                    again = state.Again; state.Again = false;
+                    state.Timer?.Dispose(); state.Timer = null;
+                    if (sent) state.Failures = 0;
+                    if (failed && !_disposed)
+                    {
+                        var delay = RetryDelays[Math.Min(state.Failures++, RetryDelays.Length - 1)];
+                        state.Timer = new Timer(_ => Deliver(scrobbler, announce: false), null, delay, Timeout.InfiniteTimeSpan);
+                    }
+                }
+                if (!_disposed)
+                {
+                    if (problem != null) SubmissionFailed?.Invoke(this, problem);
+                    if (sent) StateChanged?.Invoke(this, EventArgs.Empty);
+                    if (again) Deliver(scrobbler, announce: true);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Call after the accounts or the scrobbling options were set. Sends stored plays, and forgets the
+        /// ones of an account that was signed out or replaced, so they never reach someone else's profile.
+        /// </summary>
+        public void ApplyAccounts()
+        {
+            foreach (var s in Snapshot())
+            {
+                (string Name, string Secret, string? Destination)? account =
+                    s.IsAuthenticated ? (s.Username ?? "", s.AccountSecret, s.QueueDestination) : null, previous;
+                lock (_lock)
+                {
+                    if (!_deliveries.TryGetValue(s, out var state)) _deliveries[s] = state = new();
+                    previous = state.Account; state.Account = account;
+                }
+                // Only a change seen while running counts: a locked credential store at start-up also looks signed out.
+                // The name is optional text for some services, so a renewed token counts as the same account only under the same name.
+                if (previous is { } old && (account is not { } now || old.Destination != now.Destination ||
+                    old.Secret != now.Secret && !(old.Name.Length > 0 && old.Name.Equals(now.Name, StringComparison.OrdinalIgnoreCase))))
+                    _queue.Clear(s.ServiceName, old.Destination);
+                if (account != null) _ = Task.Run(() => Deliver(s, announce: false));
+            }
+            RaiseStateChanged();
         }
 
         public void Register(IScrobbler scrobbler)
@@ -106,16 +260,14 @@ namespace AudioQualityChecker.Services.Scrobbling
 
         public bool IsBlacklisted(string? artist, string? title)
         {
-            string key = MakeKey(artist, title);
-            if (string.IsNullOrEmpty(key)) return false;
-            lock (_lock) return _blacklist.Contains(key);
+            lock (_lock) return Keys(artist, title).Any(_blacklist.Contains);
         }
 
         public void OnTrackStarted(AudioFileInfo file, double durationSeconds)
         {
             if (file == null) return;
             var track = new ScrobbleTrack(
-                Artist: file.Artist ?? "",
+                Artist: FirstArtist(file.Artist),
                 Title: file.Title ?? "",
                 Album: file.Album ?? "",
                 DurationSeconds: durationSeconds);
@@ -124,7 +276,7 @@ namespace AudioQualityChecker.Services.Scrobbling
             _currentTrackStartedAt = DateTimeOffset.UtcNow;
             _maxPositionReached = 0;
             _alreadyScrobbled = false;
-            _suppressedThisPlay = IsBlacklisted(track.Artist, track.Title);
+            _suppressedThisPlay = IsBlacklisted(file.Artist, track.Title);
             StateChanged?.Invoke(this, EventArgs.Empty);
 
             // Now playing notification (best effort, fire-and-forget)
@@ -139,7 +291,7 @@ namespace AudioQualityChecker.Services.Scrobbling
         public void OnPositionUpdate(double positionSeconds)
         {
             if (_currentTrack == null || _alreadyScrobbled || _suppressedThisPlay) return;
-            if (PauseScrobbling) return;
+            if (PauseScrobbling || AudioAuditorSettings.OfflineMode) return;
 
             var t = _currentTrack;
             if (t.DurationSeconds < MinScrobbleTrackSeconds) return;
@@ -160,11 +312,7 @@ namespace AudioQualityChecker.Services.Scrobbling
 
             _alreadyScrobbled = true;
             StateChanged?.Invoke(this, EventArgs.Empty);
-            var ct = _cts.Token;
-            foreach (var s in Snapshot().Where(s => s.IsEnabled && s.IsAuthenticated))
-            {
-                Observe(s, s.ScrobbleAsync(t, _currentTrackStartedAt, ct), "scrobble");
-            }
+            Submit(t, _currentTrackStartedAt);
         }
 
         public void OnTrackEnded()
@@ -185,14 +333,11 @@ namespace AudioQualityChecker.Services.Scrobbling
         /// <summary>User-triggered scrobble of the current track regardless of threshold.</summary>
         public void ScrobbleNow()
         {
-            if (_currentTrack == null || _alreadyScrobbled) return;
+            if (_currentTrack == null || _alreadyScrobbled || _suppressedThisPlay || PauseScrobbling
+                || AudioAuditorSettings.OfflineMode || !AnyEnabled) return;
             _alreadyScrobbled = true;
-            var t = _currentTrack;
-            var ct = _cts.Token;
-            foreach (var s in Snapshot().Where(s => s.IsEnabled && s.IsAuthenticated))
-            {
-                Observe(s, s.ScrobbleAsync(t, _currentTrackStartedAt, ct), "scrobble");
-            }
+            StateChanged?.Invoke(this, EventArgs.Empty);
+            Submit(_currentTrack, _currentTrackStartedAt);
         }
 
         /// <summary>Skip scrobbling for just the current play (does not blacklist).</summary>
@@ -215,9 +360,8 @@ namespace AudioQualityChecker.Services.Scrobbling
         public void UnblacklistCurrent()
         {
             if (_currentTrack == null) return;
-            string key = MakeKey(_currentTrack.Artist, _currentTrack.Title);
-            if (string.IsNullOrEmpty(key)) return;
-            lock (_lock) _blacklist.Remove(key);
+            lock (_lock)
+                foreach (string key in Keys(_currentTrack.Artist, _currentTrack.Title)) _blacklist.Remove(key);
             _suppressedThisPlay = false;
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -228,6 +372,13 @@ namespace AudioQualityChecker.Services.Scrobbling
             return IsBlacklisted(_currentTrack.Artist, _currentTrack.Title);
         }
 
+        // The services keep one artist per play; the full list of names would start a new artist page there.
+        private static string FirstArtist(string? artist) => (artist ?? "").Split("; ")[0].Trim();
+
+        /// <summary>The names a blocked song may be stored under. Earlier versions kept only the part before a separator.</summary>
+        private static IEnumerable<string> Keys(string? artist, string? title) =>
+            new[] { artist, FirstArtist(artist), (artist ?? "").Split('/', ';')[0] }.Select(name => MakeKey(name, title)).Where(key => key.Length > 0).Distinct();
+
         private static string MakeKey(string? artist, string? title)
         {
             if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(title)) return "";
@@ -236,13 +387,13 @@ namespace AudioQualityChecker.Services.Scrobbling
 
         public void Dispose()
         {
+            _disposed = true;
             try { _cts.Cancel(); } catch { }
-            _cts.Dispose();
-            _cts = new CancellationTokenSource();
 
             IScrobbler[] toDispose;
             lock (_lock)
             {
+                foreach (var state in _deliveries.Values) state.Timer?.Dispose();
                 toDispose = _scrobblers.ToArray();
                 _scrobblers.Clear();
             }

@@ -58,7 +58,10 @@ public sealed class PlaylistAudioAccess
                 if (!uri.IsFile) return null;
                 entry = uri.LocalPath;
             }
-            if (!ReportAudioAccess.TryClassify(entry, out _)) return null;
+            if (!ReportAudioAccess.TryClassify(entry, out string? share)) return null;
+            // Unix path resolution can turn a UNC reference into a local filename.
+            // Mounted network shares have native absolute paths and still go through Allows.
+            if (!OperatingSystem.IsWindows() && share?.StartsWith(@"\\", StringComparison.Ordinal) == true) return null;
             string full = Path.GetFullPath(Path.Combine(baseDirectory, entry));
             if (!Allows(playlist, full)) return null;
             cancellation.ThrowIfCancellationRequested();

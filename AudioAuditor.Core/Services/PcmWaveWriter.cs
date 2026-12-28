@@ -21,7 +21,7 @@ internal static class PcmWaveWriter
             try
             {
                 using var original = TagLib.File.Create(metadataSource);
-                original.Tag.CopyTo(id3, overwrite: true);
+                TagFields.Of(original).CopyTo(id3, overwrite: true);
             }
             catch (TagLib.UnsupportedFormatException)
             {

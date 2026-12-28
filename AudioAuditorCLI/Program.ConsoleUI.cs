@@ -27,12 +27,33 @@ namespace AudioQualityChecker.CLI
         static IEnumerable<AudioFileInfo> ExpandCliCueRows(AudioFileInfo parent)
         {
             yield return parent;
-            if (_cliCueSheets.Count == 0) yield break;
-            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-            var seen = new HashSet<string>(comparer) { parent.FilePath };
+            foreach (var track in _cliCueRows.TryGetValue(parent, out var measured) ? measured
+                : BuildCliCueRows(parent, (sheet, seen) => CueVirtualTracks.Build(sheet, parent, seen)))
+                yield return track;
+        }
+
+        // Rows are expanded more than once per command (filters, --fail-on, output), but measured only here.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<AudioFileInfo, List<AudioFileInfo>> _cliCueRows = new();
+
+        static void MeasureCliCueRows(AudioFileInfo parent, IAnalysisSettings settings, int concurrency, CancellationToken token)
+        {
+            if (!_cliCueSheets.Any(sheet => sheet.ReferencesAudioFile(parent.FilePath))) return;
+            try
+            {
+                _cliCueRows.AddOrUpdate(parent, DecoderWorkers.RunAsync(
+                    ct => BuildCliCueRows(parent, (sheet, seen) => CueVirtualTracks.BuildMeasured(sheet, parent, settings, seen, _cliCacheEnabled, ct)),
+                    concurrency, AudioDefectScanner.ScanTimeBudget(false, true), token, Path.GetExtension(parent.FilePath)).GetAwaiter().GetResult());
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { /* Timed out: the tracks are listed as not checked. */ }
+        }
+
+        static List<AudioFileInfo> BuildCliCueRows(AudioFileInfo parent, Func<CueSheet, ICollection<string>, List<AudioFileInfo>> build)
+        {
+            var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal) { parent.FilePath };
+            var rows = new List<AudioFileInfo>();
             foreach (var sheet in _cliCueSheets.Where(s => s.ReferencesAudioFile(parent.FilePath)))
-                foreach (var track in CueVirtualTracks.Build(sheet, parent, seen))
-                    if (seen.Add(track.FilePath)) yield return track;
+                rows.AddRange(build(sheet, seen).Where(track => seen.Add(track.FilePath)));
+            return rows;
         }
 
         static List<string> CollectFiles(List<string> paths, bool recursive)
@@ -47,7 +68,7 @@ namespace AudioQualityChecker.CLI
             return incomplete && paths.Any(Directory.Exists) ? 2 : 1;
         }
 
-        static List<string> CollectFiles(List<string> paths, bool recursive, out bool incomplete, out List<string> inputFiles, bool allowArchives = true, bool allowCue = false)
+        static List<string> CollectFiles(List<string> paths, bool recursive, out bool incomplete, out List<string> inputFiles, bool allowArchives = true, bool allowCue = false, bool writing = true)
         {
             _cliCueSheets.Clear();
             var files = new List<string>();
@@ -83,7 +104,7 @@ namespace AudioQualityChecker.CLI
                 }
                 if (ext.Equals(".cue", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (!allowCue) { if (explicitInput) Warn(path, "virtual CUE tracks are not writable targets"); return; }
+                    if (!allowCue) { if (explicitInput) Warn(path, writing ? "virtual CUE tracks are not writable targets" : "CUE sheets are not supported here; give the audio file or its folder"); return; }
                     if (!expandedSources.Add(path)) return;
                     sources.Add(path);
                     if (new FileInfo(path).Length > 8L * 1024 * 1024) { Warn(path, "cue sheet exceeds 8 MiB"); return; }
@@ -93,7 +114,7 @@ namespace AudioQualityChecker.CLI
                     foreach (string source in sheet.AudioFilePaths) AddFile(source, explicitInput: true, depth + 1);
                     return;
                 }
-                if (!allowArchives && ArchiveExtensions.Contains(ext)) { Warn(path, "archives are not writable targets"); return; }
+                if (!allowArchives && ArchiveExtensions.Contains(ext)) { Warn(path, writing ? "archives are not writable targets" : "archives are not supported here; extract the files first"); return; }
                 if (!allowArchives && IsExtractedScanPath(path)) { Warn(path, "temporary archive entries are not writable targets"); return; }
                 if (SupportedExtensions.Contains(ext) || ArchiveExtensions.Contains(ext)) sources.Add(path);
                 if (SupportedExtensions.Contains(ext)) files.Add(path);
@@ -127,6 +148,7 @@ namespace AudioQualityChecker.CLI
 
             while (directories.TryPop(out var directory))
             {
+                if (_commandInterrupted) throw new OperationCanceledException();
                 try
                 {
                     // Walk the target once, including junctions that point back to an ancestor.
@@ -176,6 +198,34 @@ namespace AudioQualityChecker.CLI
         static int ScanExitCode(bool strict, bool discoveryIncomplete, IReadOnlyCollection<AudioFileInfo> results, string[]? failOn = null) =>
             strict && (discoveryIncomplete || results.Any(r => !string.IsNullOrEmpty(r.ErrorMessage)) || HasIncompleteEvidence(results)) ? 2
             : failOn != null && results.SelectMany(ExpandCliCueRows).Any(r => MatchesFailOn(r, failOn)) ? 3 : 0;
+
+        static volatile bool _commandInterrupted;
+
+        /// <summary>
+        /// Keeps the prompt open when Ctrl+C arrives before a command has set up its own cancellation, such as while
+        /// files are still being collected. A second Ctrl+C closes the program if the command does not handle it.
+        /// </summary>
+        private sealed class PromptInterruptGuard : IDisposable
+        {
+            public PromptInterruptGuard()
+            {
+                _commandInterrupted = false;
+                Console.CancelKeyPress += Interrupt;
+            }
+
+            private static void Interrupt(object? sender, ConsoleCancelEventArgs e)
+            {
+                if (_commandInterrupted) return;
+                _commandInterrupted = true;
+                e.Cancel = true;
+            }
+
+            public void Dispose()
+            {
+                Console.CancelKeyPress -= Interrupt;
+                _commandInterrupted = false;
+            }
+        }
 
         private sealed class CommandCancellation : IDisposable
         {
@@ -361,6 +411,7 @@ namespace AudioQualityChecker.CLI
                 pauseEvent.Set();
             };
             Console.CancelKeyPress += cancelHandler;
+            if (_commandInterrupted) cts.Cancel();
             bool isPaused = false;
             int helpVisible = 0;
             object consoleLock = new();
@@ -682,6 +733,7 @@ namespace AudioQualityChecker.CLI
                             if (_cliCacheEnabled && completedAnalysis && source is { } analyzed && analyzed.IsCurrent())
                                 ScanCacheService.Set(result, cacheFingerprint, analyzed.Length, analyzed.LastWriteUtc);
                         }
+                        MeasureCliCueRows(result, analysisSettings, physicalConcurrency, cts.Token);
                         if (!string.IsNullOrEmpty(result.ErrorMessage)) Interlocked.Increment(ref failedCount);
                         switch (result.Status)
                         {
@@ -793,22 +845,39 @@ namespace AudioQualityChecker.CLI
         }
 
         static void PrintAnalysisResults(List<AudioFileInfo> results, bool verbose, IEnumerable<string>? inputs = null)
+            => WriteScanResults(results, inputs, new(verbose ? "verbose" : "compact", "legacy", !verbose && results.Count > CompactRowLimit));
+
+        static void PrintScanListing(List<AudioFileInfo> results, bool verbose, CommonFlags cf)
+            => WriteScanResults(results, cf.Paths, ResolveListing(_ui.Listing, cf.Listing, results.Count,
+                Console.IsOutputRedirected, verbose, cf.Columns != null));
+
+        static void WriteScanResults(List<AudioFileInfo> results, IEnumerable<string>? inputs, ListingPlan plan)
         {
             var roots = ResultRoots(inputs, results);
-            var listing = PrintGroupedRows(results, roots, verbose, flaggedOnly: !verbose && results.Count > CompactRowLimit);
+            var listing = PrintGroupedRows(results, roots, plan);
             RememberSession(results, roots, listing);
             PrintResultsSummary(results);
         }
 
         /// <summary>The detailed multi-line block for one file, as printed with --verbose.</summary>
         static void PrintResultBlock(AudioFileInfo r, bool verbose)
+            => WriteResultBlock(r, verbose, "legacy", 0);
+
+        static void WriteResultBlock(AudioFileInfo r, bool verbose, string wrap, int index)
         {
+                void HumanLine(string line) => ListingLine(line, wrap);
                 {
                     HumanLine(Symbols("───────────────────────────────────────"));
                     SetColor(StatusColor(r.Status));
-                    Console.Write($"  [{StatusTag(r.Status)}]");
+                    string prefix = index > 0 ? $"  {index} [{StatusTag(r.Status)}]" : $"  [{StatusTag(r.Status)}]";
+                    Console.Write(prefix);
                     ResetColor();
-                    HumanLine($" {TerminalFrame.HumanText(r.FileName)}");
+                    if (wrap == "legacy") HumanLine($" {TerminalFrame.HumanText(r.FileName)}");
+                    else
+                    {
+                        Console.Write(' ');
+                        PrintListingName(r.FileName, prefix.Length + 1, wrap);
+                    }
 
                     if (!string.IsNullOrEmpty(r.Title) || !string.IsNullOrEmpty(r.Artist))
                         HumanLine($"  {TerminalFrame.HumanText(r.Artist)} — {TerminalFrame.HumanText(r.Title)}");
@@ -869,7 +938,8 @@ namespace AudioQualityChecker.CLI
                     if (flags.Count > 0)
                         HumanLine($"  Flags:     {string.Join(" | ", flags)}");
                     // `info` always said why a file got its verdict; the scan details never did.
-                    if (r.Status != AudioStatus.Valid && r.QualityEvidence?.Summary is { Length: > 0 } why)
+                    if (r.Status != AudioStatus.Valid && r.QualityEvidence?.Summary is { Length: > 0 } why
+                        && (verbose || why != r.ErrorMessage))
                         HumanLine($"  Why:       {TerminalFrame.HumanText(why)}");
 
                     if (verbose)
@@ -960,7 +1030,11 @@ namespace AudioQualityChecker.CLI
             + (record.Confidence is double p ? $" ({p:P0})" : "");
 
         static void PrintDetailedInfo(AudioFileInfo r)
+            => WriteDetailedInfo(r, "legacy");
+
+        static void WriteDetailedInfo(AudioFileInfo r, string wrap)
         {
+            void HumanLine(string line) => ListingLine(line, wrap);
             HumanLine("Quality:          " + r.QualitySummary);
             var statusColor = r.Status switch
             {
@@ -985,9 +1059,16 @@ namespace AudioQualityChecker.CLI
             });
             ResetColor();
 
-            HumanLine($"File:             {TerminalFrame.HumanText(r.FileName)}");
+            if (wrap == "legacy") HumanLine($"File:             {TerminalFrame.HumanText(r.FileName)}");
+            else
+            {
+                const string label = "File:             ";
+                Console.Write(label);
+                PrintListingName(r.FileName, label.Length, wrap);
+            }
             HumanLine($"Path:             {TerminalFrame.HumanText(r.FilePath)}");
             HumanLine($"Extension:        {TerminalFrame.HumanText(r.Extension)}");
+            if (r.ActualFormat.Length > 0) HumanLine($"Actual Format:    {r.ActualFormat}");
             if (r.CodecProfile.Length > 0) HumanLine($"Codec Profile:    {TerminalFrame.HumanText(r.CodecProfile)}");
             if (r.DolbyAudio?.Selected != null) HumanLine($"Surround:         {r.DolbyAudioDisplay}");
             HumanLine($"File Size:        {r.FileSize}");
@@ -1007,7 +1088,7 @@ namespace AudioQualityChecker.CLI
             if (r.MdctPeakRatio > 0)
                 HumanLine($"MDCT Alignment:   {r.MdctPeakRatio:F2}x ({r.MdctHypothesis})");
             Console.WriteLine();
-            HumanLine($"Clipping:         {r.ClippingDisplay}");
+            HumanLine($"Clipping:         {r.ClippingDisplay}{NotChecked(r.ClippingDisplay)}");
             if (r.HasClipping)
                 HumanLine($"Clip Samples:     {r.ClippingSamples:N0} ({r.ClippingPercentage:F3}%)");
             HumanLine($"Peak Level:       {(r.MaxSampleLevel > 0 ? $"{DisplayText.Decibels(r.MaxSampleLevelDb)} dBFS" : "-")}");
@@ -1034,10 +1115,10 @@ namespace AudioQualityChecker.CLI
             HumanLine($"Album Cover:      {(r.HasAlbumCover ? "Yes" : "No")}");
             if (r.IsAlac) HumanLine($"ALAC:             Yes");
             Console.WriteLine();
-            HumanLine($"Fake Stereo:      {r.FakeStereoDisplay}");
+            HumanLine($"Fake Stereo:      {r.FakeStereoDisplay}{NotChecked(r.FakeStereoDisplay)}");
             if (r.IsFakeStereo)
                 HumanLine($"Stereo Corr:      {r.StereoCorrelation:F4}");
-            HumanLine($"Silence:          {r.SilenceDisplay}");
+            HumanLine($"Silence:          {r.SilenceDisplay}{NotChecked(r.SilenceDisplay, " Use --silence.")}");
             if (r.TotalMidSilenceMs > 0) HumanLine($"Mid Silence:      {r.TotalMidSilenceMs:N0} ms");
             HumanLine($"Date Modified:    {r.DateModifiedDisplay}");
             HumanLine($"Date Created:     {r.DateCreatedDisplay}");
@@ -1050,7 +1131,7 @@ namespace AudioQualityChecker.CLI
                 HumanLine($"Cue End:          {r.CueEndTime}");
                 Console.WriteLine();
             }
-            HumanLine($"MQA:              {(r.IsMqa ? (r.IsMqaStudio ? "MQA Studio" : "MQA") : "No")}");
+            HumanLine($"MQA:              {(r.IsMqa ? (r.IsMqaStudio ? "MQA Studio" : "MQA") : r.MqaNotChecked ? "-" + NotChecked("-") : "No")}");
             if (r.IsMqa)
             {
                 HumanLine($"MQA Original SR:  {r.MqaOriginalSampleRate}");
@@ -1203,6 +1284,8 @@ namespace AudioQualityChecker.CLI
             writer.WriteLine();
         }
 
+        private static string NotChecked(string display, string hint = "") => display == "-" ? " — Not checked." + hint : "";
+
         static object CreateJsonResult(AudioFileInfo r) => new
             {
                 fileName = r.FileName,
@@ -1233,9 +1316,12 @@ namespace AudioQualityChecker.CLI
                 mdctBestOffset = r.MdctBestOffset,
                 trueHd = r.TrueHd,
                 codecProfile = r.CodecProfile,
+                actualFormat = r.ActualFormat.Length > 0 ? r.ActualFormat : null,
                 surround = r.DolbyAudio?.Selected != null ? r.DolbyAudioDisplay : null,
                 hasClipping = r.HasClipping,
                 clippingPercentage = Math.Round(r.ClippingPercentage, 4),
+                // hasClipping, hasExcessiveSilence, isFakeStereo and isMqa are false for a check that never ran.
+                checksNotRun = r.GetChecksNotRun(),
                 hasScaledClipping = r.HasScaledClipping,
                 scaledClippingPercentage = Math.Round(r.ScaledClippingPercentage, 4),
                 maxSampleLevel = Math.Round(r.MaxSampleLevel, 6),
@@ -1324,6 +1410,7 @@ namespace AudioQualityChecker.CLI
 
         struct CommonFlags
         {
+            public ListingRequest Listing;
             public int Threads;
             public int MemoryLimitMb;
             public bool Recursive;

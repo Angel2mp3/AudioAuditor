@@ -1,4 +1,5 @@
 using AudioQualityChecker.Models;
+using NAudio.Wave;
 
 namespace AudioQualityChecker.Services.Analysis;
 
@@ -25,7 +26,13 @@ internal static class SequentialFileAnalysis
     }
 
     internal static bool TryRun(AudioFileInfo info, AnalysisSettingsSnapshot settings, CancellationToken token, out bool optimized)
+        => TryRun(info, settings, token, out optimized, out _, out _, null);
+
+    internal static bool TryRun(AudioFileInfo info, AnalysisSettingsSnapshot settings, CancellationToken token, out bool optimized,
+        out bool mqaScanned, out MqaDetector.MqaResult? mqa, TagLib.File? tags)
     {
+        mqaScanned = false;
+        mqa = null;
         optimized = false;
         if (!IsEnabled)
             return false;
@@ -78,6 +85,7 @@ internal static class SequentialFileAnalysis
             var measured = new AudioFileInfo
             {
                 FilePath = info.FilePath,
+                ClippingNotChecked = true, SilenceNotChecked = true, FakeStereoNotChecked = true,
                 TrueHdSelection = info.TrueHdSelection,
                 Extension = info.Extension,
                 FileSizeBytes = info.FileSizeBytes,
@@ -89,7 +97,8 @@ internal static class SequentialFileAnalysis
                 Duration = info.Duration,
                 ReportedBitrate = info.ReportedBitrate,
                 IsAlac = info.IsAlac,
-                ContainerCodec = info.ContainerCodec
+                ContainerCodec = info.ContainerCodec,
+                ActualFormat = info.ActualFormat
             };
             if (measured.DurationSeconds <= 0)
             {
@@ -97,27 +106,23 @@ internal static class SequentialFileAnalysis
                 measured.Duration = AudioAnalyzer.FormatDuration(TimeSpan.FromSeconds(measured.DurationSeconds));
             }
 
-            int rate = source.WaveFormat.SampleRate, channels = source.WaveFormat.Channels;
-            var accumulator = new SpectralWindowAccumulator(rate, channels, settings);
-            var spectral = new SampleWindowCollector(positions, AudioAnalyzer.FftSize, channels, accumulator.Process);
-            double[]? optimizerSpectrum = null;
-            int optimizerFrames = AudioAnalyzer.FftSize * 4;
-            bool collectOptimizer = !AudioAnalyzer.IsLosslessFile(info) && source.TotalFrames >= optimizerFrames;
-            var optimizer = new SampleWindowCollector(collectOptimizer ? [(source.TotalFrames - optimizerFrames) / 2] : [], optimizerFrames, channels, buffer => optimizerSpectrum = OptimizerAnalysis.ComputeOptimizerSpectrum(buffer, channels));
-            var contributors = FullFileAnalysis.CreateContributors(measured, settings, rate, channels, token, source.Owner, source.WaveFormat);
-            using var timings = attempt == null ? null : AudioAnalyzer.PhaseTotals.Start(new[] { "decode", "channel-maxima", "spectral", "optimizer", "checkpoint", "sample-copy", "sample-validation", "spectral-complete" }
-                .Concat(contributors.Select(FullFileAnalysis.ContributorPhase)).ToArray());
-            using (var session = new SequentialAnalysisSession(source, source, source.TotalFrames, contributors, spectral, optimizer, settings.EnableSilenceDetection || settings.EnableDynamicRange, AudioAnalyzer.WaitIfPaused, token, source.ExactLength, timings))
+            int prefixRate = source.WaveFormat.SampleRate, prefixChannels = source.WaveFormat.Channels;
+            if (settings.EnableMqaDetection && info.Extension == ".wav" && info.BitsPerSample == 24
+                && prefixChannels == 2 && prefixRate is 44100 or 48000 && SameMqaReader(source.Owner)
+                && AudioAnalyzer.IsMqaSampleScanEligible(info))
+                source.CapturePrefix(prefixRate * 3 * prefixChannels);
+            optimized = Measure(measured, source, source.Owner, source.WaveFormat, source.TotalFrames, source.ExactLength, positions,
+                settings, attempt != null, token);
+            if (source.Prefix is { } prefix)
             {
-                if (settings.EnableBpmDetection)
-                    measured.TempoAnalysis = BpmEstimator.Analyze(session, measured.DurationSeconds, token);
-                session.Finish(measured);
+                try
+                {
+                    mqa = MqaDetector.DetectFromBuffer(info.FilePath, tags, prefix, source.Captured, token);
+                    mqaScanned = true;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { /* Retry through the independent sample reader. */ }
             }
-
-            using (timings?.Measure(7))
-                accumulator.Complete(measured);
-            if (optimizerSpectrum != null && measured.EffectiveFrequency != 0)
-                optimized = OptimizerAnalysis.CheckOptimizerArtifacts(optimizerSpectrum, rate, measured.EffectiveFrequency);
             token.ThrowIfCancellationRequested();
             Publish(measured, info, settings.EnableBpmDetection);
             if (attempt != null) attempt.Outcome = "completed";
@@ -132,12 +137,56 @@ internal static class SequentialFileAnalysis
         catch (Exception ex)
         {
             if (attempt != null) attempt.Outcome = "failed";
+            optimized = false;
             Report("compatibility-retry: " + ex.GetType().Name);
             return false;
         }
     }
 
-    private static void Publish(AudioFileInfo measured, AudioFileInfo info, bool bpm)
+    /// <summary>
+    /// Runs every sample-based check over one stretch of decoded audio, a whole file or a CUE track,
+    /// into <paramref name="measured"/>. Returns whether the optimizer pattern was found; throws when
+    /// the audio ends before the scheduled windows were read.
+    /// </summary>
+    internal static bool Measure(AudioFileInfo measured, ISampleProvider samples, object reader, WaveFormat format, long totalFrames,
+        bool exactLength, long[] positions, AnalysisSettingsSnapshot settings, bool timed, CancellationToken token)
+    {
+        int rate = format.SampleRate, channels = format.Channels;
+        var accumulator = new SpectralWindowAccumulator(rate, channels, settings);
+        var spectral = new SampleWindowCollector(positions, AudioAnalyzer.FftSize, channels, accumulator.Process);
+        double[]? optimizerSpectrum = null;
+        int optimizerFrames = AudioAnalyzer.FftSize * 4;
+        bool collectOptimizer = !AudioAnalyzer.IsLosslessFile(measured) && totalFrames >= optimizerFrames;
+        var optimizer = new SampleWindowCollector(collectOptimizer ? [(totalFrames - optimizerFrames) / 2] : [], optimizerFrames, channels, buffer => optimizerSpectrum = OptimizerAnalysis.ComputeOptimizerSpectrum(buffer, channels));
+        var contributors = FullFileAnalysis.CreateContributors(measured, settings, rate, channels, token, reader, format);
+        using var timings = !timed ? null : AudioAnalyzer.PhaseTotals.Start(new[] { "decode", "channel-maxima", "spectral", "optimizer", "checkpoint", "sample-copy", "sample-validation", "spectral-complete" }
+            .Concat(contributors.Select(FullFileAnalysis.ContributorPhase)).ToArray());
+        using (var session = new SequentialAnalysisSession(samples, NoOwner, totalFrames, contributors, spectral, optimizer, settings.EnableSilenceDetection, AudioAnalyzer.WaitIfPaused, token, exactLength, timings))
+        {
+            if (settings.EnableBpmDetection)
+                measured.TempoAnalysis = BpmEstimator.Analyze(session, measured.DurationSeconds, token);
+            session.Finish(measured);
+        }
+
+        using (timings?.Measure(7))
+            accumulator.Complete(measured);
+        return optimizerSpectrum != null && measured.EffectiveFrequency != 0
+            && OptimizerAnalysis.CheckOptimizerArtifacts(optimizerSpectrum, rate, measured.EffectiveFrequency);
+    }
+
+    // The caller keeps the decoder: a file may hold more audio than the stretch being measured.
+    private static readonly IDisposable NoOwner = new MemoryStream();
+
+    private static bool SameMqaReader(IDisposable reader)
+    {
+#if CROSS_PLATFORM
+        // The MQA fallback reopens through AnalysisDecoder after AudioFileReader declines the WAV.
+        if (reader is FfmpegWaveStream) return true;
+#endif
+        return reader is NAudio.Wave.AudioFileReader;
+    }
+
+    internal static void Publish(AudioFileInfo measured, AudioFileInfo info, bool bpm)
     {
         info.SampleRate = measured.SampleRate;
         info.Channels = measured.Channels;
@@ -145,8 +194,10 @@ internal static class SequentialFileAnalysis
         info.Duration = measured.Duration;
         info.EffectiveFrequency = measured.EffectiveFrequency;
         info.CutoffDropDb = measured.CutoffDropDb;
+        info.QuietEdge = measured.QuietEdge;
         info.AnalysisSampleRate = measured.AnalysisSampleRate;
         info.ActualBitrate = measured.ActualBitrate;
+        info.ReportedBitrate = measured.ReportedBitrate;
         info.EstimatedSourceBitrate = measured.EstimatedSourceBitrate;
         info.ClippingSamples = measured.ClippingSamples;
         info.ClippingPercentage = measured.ClippingPercentage;
@@ -157,6 +208,9 @@ internal static class SequentialFileAnalysis
         info.ScaledClippingPercentage = measured.ScaledClippingPercentage;
         info.StereoCorrelation = measured.StereoCorrelation;
         info.IsFakeStereo = measured.IsFakeStereo;
+        info.ClippingNotChecked = measured.ClippingNotChecked;
+        info.FakeStereoNotChecked = measured.FakeStereoNotChecked;
+        info.SilenceNotChecked = measured.SilenceNotChecked;
         info.FakeStereoType = measured.FakeStereoType;
         info.LeadingSilenceMs = measured.LeadingSilenceMs;
         info.TrailingSilenceMs = measured.TrailingSilenceMs;

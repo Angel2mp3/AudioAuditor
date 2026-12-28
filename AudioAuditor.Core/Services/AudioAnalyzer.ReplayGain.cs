@@ -1,16 +1,38 @@
 using AudioQualityChecker.Services.Analysis;
 using AudioQualityChecker.Models;
-using System.Globalization;
 using NAudio.Dmo;
 using NAudio.Wave;
 
 namespace AudioQualityChecker.Services;
 
 public sealed record TrackReplayGainMeasurement(double Gain, double Peak, double IntegratedLufs,
-    long SourceLength, DateTime LastWriteUtc);
+    long SourceLength, DateTime LastWriteUtc)
+{
+    internal IReadOnlyList<double> Blocks { get; init; } = Array.Empty<double>();
+
+    // Two measurements of the same audio are equal; the block list would compare by reference.
+    public bool Equals(TrackReplayGainMeasurement? other) => other != null
+        && (Gain, Peak, IntegratedLufs, SourceLength, LastWriteUtc) == (other.Gain, other.Peak, other.IntegratedLufs, other.SourceLength, other.LastWriteUtc);
+
+    public override int GetHashCode() => HashCode.Combine(Gain, Peak, IntegratedLufs, SourceLength, LastWriteUtc);
+}
+
+public sealed record AlbumReplayGainMeasurement(double Gain, double Peak, double IntegratedLufs);
 
 public static partial class AudioAnalyzer
 {
+    internal const string NoMeasurableLoudness = "No measurable gated loudness: the audio is silent, too quiet, or shorter than 400 ms.";
+
+    /// <summary>
+    /// Loudness of several tracks as if they were one recording. The gate runs over all their blocks
+    /// together: averaging the track values would let a quiet interlude count as much as a long song.
+    /// </summary>
+    public static AlbumReplayGainMeasurement MeasureAlbumReplayGain(IReadOnlyList<TrackReplayGainMeasurement> tracks)
+    {
+        double lufs = LufsContributor.Integrate(tracks.SelectMany(t => t.Blocks).ToArray()) ?? throw new InvalidDataException(NoMeasurableLoudness);
+        return new(Math.Round(-18.0 - lufs, 2), tracks.Max(t => t.Peak), lufs);
+    }
+
     /// <summary>Measures gated BS.1770 loudness at a -18 LUFS reference without writing tags.</summary>
     public static TrackReplayGainMeasurement MeasureTrackReplayGain(string path, CancellationToken ct = default)
     {
@@ -54,9 +76,9 @@ public static partial class AudioAnalyzer
             if (carry != 0) throw new InvalidDataException("Audio ends with an incomplete sample frame.");
             loudness.Complete(new AudioFileInfo());
             if (loudness.IntegratedLoudness is not double lufs || !double.IsFinite(lufs) || peak < 1e-10)
-                throw new InvalidDataException("No measurable gated loudness: the audio is silent, too quiet, or shorter than 400 ms.");
+                throw new InvalidDataException(NoMeasurableLoudness);
             ct.ThrowIfCancellationRequested();
-            return new TrackReplayGainMeasurement(Math.Round(-18.0 - lufs, 2), Math.Round(peak, 6), lufs, length, written);
+            return new TrackReplayGainMeasurement(Math.Round(-18.0 - lufs, 2), Math.Round(peak, 6), lufs, length, written) { Blocks = loudness.BlockLoudness };
         }
     }
 
@@ -123,15 +145,7 @@ public static partial class AudioAnalyzer
         }
 
         if (extension is ".flac" or ".fla" && reader is ProgressivePlaybackStream or FlacFileReader)
-        {
-            using var tags = TagLib.File.Create(path);
-            string[]? masks = (tags.GetTag(TagLib.TagTypes.Xiph) as TagLib.Ogg.XiphComment)
-                ?.GetField("WAVEFORMATEXTENSIBLE_CHANNEL_MASK");
-            if (masks is null or { Length: 0 }) return 0x3F;
-            return masks.Length == 1 && masks[0].StartsWith("0x", StringComparison.OrdinalIgnoreCase)
-                && uint.TryParse(masks[0].AsSpan(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint mask)
-                ? mask : 0;
-        }
+            return FullFileAnalysis.FlacChannelMask(path, 6);
 
         var layout = FullFileAnalysis.FindWaveChannelLayout(path, reader, format, 6);
         return layout == null ? 0 : LufsContributor.ReadWaveChannelMask(layout);

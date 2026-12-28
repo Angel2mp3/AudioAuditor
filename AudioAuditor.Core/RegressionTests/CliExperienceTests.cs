@@ -55,6 +55,113 @@ public sealed class CliExperienceTests : IDisposable
         finally { if (!process.HasExited) { process.Kill(true); await process.WaitForExitAsync(); } }
     }
 
+    [Theory]
+    [InlineData(0, "detailed", false)]
+    [InlineData(1, "detailed", false)]
+    [InlineData(5, "detailed", false)]
+    [InlineData(6, "classic", false)]
+    [InlineData(25, "classic", false)]
+    [InlineData(26, "compact", false)]
+    [InlineData(200, "compact", false)]
+    [InlineData(201, "compact", true)]
+    public void AdaptiveListingUsesMatchingRows(int count, string expected, bool issuesOnly)
+    {
+        var preferences = Activator.CreateInstance(Cli.GetNestedType("ListingPreferences", BindingFlags.NonPublic)!)!;
+        var plan = Call("ResolveListing", preferences, null, count, false, false, false, false)!;
+        Assert.Equal(expected, Property<string>(plan, "Display"));
+        Assert.Equal(issuesOnly, Property<bool>(plan, "FlaggedOnly"));
+        Assert.Equal("smart", Property<string>(plan, "Wrap"));
+    }
+
+    [Fact]
+    public void CustomLimitsDoNotChangePipesOrExplicitColumns()
+    {
+        string path = Path.Combine(Settings, "cli-ui.json");
+        File.WriteAllText(path, """{"Listing":{"DetailedLimit":1,"ClassicLimit":2,"CompactLimit":3,"Wrap":"middle"}}""");
+        var saved = Property<object>(Call("ReadUiPreferences", path)!, "Listing");
+        object Plan(int count, bool redirected = false, bool columns = false) =>
+            Call("ResolveListing", saved, null, count, redirected, false, columns, false)!;
+        Assert.Equal("classic", Property<string>(Plan(2), "Display"));
+        Assert.Equal("compact", Property<string>(Plan(1, columns: true), "Display"));
+        Assert.False(Property<bool>(Plan(3), "FlaggedOnly"));
+        Assert.True(Property<bool>(Plan(4), "FlaggedOnly"));
+        Assert.False(Property<bool>(Plan(4, redirected: true), "FlaggedOnly"));
+        Assert.Equal("legacy", Property<string>(Plan(1, redirected: true), "Wrap"));
+        File.WriteAllText(path, """{"Listing":{"DetailedLimit":25,"ClassicLimit":25}}""");
+        Assert.IsType<InvalidDataException>(Assert.Throws<TargetInvocationException>(() => Call("ReadUiPreferences", path)).InnerException);
+    }
+
+    [Theory]
+    [InlineData(40)]
+    [InlineData(80)]
+    [InlineData(120)]
+    public void SmartRowsRetainLongNamesAndMeasurements(int width)
+    {
+        string name = string.Concat(Enumerable.Repeat("Fjörður界e\u0301", 18)) + "-02.flac";
+        var row = new AudioFileInfo { FileName = name, FilePath = Path.Combine(_root, name), ActualBitrate = 921, EffectiveFrequency = 20100 };
+        var rows = new List<AudioFileInfo> { row };
+        var layout = Call("LayoutRows", rows, width, 1, "smart")!;
+        var lines = ((IEnumerable<string>)Call("TableLines", row, layout, width, "smart")!).ToArray();
+        var frame = CliAssembly.GetType("AudioQualityChecker.CLI.TerminalFrame")!;
+        int Cells(string s) => (int)frame.GetMethod("VisibleLength", Any)!.Invoke(null, [s])!;
+        int indent = 3 + Property<int>(layout, "Number") + Property<int>(layout, "Tag");
+        Assert.All(lines, line => Assert.True(Cells(line) + indent <= width));
+        Assert.Contains("921k", string.Concat(lines));
+        Assert.Contains("-02.flac", string.Concat(lines));
+        Assert.DoesNotContain("…", string.Concat(lines));
+        string shorter = (string)Call("MiddleName", name, 18)!;
+        Assert.EndsWith("-02.flac", shorter);
+        Assert.True(Cells(shorter) <= 18);
+    }
+
+    [Fact]
+    public void HighlightedSearchResultFitsOnOneLine()
+    {
+        var file = new AudioFileInfo { FileName = new string('a', 100) + ".wav", FilePath = Path.Combine(_root, "Sample.wav") };
+        var (lines, selected) = ((List<string>, int))Call("BuildResultLines", new List<AudioFileInfo> { file }, 40, 0)!;
+        var frame = CliAssembly.GetType("AudioQualityChecker.CLI.TerminalFrame")!;
+        var length = (int)frame.GetMethod("VisibleLength", Any)!.Invoke(null, [lines[selected]])!;
+        Assert.InRange(length, 1, 40);
+    }
+
+    [Fact]
+    public void SelectionPreviewUsesOnlyTheHighlightedRowAndClearsOnFolders()
+    {
+        var file = new AudioFileInfo { FileName = "Example Band - Sample Song (Studio Edition).flac", ActualBitrate = 921 };
+        List<string> Preview(AudioFileInfo? selected) =>
+            (List<string>)Call("SelectionPreview", selected, 40, 18, new[] { "bitrate" })!;
+        var preview = Preview(file);
+        Assert.Contains("Edition).flac", preview[1]);
+        Assert.Contains("921k", preview.Last());
+        Assert.Empty(Preview(null));
+        file.FileName = "Other Sample.flac";
+        Assert.Equal("Other Sample.flac", Preview(file)[0]);
+    }
+
+    [Fact]
+    public async Task DisplayOverridesAreLocalToPrintedResults()
+    {
+        string wave = Wave();
+        var original = await Run(["scan", wave, "--fast", "--no-cache"]);
+        Assert.Equal(0, original.Code);
+        await File.WriteAllTextAsync(Path.Combine(Settings, "cli-ui.json"), """{"Listing":{"Display":"detailed","Wrap":"middle"}}""");
+        var redirected = await Run(["scan", wave, "--fast", "--no-cache"]);
+        Assert.Equal(original.Output, redirected.Output);
+        var classic = await Run(["scan", wave, "--fast", "--display", "classic", "--no-truncate"]);
+        Assert.Equal(0, classic.Code);
+        Assert.Contains("Format:", classic.Output);
+        var detailed = await Run(["analyze", wave, "--fast", "--display", "adaptive"]);
+        Assert.Equal(0, detailed.Code);
+        Assert.Contains("Quality:", detailed.Output);
+        var table = await Run(["scan", wave, "--display", "adaptive", "--columns", "bitrate,cutoff,lufs,dr"]);
+        Assert.Equal(0, table.Code);
+        Assert.Contains("Bitrate", table.Output);
+        Assert.Contains("LUFS", table.Output);
+        Assert.DoesNotContain("Quality:", table.Output);
+        Assert.NotEqual(0, (await Run(["scan", wave, "--wrap", "invalid"])).Code);
+        Assert.NotEqual(0, (await Run(["scan", wave, "--display", "classic", "--json"])).Code);
+    }
+
     string Wave()
     {
         string path = Path.Combine(_root, "test tone.wav");
@@ -376,10 +483,14 @@ public sealed class CliExperienceTests : IDisposable
     [Fact]
     public async Task CheckLogJsonContainsOneArrayIncludingInputErrors()
     {
-        string helper = OperatingSystem.IsWindows() ? Path.Combine(Environment.SystemDirectory, "where.exe") : "/bin/true";
         string tool = Path.Combine(Settings, OperatingSystem.IsWindows() ? "cambia.exe" : "cambia");
-        File.Copy(helper, tool);
-        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(tool, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        if (OperatingSystem.IsWindows())
+            File.Copy(Path.Combine(Environment.SystemDirectory, "where.exe"), tool);
+        else
+        {
+            await File.WriteAllTextAsync(tool, "#!/bin/sh\nexit 0\n");
+            File.SetUnixFileMode(tool, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        }
         string log = Path.Combine(_root, "unsupported.log");
         string emptyFolder = Directory.CreateDirectory(Path.Combine(_root, "no-logs")).FullName;
         await File.WriteAllTextAsync(log, "Unsupported rip log fixture");

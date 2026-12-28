@@ -35,8 +35,16 @@ namespace AudioQualityChecker.Services
         /// <param name="patternIndex">
         /// 0 = reported bitrate only, 1 = actual bitrate, 2 = both.
         /// </param>
-        public static string? QuickRenameFileName(AudioFileInfo file, int patternIndex)
+        public static string? QuickRenameFileName(AudioFileInfo file, int patternIndex) =>
+            QuickRenameFileName(file, patternIndex, out _);
+
+        private static readonly Regex Verdict = new(
+            @" \[(?:REAL|FAKE|CORRUPT|OPTIMIZED|UNKNOWN) \d+kbps(?: \d+kbps)?\]$",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        public static string? QuickRenameFileName(AudioFileInfo file, int patternIndex, out bool review)
         {
+            review = false;
             string status = StatusWord(file.Status);
 
             string suffix;
@@ -61,6 +69,14 @@ namespace AudioQualityChecker.Services
 
             string name = Path.GetFileNameWithoutExtension(file.FilePath);
             string ext = Path.GetExtension(file.FilePath);
+            if (name.EndsWith(" " + suffix, StringComparison.Ordinal))
+                return Path.GetFileName(file.FilePath);
+            // A differing suffix may be user-authored. Do not overwrite or stack it.
+            if (Verdict.IsMatch(name))
+            {
+                review = true;
+                return null;
+            }
             return $"{name} {suffix}{ext}";
         }
 

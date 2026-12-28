@@ -1,3 +1,107 @@
+## v3.0.1
+
+### Audio baseline
+
+- **New: Audio Baseline.** Save a fingerprint of the sound in your files and check later whether it has changed. A check lists changed, possibly corrupt, missing, moved and re-encoded files. Editing tags or artwork does not count as a change. Nothing is checked until you ask for it.
+- Open it from **Analyze / Identify > Audio Baseline...** in the desktop apps, or use `baseline save`, `check`, `accept` and `forget` in the CLI.
+
+### Scanning
+
+- **DR now follows the common DR meter.** Values are usually 1 to 3 points lower than before and can be compared with DR scores from other tools. LUFS and Replay Gain now follow the BS.1770 filter more closely, which moves most results by less than 0.1 dB. Files with saved loudness or DR results are measured again once.
+- **Each CUE track now gets its own results.** Cutoff, verdict, clipping, silence, loudness, DR and the other measurements used to be copied from the whole album image. The first scan of a CUE album takes longer; the results are then remembered. Refresh also works on CUE tracks and follows changes made to the `.cue` file.
+- **A check that did not run now shows a dash.** Clipping, silence, fake stereo and MQA used to show a clean result when the check was off or could not finish. JSON output lists these checks under `checksNotRun`.
+- **Files saved under the wrong extension are now identified**, such as an MP3 named `.flac`. The Format column shows both, and lossy audio with a lossless extension is marked FAKE. Files already in the scan cache get the label after a refresh.
+- WAV files written by streaming programs, which leave the length blank in the header, no longer show CORRUPTED or a duration of several hours. FLAC files without a stored length now get a duration, a verdict and a spectrogram.
+- Loudness of 5.1 and other multichannel FLAC files now weights the surround channels and leaves out the low-frequency channel.
+- The integrity check no longer reports a healthy FLAC as damaged because it has an ID3 or APE tag. Files marked CORRUPTED for this are scanned again once.
+- Skipping silence at the start and end of a file now works at the end too.
+- CUE tracks of the same length are no longer listed as duplicates of each other.
+- **Some quiet 16-bit recordings at 88.2 or 96 kHz may now show UNKNOWN instead of REAL.** If a sharp drop near 20 kHz persists across the recording but noise obscures the cutoff, the scan explains why it cannot confirm the source. This finding alone never marks a file FAKE.
+- AudioAuditor now reads supported mono and stereo 16-bit WAV files with extensible headers directly. This avoids a fallback that could leave files locked after a scan.
+- Basic scans of long 16-bit FLAC files can finish faster and allocate less memory. Opus scans also allocate less memory, and full scans of supported 24-bit stereo WAV files can reuse audio already decoded for the MQA check. The same audio checks still run.
+- Scans write much less temporary data to your drive for formats that need FFmpeg or OptimFROG, such as WavPack, APE, DTS and AC-3. The audio is now decoded to a temporary file once per file instead of once per check, about a third of the data or less with every check on. Scan results are the same.
+- Damaged FLAC files can now keep later audio in the right place when a corrupt frame header interrupts decoding. MKA and WebM files can report the audio bitrate when the container leaves cluster sizes open.
+- **Some files will be scanned again once.** This applies to older FLAC and FLA cache entries, including CUE tracks, MKA or WebM entries missing a bitrate, and earlier REAL results that need the new 16-bit check. Saved reports stay intact.
+- The Linux desktop now shows saved favorites as scan results arrive, including CUE tracks.
+- When a scan pauses for low memory or the Linux desktop cancels a scan, completed results can now be saved even if an earlier save is still running.
+- Closing the Windows app during an active or paused scan now lets the scan finish shutting down cleanly. Resetting zoom in the main spectrogram realigns the image and frequency markers.
+- On Windows, jumping between folders and dragging the scrollbar in grouped scan results can feel smoother and use less temporary memory.
+- On Windows, the app responds sooner to input while preparing a large session restore or checking for FFmpeg at the start of a scan. Fixed a stall that could stop new scan results from appearing.
+- On Windows, saved sessions can appear sooner after launch. Changing filters while a search is pending avoids a second refresh of the same results.
+- **Length and bitrate are now right for more files.** Raw AAC files, and MP3 files that change bitrate without saying so in their header, could show the wrong length, bitrate and verdict. AC-3 and DTS files now show a bitrate. DSF files no longer end in a burst of noise, which raised their true peak. ALAC audio in `.m4b` and `.m4r` files is recognized as lossless. Affected files are scanned again once.
+- Tags in `.m4r`, `.3gp`, `.3g2`, `.alac`, `.bwf` and `.fla` files can now be read and edited.
+- `duplicates --json` prints the groups, the copy to keep and the reason. `spectrogram` names the source file of each picture it saves.
+
+### Metadata and reports
+
+- **Editing one tag of an MKA or WebM file no longer removes others.** Changing the album could replace the title or artist, and the reverse. Artist and Album Artist are also read from the right fields.
+- **Names with several artists are shown and kept in full.** `North/South` used to appear as `North`, and saving another field could store the short name. Files scanned earlier show the full name after a refresh.
+- **New: album Replay Gain.** Choose **Write Track and Album Replay Gain** in the desktop apps or add `--album-gain` to `replaygain` in the CLI. Tracks are measured together as one album, and discs in neighboring folders count as one.
+- Opus files now store Replay Gain in the fields that the Opus standard defines (`R128_TRACK_GAIN` and `R128_ALBUM_GAIN`). The older Replay Gain fields are removed from Opus files when a new gain is written.
+- Removing Replay Gain from an M4A file that has none no longer fails.
+- **Importing a tracklist in the CLI now works when titles are missing from the files.** Files can be matched by track number or by order, and `--match title|number|order` picks the method. In the desktop apps these matches wait for your review.
+- CLI previews list each change as `file: field: before -> after`, and an import that matched nothing exits with code 2.
+- Years must be between 1 and 9999. Editing a read-only file or a `.tta` file gives a plain reason.
+- `metadata show` shows the bitrate for Opus and WebM files and the track and disc totals, and leaves out bit depth for lossy files.
+- Writing an analysis summary now keeps separate ID3 comment languages and RIFF comments intact. Repeating the write replaces the previous summary in each comment.
+- On case-sensitive drives, changing capitalization no longer leaves backup copies beside a conflicting file. CUE references through linked folders now block standalone renames and moves.
+- CUE sheets can now find recordings with accented names in older Windows text files. File operations check for sheets in parent folders. The CLI preserves subfolders when copying or moving a complete CUE group and blocks unsafe moves.
+- Repeating a rename no longer adds the same folder sequence or bitrate label again, or increments an existing collision number. Quick Rename skips conflicting bitrate labels for review. Batch Rename checks templates before changing files.
+- Filename matching preserves four-digit titles, dotted initials and ordinary words in titles. Copying a filename from another folder can now change capitalization on Windows.
+- Stripping ReplayGain now clears track and album gain and peak values from M4A and WMA files.
+- Word reports can open when tags contain control characters. Importing the report restores the original text.
+- Previews of large CSV and TSV imports match filenames faster. Pasted tracklists also use less memory while checking for similar titles.
+- On the Linux desktop, the batch editor waits for a brief pause in typing before refreshing rename previews. Rename stays disabled until the new preview is ready.
+- Pasted metadata and delimited imports handle quoted fields more reliably. Rows with missing or ambiguous file matches are skipped with a reason so valid rows can still be applied.
+- Writing analysis tags from the CLI can reuse complete, up-to-date scan results. AudioAuditor checks for changes to the source file again before replacing it.
+- CSV and Excel exports keep separate audio defects that occur at the same time. Long event details are split across columns to avoid truncation.
+- Fixed Windows renames that change only the capitalization of a filename, including undo. Search and shuffle on case-sensitive systems can distinguish tracks whose paths differ only in capitalization.
+
+### Converting and comparing
+
+- Converting to WMA works for sources above 48 kHz and for surround sound, which is mixed down to stereo. **Decode HDCD** works with MP3, AAC, Opus and Ogg output. A failed conversion now gives the reason.
+- WAV files made by converting keep the album artist and disc number.
+- **Comparing two files now lines them up first.** Copies with a different sample rate or a delay of up to 10 seconds, such as an MP3 made from a WAV file, are recognized as the same recording. The delay and any resampling are shown. Use `compare --exact` for a sample-by-sample comparison without alignment.
+- **Tab in the CLI now opens the folder you just typed or pasted**, even with a space after it. It used to list the files of an unrelated folder. Long lists stay within the window, and the prompt no longer starts in the Windows system folder.
+- A file or folder path works in the CLI without a command, even when it contains spaces and has no quotes. You can also drop a folder on the CLI program to scan it.
+- Pressing Ctrl+C right after starting a CLI scan returns to the prompt instead of closing the program.
+- CLI filters accept `-term` to leave files out and number comparisons such as `bitrate>=256` or `dr<8`. A misspelled filter name is reported instead of showing no results.
+- **CLI scan results now adapt to the number of files.** Up to 5 files show full details, up to 25 a short block each and up to 200 a table. Larger scans still list only flagged and failed files. Long file names wrap instead of being cut off. Choose a layout with `--display` and `--wrap`, or change the limits in the CLI settings. Redirected output keeps its format.
+
+### Playback, settings and updates
+
+- **Playback can no longer jump far above the volume you chose.** A new limit follows the volume slider, so a damaged file or a fault in an effect cannot play at full level when the volume is low. Volume 0 is always silent.
+- **Seeking no longer changes AudioAuditor's level in the Windows volume mixer.** Moving the mixer slider during a seek could be undone, which made playback louder than the level set in Windows.
+- In the Windows app, seeking with the left and right arrow keys while paused now moves the seek bar and time right away.
+- Audio normalization now raises the level of a playing track gradually instead of in one step.
+- Lowering the volume just as a crossfade starts now also lowers the track that is ending.
+- Seeking and then changing tracks no longer cuts off the start of the next track. Seeking during a crossfade no longer interrupts the track that is ending.
+- Fixed a rare "Audio output stopped" message when one track ran straight into the next with gapless playback.
+- A crossfade that starts right after a gapless track change no longer cuts off the track that is playing.
+- One damaged sample no longer silences the rest of a track when Spatial Audio or normalization is on.
+- A saved volume that cannot be read now starts at 50% instead of 100%.
+- **The equalizer no longer creates loud noise with low sample rate files.** Bands above what a file can hold, such as 16 kHz in a 22 kHz recording, are now skipped.
+- **A damaged file no longer stops the queue.** Playback moves on to the next track and names the file that ended early. A file that cannot play at all still stops with a message.
+- Pausing during a crossfade now pauses both tracks, and resuming continues the fade. The next track also finishes its fade-in when the previous one ends early.
+- On the Linux desktop, Loop One no longer fades into the next track.
+- On the Linux desktop, turning audio normalization on or off in Settings now applies to the track that is playing.
+- **Scrobbles are no longer lost when a service cannot be reached.** They are saved on your computer with their original play time and sent later. Signing out of a service while the app is open deletes the plays waiting for it. **Scrobble Now** respects **Don't Scrobble** and shows its result.
+- Lyrics show ♪ during longer instrumental breaks instead of holding the last line, and repeated karaoke lines light up at the right time.
+- Gapless playback no longer dips in volume where one track joins the next.
+- Shuffle follows the current playable list when tracks change. On Windows, short tracks can advance back to back. Failed opens respect Loop Off, and a failed crossfade no longer retries the same recording before advancing.
+- The Windows CLI uninstaller preserves duplicate PATH entries added after installation.
+- An error that keeps repeating is now written to the crash logs at most once a minute.
+- Closing the Windows app while the Now Playing queue is open no longer causes an error or restarts the app.
+- Opening the equalizer on Windows no longer leaves a stray frequency label on it.
+- Checking for updates no longer downloads the update file when you already have the latest version.
+- Settings can open faster after a scan or a change to column widths and order on Windows.
+- The Windows uninstallers now offer to keep or remove shared settings, sign-ins, favorites, history and scan caches. Keeping data is selected by default. The CLI also has an uninstall shortcut in the Start menu.
+- Corrected lyric timing for LRC offsets and improved support for synchronized lyrics embedded in MP3 files. Translation errors no longer appear as lyrics.
+- If saved credentials cannot be decrypted, you can choose to back up the encrypted original before saving replacements. A temporarily locked file will not prompt a reset.
+- Update downloads now retry brief settings-file locks and clean up abandoned downloads without removing an update in use. Offline mode and disabling updates still stop automatic downloads.
+- Extended format packages reject entries outside the installation folder. On Linux and macOS, playlists no longer treat Windows network paths as local filenames.
+- CLI watch mode skips temporary files created during edits and avoids rescanning a folder just because its contents changed. Shortcut warnings now explain how to enter shifted punctuation.
+
 ## v3.0.0
 
 This is a big update: a Linux desktop beta, COSMIC AI detection, a lot more audio formats, spectrograms you can read levels from, and scans you can stop and pick up again. Read "Worth knowing before you update" first, because some results can change.

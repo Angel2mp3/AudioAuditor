@@ -103,23 +103,25 @@ public static class TranslateService
             string url = $"https://api.mymemory.translated.net/get?q={Uri.EscapeDataString(text)}&langpair={Uri.EscapeDataString(langPair)}";
 
             var response = await _http.GetStringAsync(url);
-            using var doc = JsonDocument.Parse(response);
-
-            if (doc.RootElement.TryGetProperty("responseData", out var data)
-                && data.TryGetProperty("translatedText", out var translated))
-            {
-                var result = translated.GetString();
-                if (!string.IsNullOrWhiteSpace(result)
-                    && !result.Equals("PLEASE SELECT TWO LANGUAGES", StringComparison.OrdinalIgnoreCase)
-                    && !result.Equals(text, StringComparison.OrdinalIgnoreCase))
-                {
-                    return result;
-                }
-            }
+            return ReadTranslation(text, response);
         }
         catch { /* fall through */ }
 
         return text;
+    }
+
+    internal static string ReadTranslation(string text, string response)
+    {
+        using var doc = JsonDocument.Parse(response);
+        var root = doc.RootElement;
+        if (!root.TryGetProperty("responseStatus", out var status) || status.ToString() != "200"
+            || !root.TryGetProperty("responseData", out var data)
+            || !data.TryGetProperty("translatedText", out var translated)) return text;
+        string? result = translated.GetString();
+        return string.IsNullOrWhiteSpace(result)
+            || result.Equals("PLEASE SELECT TWO LANGUAGES", StringComparison.OrdinalIgnoreCase)
+            || result.Equals(text, StringComparison.OrdinalIgnoreCase)
+            || result.Count(c => c == '\n') != text.Count(c => c == '\n') ? text : result;
     }
 
     /// <summary>
@@ -133,13 +135,11 @@ public static class TranslateService
 
         // Batch into groups of ~5 lines joined by newline (API limit ~500 chars)
         var batch = new List<string>();
-        var batchIndices = new List<(int start, int count)>();
 
         int current = 0;
         while (current < lines.Count)
         {
             batch.Clear();
-            int batchStart = current;
             int charCount = 0;
 
             while (current < lines.Count && charCount + lines[current].Length < 450 && batch.Count < 5)
@@ -158,6 +158,7 @@ public static class TranslateService
 
             string joined = string.Join("\n", batch);
             string translated = await TranslateAsync(joined, fromLang, toLang);
+            if (translated == joined) { results.AddRange(batch); continue; }
             var parts = translated.Split('\n');
 
             for (int i = 0; i < batch.Count; i++)

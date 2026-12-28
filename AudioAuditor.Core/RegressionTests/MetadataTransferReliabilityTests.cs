@@ -201,10 +201,13 @@ public sealed class MetadataTransferReliabilityTests : IDisposable
     }
 
     [Fact]
-    public void TracklistsNeverUseEqualCountsAsEvidenceOfAMatch()
+    public void EqualCountsAloneOnlySuggestATracklistMatch()
     {
         var file = new AudioFileInfo { FileName = "zzzz.wav", FilePath = "target/zzzz.wav", Title = "zzzz" };
-        Assert.Empty(PastedMetadataService.Parse(new[] { file }, "1. aaaa", PastedMetadataKind.Tracklist).Changes);
+        var changes = PastedMetadataService.Parse(new[] { file }, "1. aaaa", PastedMetadataKind.Tracklist).Changes;
+        Assert.NotEmpty(changes);
+        Assert.All(changes, change => Assert.True(change.RequiresMatchReview && !change.IsSelected));
+        Assert.Empty(PastedMetadataService.Parse(new[] { file }, "1. aaaa\n2. bbbb", PastedMetadataKind.Tracklist).Changes);
     }
 
     [Fact]

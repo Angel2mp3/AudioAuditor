@@ -216,14 +216,22 @@ public sealed class MetadataEnrichmentService
     private static readonly System.Text.RegularExpressions.Regex DiscogsDisambigRegex = new(
         @"\s*\(\d+\)\s*$", System.Text.RegularExpressions.RegexOptions.Compiled);
 
-    private readonly HttpClient _http;
+    private readonly Lazy<HttpClient> _client;
+    private HttpClient Http => _client.Value;
 
     public MetadataEnrichmentService(HttpClient? http = null)
     {
-        // Only the fallback needs a budget — an injected client brings its own.
-        _http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-        if (!_http.DefaultRequestHeaders.UserAgent.Any())
-            _http.DefaultRequestHeaders.UserAgent.ParseAdd(AppVersion.UserAgent("metadata-enrichment"));
+        // Local tag writes need no network client. Concurrent provider searches share the first one.
+        _client = http == null
+            ? new Lazy<HttpClient>(static () => ConfigureClient(new HttpClient { Timeout = TimeSpan.FromSeconds(20) }))
+            : new Lazy<HttpClient>(ConfigureClient(http));
+    }
+
+    private static HttpClient ConfigureClient(HttpClient client)
+    {
+        if (!client.DefaultRequestHeaders.UserAgent.Any())
+            client.DefaultRequestHeaders.UserAgent.ParseAdd(AppVersion.UserAgent("metadata-enrichment"));
+        return client;
     }
 
     /// <summary>
@@ -612,7 +620,7 @@ public sealed class MetadataEnrichmentService
             {
                 new KeyValuePair<string, string>("grant_type", "client_credentials")
             });
-            using var resp = await _http.SendAsync(req, ct);
+            using var resp = await Http.SendAsync(req, ct);
             if (!resp.IsSuccessStatusCode) return "";
             using var stream = await resp.Content.ReadAsStreamAsync(ct);
             using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
@@ -648,7 +656,7 @@ public sealed class MetadataEnrichmentService
 
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-        using var resp = await _http.SendAsync(req, ct);
+        using var resp = await Http.SendAsync(req, ct);
         if (!resp.IsSuccessStatusCode) return "";
         using var stream = await resp.Content.ReadAsStreamAsync(ct);
         using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
@@ -687,7 +695,7 @@ public sealed class MetadataEnrichmentService
         string url = "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=1&q="
             + Uri.EscapeDataString(term) + "&key=" + Uri.EscapeDataString(key);
 
-        using var stream = await _http.GetStreamAsync(url, ct);
+        using var stream = await Http.GetStreamAsync(url, ct);
         using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
         if (!doc.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array || items.GetArrayLength() == 0)
             return "";
@@ -833,7 +841,7 @@ public sealed class MetadataEnrichmentService
             + "&fmt=json&limit=5&inc=artists+releases+release-groups+media";
 
         await ThrottleMusicBrainzAsync(ct);
-        using var stream = await _http.GetStreamAsync(url, ct);
+        using var stream = await Http.GetStreamAsync(url, ct);
         using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
         if (!doc.RootElement.TryGetProperty("recordings", out var recordings) || recordings.GetArrayLength() == 0)
             return null;
@@ -864,7 +872,7 @@ public sealed class MetadataEnrichmentService
         var (title, artist, _) = ResolveQueryFields(file);
         string term = Uri.EscapeDataString($"{artist} {title}".Trim());
         string url = $"https://itunes.apple.com/search?term={term}&entity=song&limit=8";
-        using var stream = await _http.GetStreamAsync(url, ct);
+        using var stream = await Http.GetStreamAsync(url, ct);
         using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
         if (!doc.RootElement.TryGetProperty("results", out var results) || results.GetArrayLength() == 0)
             return null;
@@ -931,7 +939,7 @@ public sealed class MetadataEnrichmentService
         string url = "https://api.deezer.com/search?limit=8&q=" + Uri.EscapeDataString(query);
 
         await DeezerLimiter.WaitAsync(ct);
-        using var stream = await _http.GetStreamAsync(url, ct);
+        using var stream = await Http.GetStreamAsync(url, ct);
         using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
         if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array || data.GetArrayLength() == 0)
             return null;
@@ -977,7 +985,7 @@ public sealed class MetadataEnrichmentService
             + Uri.EscapeDataString(artist) + "&t=" + Uri.EscapeDataString(title);
 
         await TheAudioDbLimiter.WaitAsync(ct);
-        using var stream = await _http.GetStreamAsync(url, ct);
+        using var stream = await Http.GetStreamAsync(url, ct);
         using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
         if (!doc.RootElement.TryGetProperty("track", out var tracks) || tracks.ValueKind != JsonValueKind.Array || tracks.GetArrayLength() == 0)
             return null;
@@ -1009,7 +1017,7 @@ public sealed class MetadataEnrichmentService
             + Uri.EscapeDataString(token) + "&q=" + Uri.EscapeDataString(term);
 
         await DiscogsLimiter.WaitAsync(ct);
-        using var stream = await _http.GetStreamAsync(url, ct);
+        using var stream = await Http.GetStreamAsync(url, ct);
         using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
         if (!doc.RootElement.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array || results.GetArrayLength() == 0)
             return null;
@@ -1055,7 +1063,7 @@ public sealed class MetadataEnrichmentService
         {
             string url = $"https://api.discogs.com/releases/{releaseId}?token=" + Uri.EscapeDataString(token);
             await DiscogsLimiter.WaitAsync(ct);
-            using var stream = await _http.GetStreamAsync(url, ct);
+            using var stream = await Http.GetStreamAsync(url, ct);
             using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
             if (!doc.RootElement.TryGetProperty("extraartists", out var ea) || ea.ValueKind != JsonValueKind.Array)
                 return "";
@@ -1083,7 +1091,7 @@ public sealed class MetadataEnrichmentService
         try
         {
             string url = $"https://webservice.fanart.tv/v3/music/albums/{releaseGroupId}?api_key={Uri.EscapeDataString(key)}";
-            using var stream = await _http.GetStreamAsync(url, ct);
+            using var stream = await Http.GetStreamAsync(url, ct);
             using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
             if (doc.RootElement.TryGetProperty("albums", out var albums) && albums.ValueKind == JsonValueKind.Object)
             {
@@ -1154,7 +1162,7 @@ public sealed class MetadataEnrichmentService
                 continue;
             try
             {
-                change.CoverThumb = await _http.GetByteArrayAsync(ToThumbUrl(change.CoverUrl), ct);
+                change.CoverThumb = await Http.GetByteArrayAsync(ToThumbUrl(change.CoverUrl), ct);
             }
             catch
             {
@@ -1207,7 +1215,7 @@ public sealed class MetadataEnrichmentService
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Head, url);
-                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+                using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
                 if (response.IsSuccessStatusCode)
                     return url;
             }
@@ -1312,7 +1320,7 @@ public sealed class MetadataEnrichmentService
             try
             {
                 using var tagFile = TagLib.File.Create(file.FilePath);
-                return ExistingMetadataValues.FromTags(file, tagFile.Tag);
+                return ExistingMetadataValues.FromTags(file, TagFields.Of(tagFile));
             }
             catch
             {
@@ -1357,14 +1365,14 @@ public sealed class MetadataEnrichmentService
         public static ExistingMetadataValues FromTags(AudioFileInfo file, TagLib.Tag tag) => new()
         {
             Title = FirstNonEmpty(tag.Title, file.Title),
-            Artist = FirstNonEmpty(string.Join("; ", tag.Performers), file.Artist),
+            Artist = FirstNonEmpty(TagFields.Artist(tag), file.Artist),
             Album = FirstNonEmpty(tag.Album, file.Album),
-            AlbumArtist = string.Join("; ", tag.AlbumArtists),
+            AlbumArtist = TagFields.AlbumArtist(tag),
             Year = tag.Year > 0 ? (int)tag.Year : 0,
             TrackNumber = tag.Track > 0 ? (int)tag.Track : 0,
             DiscNumber = tag.Disc > 0 ? (int)tag.Disc : 0,
-            Genre = string.Join("; ", tag.Genres),
-            Composer = string.Join("; ", tag.Composers),
+            Genre = TagFields.Genre(tag),
+            Composer = TagFields.Composer(tag),
             Comment = tag.Comment ?? "",
             Lyrics = tag.Lyrics ?? "",
             Copyright = tag.Copyright ?? "",
@@ -1391,46 +1399,47 @@ public sealed class MetadataEnrichmentService
         }
     }
 
-    // Instance (not static) so the cover-art download can use the shared _http client.
+    // Remote cover art uses the same client as provider searches.
     private async Task ApplyChangeAsync(TagLib.File tagFile, MetadataEnrichmentChange change, CancellationToken ct)
     {
+        var tag = TagFields.Of(tagFile);
         switch (change.Field)
         {
             case MetadataEnrichmentField.Title:
-                tagFile.Tag.Title = EmptyToNull(change.NewValue);
+                tag.Title = EmptyToNull(change.NewValue);
                 break;
             case MetadataEnrichmentField.Artist:
-                tagFile.Tag.Performers = Values(change.NewValue);
+                tag.Performers = TagFields.EditedList(tag, t => t.Performers, change.NewValue);
                 break;
             case MetadataEnrichmentField.Album:
-                tagFile.Tag.Album = EmptyToNull(change.NewValue);
+                tag.Album = EmptyToNull(change.NewValue);
                 break;
             case MetadataEnrichmentField.AlbumArtist:
-                tagFile.Tag.AlbumArtists = Values(change.NewValue);
+                tag.AlbumArtists = TagFields.EditedList(tag, t => t.AlbumArtists, change.NewValue);
                 break;
             case MetadataEnrichmentField.Year:
-                tagFile.Tag.Year = uint.TryParse(change.NewValue.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var year) ? year : 0;
+                tag.Year = uint.TryParse(change.NewValue.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var year) ? year : 0;
                 break;
             case MetadataEnrichmentField.TrackNumber:
-                tagFile.Tag.Track = uint.TryParse(change.NewValue.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var track) ? track : 0;
+                tag.Track = uint.TryParse(change.NewValue.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var track) ? track : 0;
                 break;
             case MetadataEnrichmentField.DiscNumber:
-                tagFile.Tag.Disc = uint.TryParse(change.NewValue.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var disc) ? disc : 0;
+                tag.Disc = uint.TryParse(change.NewValue.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var disc) ? disc : 0;
                 break;
             case MetadataEnrichmentField.Genre:
-                tagFile.Tag.Genres = Values(change.NewValue);
+                tag.Genres = TagFields.EditedList(tag, t => t.Genres, change.NewValue);
                 break;
             case MetadataEnrichmentField.Composer:
-                tagFile.Tag.Composers = Values(change.NewValue);
+                tag.Composers = TagFields.EditedList(tag, t => t.Composers, change.NewValue);
                 break;
             case MetadataEnrichmentField.Comment:
-                tagFile.Tag.Comment = EmptyToNull(change.NewValue);
+                tag.Comment = EmptyToNull(change.NewValue);
                 break;
             case MetadataEnrichmentField.Lyrics:
-                tagFile.Tag.Lyrics = EmptyToNull(change.NewValue);
+                tag.Lyrics = EmptyToNull(change.NewValue);
                 break;
             case MetadataEnrichmentField.Copyright:
-                tagFile.Tag.Copyright = EmptyToNull(change.NewValue);
+                tag.Copyright = EmptyToNull(change.NewValue);
                 break;
             case MetadataEnrichmentField.StreamingLink:
             {
@@ -1438,9 +1447,9 @@ public sealed class MetadataEnrichmentService
                 if (!string.IsNullOrWhiteSpace(link))
                 {
                     // Append to the Comment (portable across formats), avoiding duplicates.
-                    string existingComment = tagFile.Tag.Comment ?? "";
+                    string existingComment = tag.Comment ?? "";
                     if (!existingComment.Contains(link, StringComparison.OrdinalIgnoreCase))
-                        tagFile.Tag.Comment = string.IsNullOrWhiteSpace(existingComment)
+                        tag.Comment = string.IsNullOrWhiteSpace(existingComment)
                             ? link
                             : existingComment.TrimEnd() + " | " + link;
                     // For MP3s, also record it in a proper ID3v2 user URL frame (WXXX).
@@ -1451,7 +1460,7 @@ public sealed class MetadataEnrichmentService
             case MetadataEnrichmentField.CoverArt:
                 if (change.LocalPictures != null)
                 {
-                    tagFile.Tag.Pictures = change.LocalPictures;
+                    tag.Pictures = change.LocalPictures;
                     break;
                 }
                 // A preview taken before offline mode was switched on still carries cover URLs;
@@ -1461,8 +1470,8 @@ public sealed class MetadataEnrichmentService
                     // Use the shared client. This runs once per change per file, so a per-call
                     // HttpClient meant one socket pool per track, each lingering in TIME_WAIT —
                     // enough to exhaust ports on a large enrichment batch.
-                    var bytes = await _http.GetByteArrayAsync(change.CoverUrl, ct);
-                    tagFile.Tag.Pictures = new TagLib.IPicture[]
+                    var bytes = await Http.GetByteArrayAsync(change.CoverUrl, ct);
+                    tag.Pictures = new TagLib.IPicture[]
                     {
                         new TagLib.Picture(new TagLib.ByteVector(bytes))
                         {
@@ -1572,7 +1581,7 @@ public sealed class MetadataEnrichmentService
     /// <summary>Edit distance between two strings. Also used by the CLI's "did you mean" suggestions.</summary>
     public static int Levenshtein(string a, string b)
     {
-        var costs = new int[b.Length + 1];
+        Span<int> costs = b.Length < 256 ? stackalloc int[b.Length + 1] : new int[b.Length + 1];
         for (int j = 0; j <= b.Length; j++) costs[j] = j;
         for (int i = 1; i <= a.Length; i++)
         {
@@ -1657,13 +1666,6 @@ public sealed class MetadataEnrichmentService
     }
 
     private static string? EmptyToNull(string value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-
-    private static string[] Values(string value)
-    {
-        return string.IsNullOrWhiteSpace(value)
-            ? Array.Empty<string>()
-            : value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-    }
 
     private static string GuessMimeType(string url)
     {

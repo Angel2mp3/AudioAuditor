@@ -12,7 +12,7 @@ Contributions to AudioAuditor are distributed under [GPL-3.0-only](LICENSE). Sep
 
 ## Build and run
 
-Install Git and the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). The WPF application requires Windows. The [release source archive](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.0/AudioAuditor-3.0.0-Source.zip) includes the Linux desktop beta. Visual Studio is optional; for IDE development, install its .NET desktop development workload.
+Install Git and the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). The WPF application requires Windows. The [release source archive](https://github.com/Angel2mp3/AudioAuditor/releases/download/V3.0.1/AudioAuditor-3.0.1-Source.zip) includes the Linux desktop beta. Visual Studio is optional; for IDE development, install its .NET desktop development workload.
 
 Run these commands from the repository root:
 

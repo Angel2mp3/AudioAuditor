@@ -26,6 +26,7 @@ partial class Program
         public bool Suggestions { get; init; } = true;
         public bool Highlighting { get; init; } = true;
         public bool BrowseAfterScan { get; init; }
+        public ListingPreferences Listing { get; init; } = new();
     }
 
     static UiPreferences _ui = new();
@@ -203,6 +204,7 @@ partial class Program
         new("replaygain", "Files", "Measure or write loudness tags"),
         new("spectrogram", "Files", "Render frequency images", "spectro"),
         new("duplicates", "Files", "Find duplicate tracks", "dupes dupe"),
+        new("baseline", "Files", "Check whether audio has changed", "fingerprint corruption bit rot verify"),
         new("identify", "Files", "Identify a track", "id acoustid"),
         new("checklog", "Files", "Inspect a CD rip log", "riplog"),
         new("favorites", "Library", "Manage favorite locations"),

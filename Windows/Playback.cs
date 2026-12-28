@@ -484,7 +484,7 @@ namespace AudioQualityChecker
             _crossfadeTargetPath = null;
         }
 
-        private void AdvanceToNextTrack(bool isManualSkip, bool preserveCrossfadeGuard)
+        private void AdvanceToNextTrack(bool isManualSkip, bool preserveCrossfadeGuard, AudioFileInfo? failed = null)
         {
             if (!preserveCrossfadeGuard)
                 ClearEarlyCrossfade();
@@ -502,6 +502,7 @@ namespace AudioQualityChecker
 
             if (_shuffleMode)
             {
+                if (failed != null) items.RemoveAll(row => ReferenceEquals(row, failed));
                 var candidate = PickRandomTrack(items);
                 if (candidate != null)
                 {
@@ -513,12 +514,15 @@ namespace AudioQualityChecker
                 return;
             }
 
-            int currentIdx = -1;
-            string? anchorPath = CurrentTrackAnchorPath();
-            if (anchorPath != null)
-                currentIdx = items.FindIndex(f => string.Equals(f.FilePath, anchorPath, StringComparison.OrdinalIgnoreCase));
-            else if (FileGrid.SelectedItem is AudioFileInfo sel)
-                currentIdx = items.IndexOf(sel);
+            int currentIdx = failed == null ? -1 : items.IndexOf(failed);
+            if (currentIdx < 0)
+            {
+                string? anchorPath = failed?.FilePath ?? CurrentTrackAnchorPath();
+                if (anchorPath != null)
+                    currentIdx = items.FindIndex(f => string.Equals(f.FilePath, anchorPath, StringComparison.OrdinalIgnoreCase));
+                else if (FileGrid.SelectedItem is AudioFileInfo sel)
+                    currentIdx = items.IndexOf(sel);
+            }
 
             var nextInList = FindNextSequentialTrack(items, currentIdx,
                 wrap: isManualSkip || ThemeManager.LoopMode == LoopMode.All);
@@ -907,7 +911,7 @@ namespace AudioQualityChecker
                 {
                     if (_mainWindowClosed || generation != Volatile.Read(ref _loadGeneration)) return;
                     FileGrid.SelectedItem = file;
-                    NextTrack_Click(this, new RoutedEventArgs());
+                    AdvanceToNextTrack(isManualSkip: false, preserveCrossfadeGuard: false, failed: file);
                 }));
             }
             else
@@ -1316,10 +1320,12 @@ namespace AudioQualityChecker
                 && ThemeManager.AutoPlayNext)
             {
                 var nextTrack = GetNextTrackForGapless();
-                AudioQualityChecker.Services.GaplessTrace.Log(
-                    $"Tick: gapless prep trigger (remaining={_cachedDurationSec - _cachedPositionSec:F1}s); nextTrack={(nextTrack != null ? AudioQualityChecker.Services.GaplessTrace.Name(nextTrack.FilePath) : "NULL")}");
-                if (nextTrack != null)
+                if (nextTrack != null && (nextTrack.FilePath != _gaplessPrepPath || Environment.TickCount64 >= _gaplessPrepRetryAt))
                 {
+                    _gaplessPrepPath = nextTrack.FilePath;
+                    _gaplessPrepRetryAt = Environment.TickCount64 + 1000;
+                    AudioQualityChecker.Services.GaplessTrace.Log(
+                        $"Tick: gapless prep trigger (remaining={_cachedDurationSec - _cachedPositionSec:F1}s); nextTrack={AudioQualityChecker.Services.GaplessTrace.Name(nextTrack.FilePath)}");
                     // Latch BEFORE scheduling so the next ticks (every 50ms) don't pile on a second
                     // task while this one is still running its decode + normalization scan. Without
                     // this the swarm of overlapping prepares keeps _gaplessNext nulled and the track
@@ -1438,17 +1444,13 @@ namespace AudioQualityChecker
         private void Player_TrackFinished(object? sender, EventArgs e)
         {
             int finishedGeneration = Volatile.Read(ref _loadGeneration);
+            int sequence = Volatile.Read(ref _gaplessSequence);
             Dispatcher.InvokeAsync(() =>
             {
-                if (finishedGeneration != Volatile.Read(ref _loadGeneration) || _mainWindowClosed) return;
-                RecordPlaybackStats();
-
-                // Debounce: prevent double-fire from NAudio race conditions
-                if ((DateTime.UtcNow - _lastTrackFinishedTime).TotalMilliseconds < 2000) return;
-                _lastTrackFinishedTime = DateTime.UtcNow;
-
-                // If gapless handled the transition, don't also do a normal play
-                if (_player.IsGaplessActive && _player.IsPlaying) return;
+                if (_mainWindowClosed || finishedGeneration != Volatile.Read(ref _loadGeneration)
+                    || sequence != Volatile.Read(ref _gaplessSequence) || _player.IsPlaying
+                    || _pendingPlayRequest != null || _playFileBusy != 0
+                    || _completedPlayback == (finishedGeneration, sequence)) return;
 
                 // An early transition owns EOF while the outgoing track finishes and while its
                 // replacement plays. Only the replacement's own EOF may advance the queue again.
@@ -1460,6 +1462,8 @@ namespace AudioQualityChecker
                 }
                 else ClearEarlyCrossfade();
 
+                _completedPlayback = (finishedGeneration, sequence);
+                RecordPlaybackStats();
                 if (!ThemeManager.AutoPlayNext) return;
 
                 // If queue has items, play from queue first. Skip past corrupt entries
@@ -1607,6 +1611,8 @@ namespace AudioQualityChecker
         private void Player_GaplessTrackChanged(object? sender, EventArgs e)
         {
             int generation = Volatile.Read(ref _loadGeneration);
+            // Gapless playback changes recordings without starting a new load request.
+            Interlocked.Increment(ref _gaplessSequence);
             string? switchedPath = _player.CurrentFile;
             var prepared = Volatile.Read(ref _gaplessAdvance);
             AudioQualityChecker.Services.GaplessTrace.Log("Player_GaplessTrackChanged: handler entered, queuing UI update");
@@ -1614,7 +1620,6 @@ namespace AudioQualityChecker
             {
                 if (_mainWindowClosed || generation != Volatile.Read(ref _loadGeneration)
                     || !string.Equals(switchedPath, _player.CurrentFile, StringComparison.OrdinalIgnoreCase)) return;
-                _lastTrackFinishedTime = DateTime.UtcNow; // prevent TrackFinished from double-firing
 
                 AudioFileInfo? queuedTrack = null;
                 if (prepared is { QueuedTrack: { } expected } && prepared.Generation == generation

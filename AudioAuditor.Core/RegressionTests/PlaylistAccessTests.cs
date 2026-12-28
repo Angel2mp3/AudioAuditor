@@ -7,6 +7,21 @@ namespace AudioAuditor.Core.Tests;
 // Fake probes keep network-path tests independent of reachable shares.
 public sealed class PlaylistAccessTests
 {
+    // macOS temporary paths can start with a symlink such as /var. Local playlist
+    // fixtures need the physical path because the reader rejects linked ancestors.
+    private static DirectoryInfo CreatePlaylistDirectory(string prefix)
+    {
+        static DirectoryInfo PhysicalPath(DirectoryInfo directory)
+        {
+            if (OperatingSystem.IsWindows() || directory.Parent is not { } parent) return directory;
+            var child = new DirectoryInfo(Path.Combine(PhysicalPath(parent).FullName, directory.Name));
+            return child.ResolveLinkTarget(true) as DirectoryInfo ?? child;
+        }
+
+        var root = PhysicalPath(new DirectoryInfo(Path.GetTempPath()));
+        return root.CreateSubdirectory(prefix + Guid.NewGuid().ToString("N"));
+    }
+
     [Theory]
     [InlineData(@"\\server.invalid\music\song.flac")]
     [InlineData("//server.invalid/music/song.flac")]
@@ -56,10 +71,25 @@ public sealed class PlaylistAccessTests
     }
 
     [Fact]
+    public void LocalPathsAndFileUrisResolveToTheSameTrack()
+    {
+        var directory = CreatePlaylistDirectory("aa-local-");
+        try
+        {
+            string playlist = Path.Combine(directory.FullName, "list.m3u");
+            string song = Path.Combine(directory.FullName, "Sample Song.flac");
+            File.WriteAllText(song, "fixture");
+            var access = new PlaylistAudioAccess();
+            foreach (string entry in new[] { Path.GetFileName(song), song, new Uri(song).AbsoluteUri })
+                Assert.Equal(song, access.Resolve(playlist, entry, directory.FullName));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void NestedPlaylistsResolveLocalEntriesAndStopCycles()
     {
-        string directory = Path.Combine(Path.GetTempPath(), "aa-playlist-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
+        string directory = CreatePlaylistDirectory("aa-playlist-").FullName;
         try
         {
             string first = Path.Combine(directory, "first.m3u"), second = Path.Combine(directory, "second.pls"), song = Path.Combine(directory, "song.flac");
@@ -74,7 +104,7 @@ public sealed class PlaylistAccessTests
     [Fact]
     public void SessionFallbackKeepsSavedAudioWhenRootIsMissingOrUnreadable()
     {
-        var directory = Directory.CreateTempSubdirectory("aa-session-");
+        var directory = CreatePlaylistDirectory("aa-session-");
         try
         {
             string first = Path.Combine(directory.FullName, "first.flac");

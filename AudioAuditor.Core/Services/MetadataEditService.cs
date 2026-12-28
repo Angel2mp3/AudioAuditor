@@ -80,19 +80,19 @@ namespace AudioQualityChecker.Services
         public static EditableTags Read(string filePath)
         {
             using var tagFile = TagLib.File.Create(filePath);
-            var tag = tagFile.Tag;
+            var tag = TagFields.Of(tagFile);
 
             return new EditableTags
             {
                 Title = tag.Title ?? "",
-                Artist = tag.FirstPerformer ?? "",
+                Artist = TagFields.Artist(tag),
                 Album = tag.Album ?? "",
-                AlbumArtist = tag.FirstAlbumArtist ?? "",
+                AlbumArtist = TagFields.AlbumArtist(tag),
                 Year = tag.Year > 0 ? tag.Year.ToString() : "",
                 TrackNumber = tag.Track > 0 ? tag.Track.ToString() : "",
                 DiscNumber = tag.Disc > 0 ? tag.Disc.ToString() : "",
-                Genre = tag.FirstGenre ?? "",
-                Composer = tag.FirstComposer ?? "",
+                Genre = TagFields.Genre(tag),
+                Composer = TagFields.Composer(tag),
                 Conductor = tag.Conductor ?? "",
                 Copyright = tag.Copyright ?? "",
                 Comment = tag.Comment ?? "",
@@ -127,26 +127,27 @@ namespace AudioQualityChecker.Services
         public static void Write(string filePath, EditableTags tags,
             CoverChange coverChange = CoverChange.Keep, CoverArt? newCover = null,
             bool createBackup = false) =>
-            MetadataWriteTransaction.Edit(filePath, createBackup, file => ApplyTags(file.Tag, tags, coverChange, newCover));
+            MetadataWriteTransaction.Edit(filePath, createBackup, file => ApplyTags(TagFields.Of(file), tags, coverChange, newCover));
 
         internal static void ApplyTags(TagLib.Tag tag, EditableTags tags, CoverChange coverChange, CoverArt? newCover)
         {
             tag.Title = Blank(tags.Title) ? null : tags.Title.Trim();
-            tag.Performers = UpdatedValues(tags.Artist, tag.Performers);
+            tag.Performers = TagFields.Edited(tag, t => t.Performers, tags.Artist);
             tag.Album = Blank(tags.Album) ? null : tags.Album.Trim();
-            tag.AlbumArtists = UpdatedValues(tags.AlbumArtist, tag.AlbumArtists);
+            tag.AlbumArtists = TagFields.Edited(tag, t => t.AlbumArtists, tags.AlbumArtist);
 
             // Unparseable means "clear it", matching the WPF editor: a user emptying the box and
             // one typing nonsense both mean the same thing, and 0 is TagLib's "unset".
             // An unchanged value is left alone: writing the year back would cut a full release date
             // such as 2024-05-17 down to 2024.
             static bool Changed(string text, uint stored) => text.Trim() != (stored > 0 ? stored.ToString() : "");
+            if (Changed(tags.Year, tag.Year) && YearError(tags.Year) is { } problem) throw new ArgumentException(problem);
             if (Changed(tags.Year, tag.Year)) tag.Year = uint.TryParse(tags.Year.Trim(), out var year) ? year : 0;
             if (Changed(tags.TrackNumber, tag.Track)) tag.Track = uint.TryParse(tags.TrackNumber.Trim(), out var track) ? track : 0;
             if (Changed(tags.DiscNumber, tag.Disc)) tag.Disc = uint.TryParse(tags.DiscNumber.Trim(), out var disc) ? disc : 0;
 
-            tag.Genres = UpdatedValues(tags.Genre, tag.Genres);
-            tag.Composers = UpdatedValues(tags.Composer, tag.Composers);
+            tag.Genres = TagFields.Edited(tag, t => t.Genres, tags.Genre);
+            tag.Composers = TagFields.Edited(tag, t => t.Composers, tags.Composer);
             tag.Conductor = Blank(tags.Conductor) ? null : tags.Conductor.Trim();
             tag.Copyright = Blank(tags.Copyright) ? null : tags.Copyright.Trim();
             tag.Comment = Blank(tags.Comment) ? null : tags.Comment.Trim();
@@ -180,14 +181,11 @@ namespace AudioQualityChecker.Services
         public static void StripAll(string filePath, bool createBackup = true) =>
             MetadataWriteTransaction.Edit(filePath, createBackup, file => file.RemoveTags(TagLib.TagTypes.AllTags));
 
-        private static bool Blank(string? value) => string.IsNullOrWhiteSpace(value);
+        /// <summary>What is wrong with a year that is a number but not a year, or null. Empty and 0 clear the field.</summary>
+        internal static string? YearError(string? year) =>
+            decimal.TryParse(year, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var value) && value is < 0 or > 9999
+                ? $"Year must be between 1 and 9999 (got \"{year!.Trim()}\")." : null;
 
-        private static string[] UpdatedValues(string value, string[] existing)
-        {
-            if (Blank(value)) return Array.Empty<string>();
-            string trimmed = value.Trim();
-            return existing.Length > 0 && trimmed == existing[0].Trim()
-                ? existing : new[] { trimmed };
-        }
+        private static bool Blank(string? value) => string.IsNullOrWhiteSpace(value);
     }
 }

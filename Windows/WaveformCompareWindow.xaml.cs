@@ -96,7 +96,7 @@ namespace AudioQualityChecker
             try
             {
                 var measurement = await RunWaveformWork(
-                    token => WaveformStreamComparison.Measure(_fileA, _fileB, token), cancellation.Token);
+                    token => WaveformStreamComparison.Align(_fileA, _fileB, token), cancellation.Token);
                 if (_closed || cancellation.IsCancellationRequested) return;
                 if (measurement.ComparedSamples == 0)
                 {
@@ -104,7 +104,8 @@ namespace AudioQualityChecker
                     return;
                 }
                 _measurement = measurement;
-                StatsText.Text = $"Correlation: {measurement.Correlation:P1}  |  RMS Diff: {measurement.RmsDifference:F4}  |  Peak Diff: {measurement.PeakDifference:F4}  |  Samples: {measurement.ComparedSamples:N0}";
+                StatsText.Text = $"Correlation: {measurement.Correlation:P1}  |  RMS Diff: {measurement.RmsDifference:F4}  |  Peak Diff: {measurement.PeakDifference:F4}  |  Samples: {measurement.ComparedSamples:N0}"
+                    + (measurement.AlignmentNote.Length > 0 ? "\n" + measurement.AlignmentNote : "");
                 await RenderLatestAsync();
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }

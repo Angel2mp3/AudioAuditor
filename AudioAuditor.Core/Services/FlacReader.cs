@@ -171,117 +171,42 @@ namespace AudioQualityChecker.Services
 
         private void DecodeFrames(byte[] data, int startOffset, BufferedPcm output, System.Threading.CancellationToken cancellation)
         {
-            // Pre-compute scaling factor: maps signed int at native bps to -1.0..1.0 float
-            float scale = 1.0f / (1L << (_streamBitsPerSample - 1));
-
-            int pos = startOffset;
-            while (pos + 4 < data.Length)
+            bool? variable = null;
+            for (int pos = startOffset; pos < data.Length - 1;)
             {
+                if ((pos & 4095) == 0) cancellation.ThrowIfCancellationRequested();
+                if (data[pos] != 0xff || (data[pos + 1] & 0xfe) != 0xf8) { pos++; continue; }
                 cancellation.ThrowIfCancellationRequested();
-                // Scan for frame sync: 0xFFF8 or 0xFFF9
-                if (data[pos] != 0xFF || (data[pos + 1] & 0xFC) != 0xF8)
+                (float[] Samples, int Bytes, long FrameNumber, bool Variable) frame;
+                try
+                {
+                    frame = DecodePlaybackFrame(data, data.Length, _streamChannels, _streamBitsPerSample, _streamSampleRate, pos);
+                }
+                catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or OverflowException or ArgumentException or IndexOutOfRangeException)
                 {
                     pos++;
                     continue;
                 }
 
-                try
+                pos += frame.Bytes;
+                int count = frame.Samples.Length / _streamChannels;
+                if (frame.FrameNumber < 0 || frame.FrameNumber > 0xfffffffffL || count > _maxBlockSize
+                    || (variable.HasValue && variable != frame.Variable)) continue;
+                long start = frame.Variable ? frame.FrameNumber : frame.FrameNumber * _maxBlockSize;
+                long gap = start - output.Count / _streamChannels;
+                if (gap < 0) continue;
+                // Only a verified following frame can bound a hole. Never synthesize a tail.
+                if (gap > 0 && (_totalSamples == 0 || start + count > _totalSamples
+                    || gap > (int.MaxValue - frame.Samples.Length) / _streamChannels)) break;
+                variable = frame.Variable;
+                int missing = (int)gap * _streamChannels;
+                output.EnsureAdditional(missing + frame.Samples.Length);
+                for (int i = 0; i < missing; i++)
                 {
-                    int frameStart = pos;
-                    var br = new FlacBitReader(data, pos);
-
-                    // Read frame header
-                    int syncCode = br.ReadBits(14); // should be 0x3FFE
-                    if (syncCode != 0x3FFE) { pos++; continue; }
-
-                    int reserved1 = br.ReadBits(1);
-                    if (reserved1 != 0) { pos++; continue; }
-
-                    int blockingStrategy = br.ReadBits(1);
-                    int blockSizeCode = br.ReadBits(4);
-                    int sampleRateCode = br.ReadBits(4);
-                    int channelAssignment = br.ReadBits(4);
-                    int sampleSizeCode = br.ReadBits(3);
-                    int reserved2 = br.ReadBits(1);
-                    if (reserved2 != 0) { pos++; continue; }
-
-                    // Read UTF-8 coded frame/sample number (skip it, we don't need it)
-                    br.ReadUtf8Long();
-
-                    // Resolve block size
-                    int blockSize = ResolveBlockSize(blockSizeCode, br);
-                    if (blockSize <= 0 || blockSize > 65536) { pos++; continue; }
-
-                    // Resolve sample rate
-                    int sampleRate = ResolveSampleRate(sampleRateCode, br);
-                    if (sampleRate <= 0) sampleRate = _streamSampleRate;
-
-                    // Resolve bits per sample
-                    int bps = ResolveBitsPerSample(sampleSizeCode);
-                    if (bps <= 0) bps = _streamBitsPerSample;
-
-                    // Determine number of channels from channel assignment
-                    int numChannels;
-                    if (channelAssignment <= 7)
-                        numChannels = channelAssignment + 1;
-                    else if (channelAssignment <= 10)
-                        numChannels = 2; // stereo decorrelation modes
-                    else
-                    {
-                        pos++;
-                        continue; // reserved
-                    }
-
-                    // Skip CRC-8 (1 byte after aligning to byte boundary)
-                    br.AlignToByte();
-                    br.ReadBits(8); // CRC-8
-
-                    output.EnsureAdditional(checked(blockSize * numChannels));
-
-                    // Decode subframes
-                    long[][] subframeSamples = new long[numChannels][];
-                    for (int ch = 0; ch < numChannels; ch++)
-                    {
-                        // Left-side: side channel has bps+1
-                        // Right-side: side channel (ch0) has bps+1
-                        // Mid-side: side channel (ch1) has bps+1
-                        int channelBps = bps;
-                        if (channelAssignment == 8 && ch == 1) channelBps++;   // left-side
-                        else if (channelAssignment == 9 && ch == 0) channelBps++; // right-side (side is ch0)
-                        else if (channelAssignment == 10 && ch == 1) channelBps++; // mid-side
-
-                        subframeSamples[ch] = DecodeSubframe(br, blockSize, channelBps);
-                    }
-
-                    // Channel decorrelation
-                    ApplyChannelDecorrelation(channelAssignment, subframeSamples, blockSize);
-
-                    // Interleave and scale samples to IEEE float output (-1.0..1.0)
-                    float bpsScale = 1.0f / (1L << (bps - 1));
-                    for (int i = 0; i < blockSize; i++)
-                    {
-                        for (int ch = 0; ch < numChannels; ch++)
-                        {
-                            output.Add(subframeSamples[ch][i] * bpsScale);
-                        }
-                    }
-
-                    // Skip to end of frame (align + CRC-16)
-                    br.AlignToByte();
-                    // CRC-16 is 2 bytes at the end, but we've already consumed the frame data
-                    // Just skip the CRC
-                    if (br.BytePosition + 2 <= data.Length)
-                        br.ReadBits(16);
-
-                    pos = br.BytePosition;
+                    if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
+                    output.Add(0);
                 }
-                catch (OperationCanceledException) { throw; }
-                catch (AudioDecodeLimitException) { throw; }
-                catch
-                {
-                    // Frame decode failed — skip this sync and try the next one
-                    pos++;
-                }
+                foreach (float sample in frame.Samples) output.Add(sample);
             }
         }
 

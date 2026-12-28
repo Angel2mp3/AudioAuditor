@@ -34,12 +34,19 @@ namespace AudioQualityChecker.Services
                 DisposePreparedDecoder();
 
             // Clean up any gapless preparation before crossfade takes over
-            _gaplessNext?.Dispose();
-            _gaplessNext = null;
-            if (_gaplessProvider != null)
+            lock (_readerLock)
+            lock (_gaplessResourceLock)
             {
-                _gaplessProvider.TrackSwitched -= OnGaplessTrackSwitched;
-                _gaplessProvider = null;
+                // The prepared track may be sounding already, with only the UI not told yet. Then it is
+                // the one to fade out, and closing it here would cut it off.
+                if (_gaplessNext is { } next && _gaplessProvider?.IsCurrent(next.Source) == true) AdoptGaplessTrack(next);
+                _gaplessNext?.Dispose();
+                _gaplessNext = null;
+                if (_gaplessProvider != null)
+                {
+                    _gaplessProvider.TrackSwitched -= OnGaplessTrackSwitched;
+                    _gaplessProvider = null;
+                }
             }
 
             // Move current playback to fade-out — unhook events FIRST
@@ -49,7 +56,9 @@ namespace AudioQualityChecker.Services
             _startFadeTimer?.Dispose();
             _startFadeTimer = null;
             float outgoingVolume = _reader?.Volume ?? _sampleChannel?.Volume ?? 0f;
-            _fadeOutGainScale = _userVolume > 0f ? outgoingVolume / _userVolume : Math.Clamp(_normalizationGain, 0f, 1f);
+            // Never above the track's own gain: with a volume lowered a moment ago, the reader's level over
+            // the new volume would keep this track at the old loudness.
+            _fadeOutGainScale = _userVolume > 0f ? Math.Min(outgoingVolume / _userVolume, LevelGain) : Math.Clamp(LevelGain, 0f, 1f);
             _fadeOutEnvelope = 1f;
             _crossfadeInEnvelope = 0f;
             ReleaseOutputSessionForCrossfade();
@@ -78,7 +87,7 @@ namespace AudioQualityChecker.Services
                 using var openCancellation = new System.Threading.CancellationTokenSource();
                 System.Threading.Volatile.Write(ref _trueHdOpenCancellation, openCancellation);
                 _currentFile = filePath;
-                _normalizationGain = 1f;
+                SetNormalizationGain(1f);
 
                 // Cold open only when no warm decoder was ready.
                 if (!adoptedWarmDecoder && !AudioDecoderFactory.TryOpenForPlayback(filePath, out decoded, openCancellation.Token))
@@ -116,11 +125,12 @@ namespace AudioQualityChecker.Services
                     sampleSource = _sampleChannel!;
 
                 // Try native rate first, fall back to resample on failure
-                if (!TryInitPlaybackPipeline(sampleSource, false))
+                bool useLargeBuffers = NeedsLargeBuffers;
+                if (!TryInitPlaybackPipeline(sampleSource, false, 48000, useLargeBuffers))
                 {
-                    if (!TryInitPlaybackPipeline(sampleSource, true, 48000))
+                    if (!TryInitPlaybackPipeline(sampleSource, true, 48000, useLargeBuffers))
                     {
-                        if (!TryInitPlaybackPipeline(sampleSource, true, 44100))
+                        if (!TryInitPlaybackPipeline(sampleSource, true, 44100, useLargeBuffers))
                         {
                             throw new InvalidOperationException(
                                 "Unable to play this file. Your audio device may not support the required format.");
@@ -138,7 +148,11 @@ namespace AudioQualityChecker.Services
                 throw;
             }
 
-            // Start crossfade timer
+            StartCrossfadeTimer(generation);
+        }
+
+        private void StartCrossfadeTimer(long generation)
+        {
             int steps = _crossfadeDurationMs / FadeStepMs;
             int currentStep = 0;
             var curve = CrossfadeCurve;
@@ -156,11 +170,8 @@ namespace AudioQualityChecker.Services
                 // CleanupFadeOut() on the NEW fade-out device, cutting the outgoing track short.
                 if (!ReferenceEquals(System.Threading.Volatile.Read(ref _fadeTimer), self)) return;
 
-                // If the fade-out device hit EOF early, clean up immediately to avoid hanging
-                if (_fadeOutDevice != null && _fadeOutDevice.PlaybackState == PlaybackState.Stopped)
-                {
-                    currentStep = steps;
-                }
+                // Paused: both tracks stand still, so the fade does too.
+                if (_waveOut?.PlaybackState == PlaybackState.Paused) return;
 
                 currentStep++;
                 float t = Math.Min(1f, (float)currentStep / steps);
@@ -171,7 +182,7 @@ namespace AudioQualityChecker.Services
                 _crossfadeInEnvelope = inMult;
                 SetFadeOutVolume(_userVolume * _fadeOutGainScale * outMult);
 
-                float targetVol = _userVolume * _normalizationGain;
+                float targetVol = _userVolume * LevelGain;
                 float fadeInVol = Math.Clamp(targetVol * inMult, 0f, 1f);
                 if (_reader != null) _reader.Volume = fadeInVol;
                 if (_sampleChannel != null) _sampleChannel.Volume = fadeInVol;

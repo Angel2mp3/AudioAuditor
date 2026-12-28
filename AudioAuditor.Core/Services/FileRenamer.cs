@@ -175,14 +175,14 @@ public static class FileRenamer
     }
 
     /// <summary>
-    /// Refuses to rename or move, on its own, an audio file a cue sheet beside it plays from: the
+    /// Refuses to separate a recording from a sheet in its folder or an ancestor. The
     /// sheet's FILE line, its virtual tracks and their favorites would all point at a missing file.
     /// <paramref name="action"/> completes the message, e.g. "renamed" or "moved".
     /// </summary>
     public static void ThrowIfCueSheetSource(string audioPath, string action)
     {
         if (CueSheetParser.FindReferencingSheet(audioPath) is { } sheet)
-            throw new IOException($"The cue sheet \"{Path.GetFileName(sheet)}\" plays its tracks from this file, so it was not {action}.");
+            throw new IOException($"The cue sheet \"{Path.GetFileName(sheet)}\" may use this file, so it was not {action}.");
     }
 
     /// <summary>Moves a file without leaving a partial destination after a failed cross-volume copy.</summary>
@@ -190,6 +190,7 @@ public static class FileRenamer
 
     internal static RenameOutcome MoveToFolder(string source, string target, Action<string, string>? copy, bool forceCopy)
     {
+        ThrowIfCueSheetSource(source, "moved");
         using var mutation = AudioFileMutationGuard.AcquireWrite(source, target);
         if (File.Exists(target)) return RenameOutcome.TargetExists;
         string sourceRoot = Path.GetPathRoot(Path.GetFullPath(source)) ?? "";
@@ -232,23 +233,28 @@ public static class FileRenamer
     {
         if (string.IsNullOrWhiteSpace(from) || string.IsNullOrWhiteSpace(to)) return RenameOutcome.Unchanged;
         if (!File.Exists(from)) return RenameOutcome.Unchanged;
+        // Preview resolves the target to an absolute path. Use the same separators and
+        // base directory before distinguishing spelling changes from collisions.
+        from = Path.GetFullPath(from);
+        to = Path.GetFullPath(to);
         if (string.Equals(from, to, StringComparison.Ordinal)) return RenameOutcome.Unchanged;
         ThrowIfCueSheetSource(from, "renamed");
         using var mutation = AudioFileMutationGuard.AcquireWrite(from, to);
 
-        // Windows paths are case-insensitive, so a target that differs only by case is this same
-        // file — not a collision. Every call site used to conflate the two and silently skip,
-        // which is why the Rename tab's case transform (lower / UPPER / Title) did nothing.
+        // Case-sensitive volumes can hold both spellings. Use the ordinary no-overwrite
+        // move (including backup rollback) unless the target resolves to the source.
+        bool targetExists = File.Exists(to);
         bool caseOnly = string.Equals(from, to, StringComparison.OrdinalIgnoreCase);
-
-        if (!caseOnly && File.Exists(to)) return RenameOutcome.TargetExists;
-        if ((!caseOnly || !OperatingSystem.IsWindows()) && FindBackups(to).Count > 0)
+        bool bounce = caseOnly && (OperatingSystem.IsWindows() ||
+            (targetExists && !Directory.EnumerateFiles(Path.GetDirectoryName(to)!).Contains(to, StringComparer.Ordinal)));
+        if (!bounce && targetExists) return RenameOutcome.TargetExists;
+        if (!bounce && FindBackups(to).Count > 0)
             throw new IOException("The destination filename already has backups. Choose a different name to keep backup histories separate.");
 
         string? targetDir = Path.GetDirectoryName(to);
         if (!string.IsNullOrEmpty(targetDir)) Directory.CreateDirectory(targetDir);
 
-        if (!caseOnly)
+        if (!bounce)
         {
             var copiedBackups = CopyBackupsForRename(from, to);
             try { File.Move(from, to); }
@@ -264,7 +270,6 @@ public static class FileRenamer
         // A direct case-only Move is a no-op (or throws) on a case-insensitive filesystem, so bounce
         // through a temp name in the same directory to force the rename through.
         string temp = from + ".aa-rename-" + Guid.NewGuid().ToString("N")[..8];
-        if (!OperatingSystem.IsWindows()) CopyBackupsForRename(from, to);
         File.Move(from, temp);
         try
         {

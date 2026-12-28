@@ -167,6 +167,9 @@ namespace AudioQualityChecker.CLI
             skipUpdateCheck |= AudioAuditorSettings.OfflineMode;
             using var trueHdOptions = args.FirstOrDefault()?.ToLowerInvariant() is "profile" or "guide" or "user-guide" ? null : ParseTrueHdOptions(ref args);
             // Remove global switches before rejoining, so switches may precede the command.
+            string[] typed = args;
+            args = ScanBarePath(args);
+            bool barePath = !ReferenceEquals(args, typed);
             args = RejoinArgs(args);
             _cliUpdatesSuppressed |= skipUpdateCheck;
             if (args.Length > 0 && args[0] is "updates" or "update") return await RunUpdateCommand(args.Skip(1).ToArray(), args[0] == "update");
@@ -237,6 +240,12 @@ namespace AudioQualityChecker.CLI
                     if (!_noColor && !jsonOutput) Console.ResetColor();
                 }
             }
+            if (barePath && CanUseLiveTerminal() && OwnsConsoleWindow())
+            {
+                Console.WriteLine();
+                Console.Write("Press any key to close...");
+                Console.ReadKey(intercept: true);
+            }
             return result;
         }
 
@@ -277,6 +286,7 @@ namespace AudioQualityChecker.CLI
                 "convert" => await RunAudioTool(args.Skip(1).ToArray(), convert: true),
                 "replaygain" => await RunAudioTool(args.Skip(1).ToArray(), convert: false),
                 "duplicates" or "dupes" or "dupe" => RunDuplicates(args.Skip(1).ToArray()),
+                "baseline" => RunBaseline(args.Skip(1).ToArray()),
                 "identify" or "id" => await RunIdentify(args.Skip(1).ToArray()),
                 "checklog" or "riplog" => await RunCheckLog(args.Skip(1).ToArray()),
                 "ai-capabilities" or "ai-caps" or "capabilities" =>
@@ -297,7 +307,7 @@ namespace AudioQualityChecker.CLI
         {
             "profile", "view", "recent", "guide", "user-guide", "whats-new", "cache", "results", "browse",
             "scan", "info", "export", "report", "watch", "metadata", "spectrogram", "rename", "stats", "files", "compare", "menu", "settings", "pick",
-            "lookup", "favorites", "sheetmusic", "convert", "replaygain", "duplicates", "identify", "checklog",
+            "lookup", "favorites", "sheetmusic", "convert", "replaygain", "duplicates", "baseline", "identify", "checklog",
             "ai-capabilities", "truehd", "ffmpeg", "credits", "selfcheck", "updates", "update", "mdct-scan", "path",
             "completion", "keys", "analyze", "spectro", "dupes", "dupe", "id", "riplog", "ai-caps", "capabilities",
         };
@@ -364,6 +374,23 @@ namespace AudioQualityChecker.CLI
             }
         }
 
+        /// <summary>A file or folder given without a command, such as one dropped on the program, is scanned.</summary>
+        internal static string[] ScanBarePath(string[] args)
+        {
+            string[] joined = JoinLeadingPath(args);
+            return joined.Length > 0 && !IsKnownCommand(joined[0]) && (File.Exists(joined[0]) || Directory.Exists(joined[0]))
+                ? ["scan", .. joined] : args;
+        }
+
+        /// <summary>True when the window was opened for this program alone, so it closes when the program ends.</summary>
+        static bool OwnsConsoleWindow()
+        {
+            if (!OperatingSystem.IsWindows()) return false;
+            return GetConsoleProcessList(new uint[2], 2) == 1;
+            [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+            static extern uint GetConsoleProcessList([System.Runtime.InteropServices.Out] uint[] processes, uint count);
+        }
+
         /// <summary>
         /// Re-joins arguments that were split by spaces but actually form a single path.
         /// e.g. ["analyze", "Cool", "Music", "Folder"] → ["analyze", "Cool Music Folder"]
@@ -390,12 +417,15 @@ namespace AudioQualityChecker.CLI
             result.Add(args[0]);
 
             var pathParts = new List<string>();
+            Func<string, bool> exists = args[0].Equals("baseline", StringComparison.OrdinalIgnoreCase)
+                ? IsBaselinePath : path => File.Exists(path) || Directory.Exists(path);
             bool expectingFlagValue = false;
             int startIndex = 1;
 
             if ((args[0].Equals("metadata", StringComparison.OrdinalIgnoreCase)
                  || args[0].Equals("truehd", StringComparison.OrdinalIgnoreCase)
                  || args[0].Equals("files", StringComparison.OrdinalIgnoreCase)
+                 || args[0].Equals("baseline", StringComparison.OrdinalIgnoreCase)
                  || args[0].Equals("favorites", StringComparison.OrdinalIgnoreCase)
                  || args[0].Equals("meta", StringComparison.OrdinalIgnoreCase)
                  || args[0].Equals("tags", StringComparison.OrdinalIgnoreCase)
@@ -438,9 +468,7 @@ namespace AudioQualityChecker.CLI
                     if (pathParts.Count > 1)
                     {
                         string prevJoined = string.Join(" ", pathParts.Take(pathParts.Count - 1));
-                        bool previousExists = File.Exists(prevJoined) || Directory.Exists(prevJoined);
-                        bool currentExists = File.Exists(arg) || Directory.Exists(arg);
-                        if (previousExists && (currentExists || (!File.Exists(joined) && !Directory.Exists(joined))))
+                        if (exists(prevJoined) && (exists(arg) || !exists(joined)))
                         {
                             result.Add(prevJoined);
                             pathParts.Clear();
@@ -456,8 +484,7 @@ namespace AudioQualityChecker.CLI
             if (pathParts.Count > 0)
             {
                 string joined = string.Join(" ", pathParts);
-                if (pathParts.Count > 1 && !File.Exists(joined) && !Directory.Exists(joined)
-                    && pathParts.Any(part => File.Exists(part) || Directory.Exists(part)))
+                if (pathParts.Count > 1 && !exists(joined) && pathParts.Any(exists))
                     result.AddRange(pathParts);
                 else
                     result.Add(joined);
@@ -644,6 +671,7 @@ COMMANDS:
     favorites    List, add, remove or reorder saved library favorites
     sheetmusic   Find IMSLP sheet music and web-search links for a track
     duplicates   Find duplicate tracks in a folder
+    baseline     Save audio fingerprints and check later whether the sound changed
 
   GUIDES AND PREFERENCES:
     profile      Save and switch local scan settings separately from display
@@ -703,7 +731,7 @@ COMMON ANALYZE OPTIONS:
   --verbose, -v     Show detailed per-file analysis
   --json            Output scan results as JSON
   --status <s>      Filter: real, fake, unknown, corrupt, optimized
-  --filter <query>  Show only matching files, e.g. clip, ""is:ai ext:mp3"", folder:live
+  --filter <query>  Show only matching files, e.g. clip, ""is:ai ext:mp3"", ""-live bitrate<256""
   --sort <key>      Order files in each folder: name, cutoff, bitrate, status
   --profile <name>  Select scan settings for scan or export from audio
   --view <name>     Select a results layout for scan, report, results or browse

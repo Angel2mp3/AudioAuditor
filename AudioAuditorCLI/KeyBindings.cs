@@ -230,6 +230,7 @@ namespace AudioQualityChecker.CLI
                     return shift || char.IsUpper(c) ? "Shift+" + upper : char.ToLowerInvariant(c).ToString();
                 }
                 if (char.IsDigit(c) && (ctrl || alt)) return Join(ctrl, alt, shift, c.ToString());
+                if (shift) return null;
                 return ctrl || alt ? Join(ctrl, alt, false, c.ToString()) : c.ToString();
             }
             if (keyToken.Length is 2 or 3 && (keyToken[0] is 'f' or 'F') && int.TryParse(keyToken[1..], out int fn) && fn is >= 1 and <= 24)
@@ -364,7 +365,7 @@ namespace AudioQualityChecker.CLI
             var canonical = new List<string>();
             foreach (string raw in keys)
             {
-                if (Parse(raw) is not { } key) return $"\"{raw}\" is not a key name. Examples: Ctrl+R, Alt+D, F2, PageDown, q, /";
+                if (Parse(raw) is not { } key) return $"\"{raw}\" is not a key name. For shifted punctuation, enter the character you type. Examples: Ctrl+R, Alt+D, F2, PageDown, q, /";
                 if (Validate(actionId, key) is { } error) return error;
                 if (!canonical.Contains(key)) canonical.Add(key);
             }
@@ -429,7 +430,7 @@ namespace AudioQualityChecker.CLI
                 var keys = new List<string>();
                 foreach (string part in SplitKeys(value))
                 {
-                    if (Parse(part) is not { } key) { warnings.Add($"cli-keys.txt line {number}: \"{part}\" is not a key name"); continue; }
+                    if (Parse(part) is not { } key) { warnings.Add($"cli-keys.txt line {number}: \"{part}\" is not a key name. For shifted punctuation, enter the character you type."); continue; }
                     if (Validate(id, key) is { } error) { warnings.Add($"cli-keys.txt line {number}: {error}"); continue; }
                     if (!keys.Contains(key)) keys.Add(key);
                 }

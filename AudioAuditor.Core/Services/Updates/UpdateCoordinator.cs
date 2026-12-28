@@ -16,20 +16,83 @@ public static class UpdateCoordinator
         ? Path.Combine(AppPaths.LocalAppDataDirectory, "updates") : AppPaths.AppDataPath("updates");
     public static string CurrentVersion => UpdateMetadata.FormatVersion(typeof(UpdateCoordinator).Assembly.GetName().Version!);
 
+    internal static FileStream LockJobs() => SharedFileWriteLock.Acquire(Path.Combine(StateDirectory, "jobs"));
+
+    private static bool IsReferenced(string id)
+    {
+        foreach (string path in Directory.EnumerateFiles(StateDirectory, "pending-*.json"))
+        {
+            if (UpdateInstallation.HasReparsePoint(path) || new FileInfo(path).Length > 16384) return true;
+            var staged = JsonSerializer.Deserialize<StagedUpdate>(File.ReadAllBytes(path), UpdateMetadata.Json);
+            if (!Guid.TryParseExact(staged?.JobId, "N", out _) || string.Equals(id, staged.JobId, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    // Only the owner of a new job or the writer superseding a verified pending pointer
+    // can retire it. Never infer ownership from a directory's age or name alone.
+    private static void Retire(string id)
+    {
+        try
+        {
+            string folder = JobDirectory(id);
+            if (UpdateInstallation.HasReparsePoint(folder) || IsReferenced(id)) return;
+            foreach (string path in Directory.EnumerateFileSystemEntries(folder))
+                if (Path.GetFileName(path) is not ("manifest.json" or "package.exe" or "retired")
+                    || Directory.Exists(path) || UpdateInstallation.HasReparsePoint(path)) return;
+            WriteAtomic(Path.Combine(folder, "retired"), []);
+            File.Delete(Path.Combine(folder, "package.exe"));
+            File.Delete(Path.Combine(folder, "manifest.json"));
+            File.Delete(Path.Combine(folder, "retired"));
+            Directory.Delete(folder, false);
+        }
+        catch { }
+    }
+
+    private static bool CommitPending(StagedUpdate staged, bool manual)
+    {
+        using var lease = LockJobs();
+        var prior = ReadStaged(staged.Product, staged.TargetExecutable);
+        if (!UpdatePreferences.Allowed(manual)) return false;
+        if (prior != null && ReadStagedManifest(prior) is { } current && ReadStagedManifest(staged) is { } incoming
+            && UpdateMetadata.VersionOf(current.Version) > UpdateMetadata.VersionOf(incoming.Version)) return false;
+        WriteAtomic(PendingPath(staged.Product, staged.TargetExecutable), JsonSerializer.SerializeToUtf8Bytes(staged, UpdateMetadata.Json));
+        if (prior != null) Retire(prior.JobId);
+        return true;
+    }
+
+    internal static void Complete(StagedUpdate staged)
+    {
+        using var lease = LockJobs();
+        WriteAtomic(Path.Combine(JobDirectory(staged.JobId), "completed"), []);
+        if (ReadStaged(staged.Product, staged.TargetExecutable)?.JobId == staged.JobId)
+            File.Delete(PendingPath(staged.Product, staged.TargetExecutable));
+    }
+
     internal static void CleanupCompleted()
     {
         try
         {
             if (!Directory.Exists(StateDirectory) || UpdateInstallation.HasReparsePoint(StateDirectory)) return;
+            using var lease = LockJobs();
+            foreach (string path in Directory.EnumerateFiles(StateDirectory, "apply-*.lock"))
+            {
+                if (UpdateInstallation.HasReparsePoint(path)) return;
+                using var probe = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            }
             foreach (string folder in Directory.EnumerateDirectories(StateDirectory))
             {
                 if (!Guid.TryParseExact(Path.GetFileName(folder), "N", out _) || UpdateInstallation.HasReparsePoint(folder)) continue;
+                string id = Path.GetFileName(folder);
+                if (File.Exists(Path.Combine(folder, "retired"))) { Retire(id); continue; }
                 string marker = Path.Combine(folder, "completed");
-                if (!File.Exists(marker) || File.GetLastWriteTimeUtc(marker) > DateTime.UtcNow.AddMinutes(-1)) continue;
+                if (!File.Exists(marker) || UpdateInstallation.HasReparsePoint(marker)
+                    || File.GetLastWriteTimeUtc(marker) > DateTime.UtcNow.AddMinutes(-1) || IsReferenced(id)) continue;
                 foreach (string name in new[] { "package.exe", "manifest.json", "request.json", "runner.exe", "completed" })
                 {
                     string file = Path.Combine(folder, name);
-                    if (!UpdateInstallation.HasReparsePoint(file)) { try { File.Delete(file); } catch { } }
+                    if (UpdateInstallation.HasReparsePoint(file)) break;
+                    try { File.Delete(file); } catch { break; }
                 }
                 try { Directory.Delete(folder, false); } catch { }
             }
@@ -45,6 +108,8 @@ public static class UpdateCoordinator
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(15));
             await UpdateChecker.CheckForUpdateAsync(CurrentVersion, timeout.Token);
+            // GitHub counts every fetch of the manifest as a release download, so skip it when up to date.
+            if (UpdateMetadata.VersionOf(UpdateChecker.LatestVersion) <= UpdateMetadata.VersionOf(CurrentVersion)) return null;
             string? url = UpdateChecker.LatestSignedManifestUrl;
             if (!UpdateChecker.IsTrustedReleaseAssetUrl(url)) return null;
             byte[]? bytes = await DownloadMetadataAsync(url!, false, timeout.Token);
@@ -144,8 +209,7 @@ public static class UpdateCoordinator
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(5)); ct = deadline.Token;
-        var policy = UpdatePreferences.Read();
-        if (policy.Offline || (!manual && !policy.AutomaticUpdates) || !UpdateMetadata.ValidManifest(update.Manifest)
+        if (!await UpdatePreferences.AllowedAsync(manual, ct) || !UpdateMetadata.ValidManifest(update.Manifest)
             || update.Package.Product != product || !update.Manifest.Packages.Contains(update.Package)) return null;
         var verified = UpdateMetadata.Verify<UpdateManifest>(update.SignedManifest);
         if (!UpdateMetadata.ValidManifest(verified) || JsonSerializer.Serialize(verified, UpdateMetadata.Json) != JsonSerializer.Serialize(update.Manifest, UpdateMetadata.Json)) return null;
@@ -154,14 +218,16 @@ public static class UpdateCoordinator
         {
             string cachedPackage = Path.Combine(JobDirectory(existing.JobId), "package.exe");
             if (await UpdateMetadata.VerifyPackageAsync(cachedPackage, update.Package, ct)
-                && UpdateInstallation.PackageIdentityMatches(cachedPackage, update.Package, update.Manifest.Version)) return existing;
+                && UpdateInstallation.PackageIdentityMatches(cachedPackage, update.Package, update.Manifest.Version)
+                && await UpdatePreferences.AllowedAsync(manual, ct)) return existing;
         }
         string id = Guid.NewGuid().ToString("N"), folder = JobDirectory(id);
-        Directory.CreateDirectory(folder);
         string packagePath = Path.Combine(folder, "package.exe");
         bool completed = false;
         try
         {
+            Directory.CreateDirectory(folder);
+            if (UpdateInstallation.HasReparsePoint(folder)) return null;
             using var response = await Http.GetAsync(update.Package.Url, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!response.IsSuccessStatusCode || !UpdateChecker.IsTrustedAssetUrl(response.RequestMessage?.RequestUri?.AbsoluteUri)
                 || response.Content.Headers.ContentLength > update.Package.Size) return null;
@@ -172,8 +238,7 @@ public static class UpdateCoordinator
                 while ((read = await input.ReadAsync(buffer, ct)) > 0)
                 {
                     total += read;
-                    var currentPolicy = UpdatePreferences.Read();
-                    if (total > update.Package.Size || currentPolicy.Offline || (!manual && !currentPolicy.AutomaticUpdates)) return null;
+                    if (total > update.Package.Size || !await UpdatePreferences.AllowedAsync(manual, ct)) return null;
                     await output.WriteAsync(buffer.AsMemory(0, read), ct);
                     progress?.Report((double)total / update.Package.Size);
                 }
@@ -181,16 +246,16 @@ public static class UpdateCoordinator
             }
             if (!await UpdateMetadata.VerifyPackageAsync(packagePath, update.Package, ct)
                 || !UpdateInstallation.PackageIdentityMatches(packagePath, update.Package, update.Manifest.Version)
-                || (!manual && !UpdatePreferences.Read().AutomaticUpdates)) return null;
+                || !await UpdatePreferences.AllowedAsync(manual, ct)) return null;
             WriteAtomic(Path.Combine(folder, "manifest.json"), update.SignedManifest);
             var staged = new StagedUpdate(id, product, Path.GetFullPath(executable), update.Package.Kind);
-            WriteAtomic(PendingPath(product, executable), JsonSerializer.SerializeToUtf8Bytes(staged, UpdateMetadata.Json));
-            completed = true; return staged;
+            completed = CommitPending(staged, manual);
+            return completed ? staged : null;
         }
         catch { return null; }
         finally
         {
-            if (!completed) { try { File.Delete(packagePath); } catch { } }
+            if (!completed) { try { using var lease = LockJobs(); Retire(id); } catch { } }
         }
     }
 
@@ -219,9 +284,17 @@ public static class UpdateCoordinator
             var existing = ReadStaged(product, executable);
             if (existing != null && ReadStagedManifest(existing)?.Version == update.Manifest.Version) return existing;
             var staged = new StagedUpdate(Guid.NewGuid().ToString("N"), product, Path.GetFullPath(executable), update.Package.Kind);
-            WriteAtomic(Path.Combine(JobDirectory(staged.JobId), "manifest.json"), update.SignedManifest);
-            WriteAtomic(PendingPath(product, executable), JsonSerializer.SerializeToUtf8Bytes(staged, UpdateMetadata.Json));
-            return staged;
+            bool committed = false;
+            try
+            {
+                WriteAtomic(Path.Combine(JobDirectory(staged.JobId), "manifest.json"), update.SignedManifest);
+                committed = CommitPending(staged, false);
+                return committed ? staged : null;
+            }
+            finally
+            {
+                if (!committed) { using var lease = LockJobs(); Retire(staged.JobId); }
+            }
         }
         catch { return null; }
     }
@@ -230,7 +303,7 @@ public static class UpdateCoordinator
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(5)); ct = deadline.Token;
-        if (UpdatePreferences.Read() is not { AutomaticUpdates: true, Offline: false }) return false;
+        if (!await UpdatePreferences.AllowedAsync(false, ct)) return false;
         string part = path + ".part-" + Guid.NewGuid().ToString("N");
         try
         {
@@ -244,11 +317,11 @@ public static class UpdateCoordinator
                 while ((read = await source.ReadAsync(buffer, ct)) > 0)
                 {
                     total += read;
-                    if (total > package.Size || UpdatePreferences.Read() is not { AutomaticUpdates: true, Offline: false }) return false;
+                    if (total > package.Size || !await UpdatePreferences.AllowedAsync(false, ct)) return false;
                     await dest.WriteAsync(buffer.AsMemory(0, read), ct);
                 }
             }
-            if (!await UpdateMetadata.VerifyPackageAsync(part, package, ct)) return false;
+            if (!await UpdateMetadata.VerifyPackageAsync(part, package, ct) || !await UpdatePreferences.AllowedAsync(false, ct)) return false;
             File.Move(part, path, true); return true;
         }
         catch { return false; }

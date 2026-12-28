@@ -188,8 +188,8 @@ namespace AudioQualityChecker.Services
             try
             {
                 using var file = TagLib.File.Create(filePath);
-                var tag = file.Tag;
-                artist = tag.FirstPerformer;
+                var tag = TagFields.Of(file);
+                artist = TagFields.Artist(tag);
                 title = tag.Title;
                 if (tag.Pictures is { Length: > 0 } pictures) picture = pictures[0].Data.Data;
             }

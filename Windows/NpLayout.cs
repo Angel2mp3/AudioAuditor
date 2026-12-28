@@ -628,6 +628,7 @@ namespace AudioQualityChecker
                 settingsWindow.ApplyColorMatchTint(cmBrushes);
             bool normalizationBefore = ThemeManager.AudioNormalization;
             settingsWindow.ShowDialog();
+            if (_mainWindowClosed) return;
 
             // Playback, Discord and scrobbling follow the new settings straight away.
             try

@@ -200,14 +200,17 @@ internal sealed class PlaybackOpusDecoder : IPlaybackPcmDecoder
         throw new NotSupportedException("Opus duration is unavailable.");
     }
 
+    private byte[]? _pageSearch;
+
     private Page? FindPage(long offset, CancellationToken cancellation)
     {
         _file.Position = offset;
-        byte[] search = new byte[(int)Math.Min(65536, _file.Length - offset)]; _file.ReadExactly(search);
+        var search = (_pageSearch ??= new byte[65536]).AsSpan(0, (int)Math.Min(65536, _file.Length - offset));
+        _file.ReadExactly(search);
         for (int i = 0; i + 27 <= search.Length; i++)
         {
             cancellation.ThrowIfCancellationRequested();
-            if (!search.AsSpan(i, 4).SequenceEqual("OggS"u8)) continue;
+            if (!search.Slice(i, 4).SequenceEqual("OggS"u8)) continue;
             try
             {
                 _file.Position = offset + i; var page = ReadPage(cancellation);

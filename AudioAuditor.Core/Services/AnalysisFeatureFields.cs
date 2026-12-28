@@ -35,14 +35,14 @@ namespace AudioQualityChecker.Services
             ["LUFS"] = new[] { nameof(AudioFileInfo.IntegratedLufs), nameof(AudioFileInfo.HasLufs), nameof(AudioFileInfo.LoudnessRange), nameof(AudioFileInfo.HasLoudnessRange) },
             ["LRA"] = new[] { nameof(AudioFileInfo.IntegratedLufs), nameof(AudioFileInfo.HasLufs), nameof(AudioFileInfo.LoudnessRange), nameof(AudioFileInfo.HasLoudnessRange) },
             ["PLR"] = new[] { nameof(AudioFileInfo.IntegratedLufs), nameof(AudioFileInfo.HasLufs), nameof(AudioFileInfo.TruePeakDbTP), nameof(AudioFileInfo.HasTruePeak) },
-            ["Silence"] = new[] { nameof(AudioFileInfo.LeadingSilenceMs), nameof(AudioFileInfo.TrailingSilenceMs), nameof(AudioFileInfo.MidTrackSilenceGaps), nameof(AudioFileInfo.TotalMidSilenceMs), nameof(AudioFileInfo.HasExcessiveSilence) },
-            ["Clipping"] = new[] { nameof(AudioFileInfo.HasClipping), nameof(AudioFileInfo.ClippingPercentage), nameof(AudioFileInfo.ClippingSamples), nameof(AudioFileInfo.MaxSampleLevel), nameof(AudioFileInfo.MaxSampleLevelDb), nameof(AudioFileInfo.HasScaledClipping), nameof(AudioFileInfo.ScaledClippingPercentage) },
+            ["Silence"] = new[] { nameof(AudioFileInfo.SilenceNotChecked), nameof(AudioFileInfo.LeadingSilenceMs), nameof(AudioFileInfo.TrailingSilenceMs), nameof(AudioFileInfo.MidTrackSilenceGaps), nameof(AudioFileInfo.TotalMidSilenceMs), nameof(AudioFileInfo.HasExcessiveSilence) },
+            ["Clipping"] = new[] { nameof(AudioFileInfo.ClippingNotChecked), nameof(AudioFileInfo.HasClipping), nameof(AudioFileInfo.ClippingPercentage), nameof(AudioFileInfo.ClippingSamples), nameof(AudioFileInfo.MaxSampleLevel), nameof(AudioFileInfo.MaxSampleLevelDb), nameof(AudioFileInfo.HasScaledClipping), nameof(AudioFileInfo.ScaledClippingPercentage) },
             ["Resolution"] = new[] { nameof(AudioFileInfo.Resolution) },
             ["HDCD"] = new[] { nameof(AudioFileInfo.Hdcd) },
             ["8D"] = new[] { nameof(AudioFileInfo.SpatialMotion) },
-            ["MQA"] = new[] { nameof(AudioFileInfo.IsMqa), nameof(AudioFileInfo.IsMqaStudio), nameof(AudioFileInfo.MqaOriginalSampleRate), nameof(AudioFileInfo.MqaEncoder) },
+            ["MQA"] = new[] { nameof(AudioFileInfo.MqaNotChecked), nameof(AudioFileInfo.IsMqa), nameof(AudioFileInfo.IsMqaStudio), nameof(AudioFileInfo.MqaOriginalSampleRate), nameof(AudioFileInfo.MqaEncoder) },
             ["AI"] = new[] { nameof(AudioFileInfo.IsAiGenerated), nameof(AudioFileInfo.AiEvidenceReport), nameof(AudioFileInfo.AiSource), nameof(AudioFileInfo.AiSources), nameof(AudioFileInfo.AiConfidence), nameof(AudioFileInfo.ExperimentalAiSuspicious), nameof(AudioFileInfo.ExperimentalAiConfidence), nameof(AudioFileInfo.ExperimentalAiFlags) },
-            ["Fake Stereo"] = new[] { nameof(AudioFileInfo.IsFakeStereo), nameof(AudioFileInfo.FakeStereoType), nameof(AudioFileInfo.StereoCorrelation) },
+            ["Fake Stereo"] = new[] { nameof(AudioFileInfo.FakeStereoNotChecked), nameof(AudioFileInfo.IsFakeStereo), nameof(AudioFileInfo.FakeStereoType), nameof(AudioFileInfo.StereoCorrelation) },
         };
 
         /// <summary>

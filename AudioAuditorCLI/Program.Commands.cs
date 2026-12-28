@@ -435,10 +435,19 @@ OPTIONS:
   --truehd-track <n>         Select a TrueHD/MLP container track by stream index
   --truehd-presentation <n>  Select presentation 0–3 (default: highest available)
   --verbose, -v     Show detailed per-file analysis
+  --display <mode>  adaptive (default), classic, compact or detailed
+  --wrap <mode>     smart (default), middle or none for printed results
+  --no-truncate     Let the terminal wrap long rows (same as --wrap none)
+                    Adaptive defaults to detailed through 5 matches, classic through 25,
+                    then a table. Above 200 it lists only flagged or failed files.
+                    Adjust limits in settings. Explicit columns select the table.
   --status <s>      Filter output by status: real, fake, unknown, corrupt, optimized
   --filter <query>  Show only matching files. Words match the name, artist, title, album
-                    or folder; also status:fake, ext:mp3, folder:live, is:clip and the
-                    flags ai, clip, stereo, silence, error, mqa, hdcd, cue, flagged
+                    or folder; also status:fake, ext:mp3, folder:live, name:, artist:,
+                    title:, album:, is:clip and the flags ai, clip, stereo, silence, error,
+                    mqa, hdcd, cue, flagged. A minus sign excludes: -is:clip -remix
+                    Compare bitrate, rate, bits, duration, cutoff, lufs and dr with :, <, >,
+                    <= or >=, e.g. ""bitrate<256 duration>3:30"" (quote < and >)
   --sort <key>      Order files in each folder: name (default), cutoff, bitrate, status
   --columns <list>  Pick the listing's columns: format, bitrate, cutoff, lufs, lra, plr, tp,
                     dr, bpm, rg, defects, integrity, riplog, flags. Measured values get a column
@@ -535,7 +544,8 @@ EXIT CODES:
 
             for (int i = 0; i < args.Length; i++)
             {
-                if (TryParseOutputFlag(args, ref i, ref cf, out var outputError) || TryParseCommonFlag(args, ref i, ref cf, out outputError))
+                if (TryListingOption(args, ref i, ref cf.Listing, out var outputError) ||
+                    TryParseOutputFlag(args, ref i, ref cf, out outputError) || TryParseCommonFlag(args, ref i, ref cf, out outputError))
                 {
                     if (outputError != null) return Error(outputError);
                     continue;
@@ -571,6 +581,7 @@ EXIT CODES:
 
             if (cf.Paths.Count == 0)
                 return Error("No input path specified.");
+            if (cf.Listing.Validate(verbose, json) is { } displayError) return Error(displayError);
             if (ApplyListingOptions(cf) is { } listingError) return Error(listingError);
 
             var files = CollectFiles(cf.Paths, cf.Recursive, out bool discoveryIncomplete, out _, allowCue: true);
@@ -613,7 +624,7 @@ EXIT CODES:
                 // Completed work stays reusable even when the result can no longer be delivered.
                 SaveCliCache();
                 if (json) PrintJson(results);
-                else PrintAnalysisResults(results, verbose, cf.Paths);
+                else PrintScanListing(results, verbose, cf);
                 Console.Error.WriteLine("Cancelled.");
                 return 130;
             }
@@ -658,7 +669,7 @@ EXIT CODES:
             }
             else
             {
-                PrintAnalysisResults(results, verbose, cf.Paths);
+                PrintScanListing(results, verbose, cf);
                 if (!userStopped) PrintCompletionMessage();
                 if (_interactiveSession && CanUseLiveTerminal() && results.Count > 0)
                     ColorWriteLine(ConsoleColor.DarkGray, "  Type browse to explore these results full-screen.");
@@ -796,7 +807,7 @@ Every scan analysis toggle also works here (--thorough, --lufs, --bpm, --dynamic
             if (string.IsNullOrEmpty(output))
                 return Error("No output file specified. Use -o <file>.");
             if (format != null && format is not ("csv" or "txt" or "pdf" or "xlsx" or "docx"))
-                return Error($"Unknown export format: {format}");
+                return Error($"Unknown export format: {format}. Use csv, txt, pdf, xlsx or docx.");
 
             // Auto-detect format from extension if not specified
             if (format == null)
@@ -806,7 +817,7 @@ Every scan analysis toggle also works here (--thorough, --lufs, --bpm, --dynamic
                     format = (_guiAnalysisSettingsIgnored || _guiOptions == null ? null : SharedAnalysisPreferences.ExportFormat(_guiOptions)) ?? "csv";
             }
             if (format is not ("csv" or "txt" or "pdf" or "xlsx" or "docx"))
-                return Error($"Unknown export format: {format}");
+                return Error($"Unknown export format: {format}. Use csv, txt, pdf, xlsx or docx.");
             var exportColumns = ResolveExportColumns(cf.Columns, out string? columnError);
             if (columnError != null) return Error(columnError);
 
@@ -1061,24 +1072,29 @@ SET/ENRICH EXIT CODES: 0 complete, 1 invalid input, 2 incomplete, 130 cancelled.
             };
         }
 
+        static string OrNone(string value) => value.Length > 0 ? value : "(none)";
+
+        static string NumberOf(uint number, uint count) =>
+            number == 0 && count == 0 ? "(none)" : count == 0 ? $"{number}" : $"{(number > 0 ? number : "?")} of {count}";
+
         static int MetadataShow(string filePath)
         {
             try
             {
                 using var tagFile = TagLib.File.Create(filePath);
-                var tag = tagFile.Tag;
-                var props = tagFile.Properties;
+                var tag = TagFields.Of(tagFile);
+                var info = AudioAnalyzer.ReadProperties(filePath);
 
                 Console.WriteLine($"File:          {TerminalFrame.HumanText(Path.GetFileName(filePath))}");
                 Console.WriteLine($"Title:         {TerminalFrame.HumanText(tag.Title ?? "(none)")}");
-                Console.WriteLine($"Artist:        {TerminalFrame.HumanText(tag.FirstPerformer ?? "(none)")}");
+                Console.WriteLine($"Artist:        {TerminalFrame.HumanText(OrNone(TagFields.Artist(tag)))}");
                 Console.WriteLine($"Album:         {TerminalFrame.HumanText(tag.Album ?? "(none)")}");
-                Console.WriteLine($"Album Artist:  {TerminalFrame.HumanText(tag.FirstAlbumArtist ?? "(none)")}");
+                Console.WriteLine($"Album Artist:  {TerminalFrame.HumanText(OrNone(TagFields.AlbumArtist(tag)))}");
                 Console.WriteLine($"Year:          {(tag.Year > 0 ? tag.Year.ToString() : "(none)")}");
-                Console.WriteLine($"Track:         {(tag.Track > 0 ? tag.Track.ToString() : "(none)")}");
-                Console.WriteLine($"Disc:          {(tag.Disc > 0 ? tag.Disc.ToString() : "(none)")}");
-                Console.WriteLine($"Genre:         {TerminalFrame.HumanText(tag.FirstGenre ?? "(none)")}");
-                Console.WriteLine($"Composer:      {TerminalFrame.HumanText(tag.FirstComposer ?? "(none)")}");
+                Console.WriteLine($"Track:         {NumberOf(tag.Track, tag.TrackCount)}");
+                Console.WriteLine($"Disc:          {NumberOf(tag.Disc, tag.DiscCount)}");
+                Console.WriteLine($"Genre:         {TerminalFrame.HumanText(OrNone(TagFields.Genre(tag)))}");
+                Console.WriteLine($"Composer:      {TerminalFrame.HumanText(OrNone(TagFields.Composer(tag)))}");
                 Console.WriteLine($"Comment:       {TerminalFrame.HumanText(tag.Comment ?? "(none)")}");
                 Console.WriteLine($"Conductor:     {TerminalFrame.HumanText(tag.Conductor ?? "(none)")}");
                 Console.WriteLine($"Grouping:      {TerminalFrame.HumanText(tag.Grouping ?? "(none)")}");
@@ -1087,11 +1103,12 @@ SET/ENRICH EXIT CODES: 0 complete, 1 invalid input, 2 incomplete, 130 cancelled.
                 Console.WriteLine($"Album Cover:   {(tag.Pictures?.Length > 0 ? $"Yes ({tag.Pictures[0].Data.Count:N0} bytes)" : "No")}");
                 Console.WriteLine($"Lyrics:        {(string.IsNullOrEmpty(tag.Lyrics) ? "(none)" : Ellipsize(tag.Lyrics, 80))}");
                 Console.WriteLine();
-                Console.WriteLine($"Sample Rate:   {props.AudioSampleRate:N0} Hz");
-                Console.WriteLine($"Bit Depth:     {props.BitsPerSample}-bit");
-                Console.WriteLine($"Channels:      {props.AudioChannels}");
-                Console.WriteLine($"Bitrate:       {props.AudioBitrate} kbps");
-                Console.WriteLine($"Duration:      {props.Duration:hh\\:mm\\:ss}");
+                Console.WriteLine($"Sample Rate:   {info.SampleRate:N0} Hz");
+                if (info.BitsPerSample > 0) Console.WriteLine($"Bit Depth:     {info.BitsPerSample}-bit");
+                Console.WriteLine($"Channels:      {info.Channels}");
+                Console.WriteLine($"Bitrate:       {(info.ReportedBitrate > 0 ? $"{info.ReportedBitrate} kbps" : "(unknown)")}");
+                var length = TimeSpan.FromSeconds(Math.Round(info.DurationSeconds));
+                Console.WriteLine($"Duration:      {(int)length.TotalHours:00}:{length:mm\\:ss}");
             }
             catch (Exception ex)
             {
@@ -1117,7 +1134,7 @@ SET/ENRICH EXIT CODES: 0 complete, 1 invalid input, 2 incomplete, 130 cancelled.
                         case "--artist": edits.Add(tag => tag.Performers = new[] { value }); break;
                         case "--album": edits.Add(tag => tag.Album = value); break;
                         case "--album-artist": edits.Add(tag => tag.AlbumArtists = new[] { value }); break;
-                        case "--year" when uint.TryParse(value, out uint y): edits.Add(tag => tag.Year = y); break;
+                        case "--year" when uint.TryParse(value, out uint y) && y <= 9999: edits.Add(tag => tag.Year = y); break;
                         case "--track" when uint.TryParse(value, out uint t): edits.Add(tag => tag.Track = t); break;
                         case "--disc" when uint.TryParse(value, out uint d): edits.Add(tag => tag.Disc = d); break;
                         case "--track-count" when uint.TryParse(value, out uint tc): edits.Add(tag => tag.TrackCount = tc); break;
@@ -1145,7 +1162,7 @@ SET/ENRICH EXIT CODES: 0 complete, 1 invalid input, 2 incomplete, 130 cancelled.
                             });
                             break;
                         case "--year" or "--track" or "--disc" or "--track-count" or "--disc-count" or "--bpm":
-                            return Error($"Invalid value for {args[i]}: {value}");
+                            return Error($"Invalid value for {args[i]}: {value}" + (args[i].Equals("--year", StringComparison.OrdinalIgnoreCase) ? ". Use a year from 1 to 9999." : ""));
                         default: return Error($"Unknown metadata option: {args[i]}");
                     }
                 }
@@ -1166,7 +1183,7 @@ SET/ENRICH EXIT CODES: 0 complete, 1 invalid input, 2 incomplete, 130 cancelled.
                 {
                     MetadataWriteTransaction.Edit(filePath, false, file =>
                     {
-                        foreach (var edit in edits) edit(file.Tag);
+                        foreach (var edit in edits) edit(TagFields.Of(file));
                     }, ct);
                     Console.WriteLine("Metadata updated successfully.");
                 }

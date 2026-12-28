@@ -332,7 +332,7 @@ EXAMPLES:
                 int done = Interlocked.Increment(ref finished);
                 lock (consoleLock)
                 {
-                    if (error == null) Console.WriteLine($"  [{done}/{targets.Count}] {(viewFolder == null ? target.Output : target.File.FileName)}");
+                    if (error == null) Console.WriteLine($"  [{done}/{targets.Count}] {target.File.FileName}{(viewFolder == null ? " -> " + target.Output : "")}");
                     else Console.Error.WriteLine($"  [{done}/{targets.Count}] {target.File.FilePath}: {error}");
                 }
             });
@@ -665,10 +665,11 @@ EXAMPLES:
         try
         {
             using var tags = TagLib.File.Create(audioPath);
-            artist = tags.Tag.FirstPerformer ?? "";
-            album = tags.Tag.Album ?? "";
-            title = tags.Tag.Title ?? "";
-            track = tags.Tag.Track > 0 ? tags.Tag.Track.ToString("D2", CultureInfo.InvariantCulture) : "";
+            var tag = TagFields.Of(tags);
+            artist = TagFields.Artist(tag);
+            album = tag.Album ?? "";
+            title = tag.Title ?? "";
+            track = tag.Track > 0 ? tag.Track.ToString("D2", CultureInfo.InvariantCulture) : "";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TagLib.UnsupportedFormatException or TagLib.CorruptFileException) { }
         if (file.IsCueVirtualTrack)
